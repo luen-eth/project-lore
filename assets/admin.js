@@ -1989,7 +1989,7 @@ function projectColors(neurons) {
 /* An agent's colour comes from its name, so it is the same on every visit and
    never shifts when another agent shows up. Clashes move to the next free one. */
 function agentColor(name) {
-  if (name === "admin") return "#cbd5e1";
+  if (name === "admin" || name.startsWith("admin:")) return "#cbd5e1";
   if (!state.agentColors.has(name)) {
     let hash = 0;
     for (const char of name) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
@@ -2788,7 +2788,7 @@ async function onActivity(activity) {
   if (agent) {
     agent.seconds_since_seen = 0;
     agent.requests += 1;
-  } else if (activity.agent !== "admin") {
+  } else if (activity.agent !== "admin" && !activity.agent.startsWith("admin:")) {
     state.agents.unshift({ name: activity.agent, client: "", seconds_since_seen: 0, requests: 1, entries: 0, avatar: defaultAvatar(activity.agent) });
   }
   renderAgents(activity.agent);

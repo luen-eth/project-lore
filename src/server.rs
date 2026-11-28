@@ -164,6 +164,8 @@ pub struct Lore {
     assist: Option<std::sync::Arc<crate::taskrunner::TaskRunner>>,
     /// The server vault's limits, address rule and slots.
     server_vault: std::sync::Arc<crate::servers::ServerVault>,
+    /// The file vault's limits and upload tickets.
+    file_vault: std::sync::Arc<crate::filevault::FileVault>,
 }
 
 /// The tools that exist only with built-in agents.
@@ -828,7 +830,15 @@ impl Lore {
             },
             assist: None,
             server_vault: Default::default(),
+            file_vault: Default::default(),
         }
+    }
+
+    /// Shares the file vault's limits and upload tickets with the admin
+    /// page.
+    pub fn with_file_vault(mut self, vault: std::sync::Arc<crate::filevault::FileVault>) -> Self {
+        self.file_vault = vault;
+        self
     }
 
     /// Shares the server vault's limits, address rule and slots with the

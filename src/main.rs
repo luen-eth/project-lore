@@ -250,7 +250,21 @@ async fn run() -> Result<()> {
         (false, _) => tracing::info!("server and file vaults disabled (LORE_VAULT_KEY not set)"),
         (_, Err(error)) => tracing::warn!(%error, "counting the servers failed"),
     }
-    let lore = lore.with_server_vault(server_vault.clone());
+    // The file vault: its limits (LORE_VAULT_*) and upload tickets.
+    let file_vault = Arc::new(filevault::FileVault::new(filevault::FileConfig::from_env()?));
+    if vault.is_some() {
+        match (db.vault_file_count(), db.vault_usage_total()) {
+            (Ok(files), Ok(bytes)) => tracing::info!(
+                "file vault enabled ({files} files, {} MiB of {} MiB)",
+                bytes / (1024 * 1024),
+                file_vault.config.quota / (1024 * 1024)
+            ),
+            _ => tracing::warn!("reading the file vault's usage failed"),
+        }
+    }
+    let lore = lore
+        .with_server_vault(server_vault.clone())
+        .with_file_vault(file_vault.clone());
     let admin = match admin_password()? {
         Some(password) => {
             let viewer_password = viewer_password(&password)?;
@@ -279,7 +293,8 @@ async fn run() -> Result<()> {
                     guard.clone(),
                 )
                 .with_sign_in(sign_in)
-                .with_server_vault(server_vault.clone()),
+                .with_server_vault(server_vault.clone())
+                .with_file_vault(file_vault.clone()),
             )
         }
         None => {

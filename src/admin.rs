@@ -23,6 +23,7 @@ mod notes;
 mod security;
 mod servers;
 mod stats;
+mod vaultfiles;
 
 pub use binding::IpBind;
 
@@ -510,6 +511,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
         .chain(builtin::ROUTES)
         .chain(stats::ROUTES)
         .chain(servers::ROUTES)
+        .chain(vaultfiles::ROUTES)
         .find(|(m, path, _)| *m == method && *path == pattern)
         .map(|(_, _, access)| *access)
 }
@@ -601,6 +603,8 @@ pub struct Admin {
     stats: crate::stats::Stats,
     /// The server vault's limits, address rule and slots.
     server_vault: Arc<crate::servers::ServerVault>,
+    /// The file vault's limits and blob directory.
+    file_vault: Arc<crate::filevault::FileVault>,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -680,6 +684,7 @@ impl Admin {
             sign_in: SignInOptions::default(),
             stats,
             server_vault: Arc::default(),
+            file_vault: Arc::default(),
         }
     }
 
@@ -711,6 +716,12 @@ impl Admin {
     /// MCP tools.
     pub fn with_server_vault(mut self, vault: Arc<crate::servers::ServerVault>) -> Self {
         self.server_vault = vault;
+        self
+    }
+
+    /// Shares the file vault's limits and upload tickets with the MCP tools.
+    pub fn with_file_vault(mut self, vault: Arc<crate::filevault::FileVault>) -> Self {
+        self.file_vault = vault;
         self
     }
 
@@ -1139,6 +1150,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .merge(builtin::routes())
         .merge(stats::routes())
         .merge(servers::routes())
+        .merge(vaultfiles::routes())
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(admin.clone(), guard))
         // Before the guard: a cross-site write is refused whoever sent it.
@@ -1165,6 +1177,7 @@ fn build_id() -> String {
         stats::STYLE,
         servers::SCRIPT,
         servers::STYLE,
+        vaultfiles::SCRIPT,
     )
         .hash(&mut hasher);
     format!("{:016x}", hasher.finish())

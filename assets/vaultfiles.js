@@ -1,0 +1,463 @@
+/* Vault: the file vault's view. Lists the files (folder, name, version,
+   size, type, who wrote them, the "agent" and "secret flagged" badges,
+   access, active public links), the usage against the quotas, uploads by
+   drag and drop or a file picker (XMLHttpRequest PUT with a progress bar
+   and a cancel button per file, two at a time), and a file's panel:
+   versions with downloads, access, attaching to a task, public links,
+   rename or move, deleting, and its log.
+
+   Nothing from the vault is shown on this origin: no previews, downloads
+   only. Self-contained like servers.js; plain DOM, textContent only. */
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const app = $("app");
+  const actions = document.querySelector("header.top .actions");
+  if (!app || !actions) return;
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function button(text, className, onClick) {
+    const node = el("button", "ghost small" + (className ? " " + className : ""), text);
+    node.type = "button";
+    node.addEventListener("click", onClick);
+    return node;
+  }
+  function input(type, placeholder, value) {
+    const node = document.createElement("input");
+    node.type = type;
+    if (placeholder) node.placeholder = placeholder;
+    if (value !== undefined && value !== null) node.value = String(value);
+    node.spellcheck = false;
+    node.autocomplete = "off";
+    return node;
+  }
+  function field(label, control) {
+    const wrap = el("label", "board-field");
+    wrap.append(el("span", "", label), control);
+    return wrap;
+  }
+  const may = (perm) => typeof can === "function" && can(perm);
+  function size(bytes) {
+    if (bytes >= 1024 * 1024 * 1024) return (bytes / 1024 / 1024 / 1024).toFixed(1) + " GiB";
+    if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + " MiB";
+    if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KiB";
+    return bytes + " B";
+  }
+  async function send(path, payload, method) {
+    if (typeof sendFresh === "function") return sendFresh(path, payload, method);
+    const response = await api(path, { method: method || "POST", headers: { "Content-Type": "application/json" }, body: payload === undefined ? undefined : JSON.stringify(payload) });
+    return { response, body: await response.json().catch(() => ({})) };
+  }
+
+  const ui = { data: null, detail: null, open: null, folder: "", query: "", uploads: [], running: 0, orphans: null, tasks: [], newLink: null };
+
+  const toggle = el("button", "ghost", "Vault");
+  toggle.id = "vault-toggle";
+  toggle.type = "button";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.setAttribute("aria-controls", "vault");
+  const anchor = $("servers-toggle") || $("integrations-toggle");
+  if (anchor && anchor.nextSibling) actions.insertBefore(toggle, anchor.nextSibling); else actions.append(toggle);
+  const more = $("more-integrations");
+  const moreItem = el("button", "ghost", "Vault files");
+  moreItem.type = "button";
+  moreItem.setAttribute("role", "menuitem");
+  if (more && more.parentNode) more.parentNode.insertBefore(moreItem, more.nextSibling);
+
+  const panel = el("div", "board vault");
+  panel.id = "vault";
+  panel.hidden = true;
+  const head = el("div", "board-head");
+  head.append(el("h2", "", "Vault files"));
+  const count = el("span", "muted small-text");
+  head.append(count);
+  const banner = el("p", "integrations-banner");
+  banner.hidden = true;
+  const status = el("p", "small-text");
+  status.setAttribute("role", "status");
+  const scroll = el("div", "board-scroll");
+  panel.append(head, banner, status, scroll);
+  app.append(panel);
+
+  function say(text, tone) {
+    status.textContent = text || "";
+    status.className = "small-text" + (tone ? " " + tone : "");
+  }
+
+  function closePanel() {
+    panel.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    ui.open = null; ui.detail = null; ui.newLink = null;
+  }
+  window.closeVaultPanel = closePanel;
+  function open() {
+    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeTodo", "closeMore", "closeServersPanel"]) {
+      try { if (typeof window[name] === "function") window[name](); } catch (_) { /* stays */ }
+    }
+    for (const id of ["backup", "profile"]) {
+      const node = $(id);
+      if (node) node.hidden = true;
+      const t = $(id + "-toggle");
+      if (t) t.setAttribute("aria-expanded", "false");
+    }
+    panel.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+    say("");
+    load();
+  }
+  toggle.addEventListener("click", () => { if (panel.hidden) open(); else closePanel(); });
+  moreItem.addEventListener("click", () => open());
+  for (const id of ["board-toggle", "files-toggle", "todo-toggle", "notes-toggle", "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle", "servers-toggle"]) {
+    const other = $(id);
+    if (other) other.addEventListener("click", () => { if (!panel.hidden) closePanel(); });
+  }
+  const login = $("login");
+  if (login) {
+    new MutationObserver(() => {
+      if (!login.hidden) {
+        closePanel();
+        for (const upload of ui.uploads) if (upload.xhr) upload.xhr.abort();
+        Object.assign(ui, { data: null, detail: null, uploads: [], running: 0, orphans: null, newLink: null });
+        scroll.replaceChildren();
+      }
+    }).observe(login, { attributes: true, attributeFilter: ["hidden"] });
+  }
+
+  async function load() {
+    try {
+      const query = new URLSearchParams();
+      if (ui.folder) query.set("folder", ui.folder);
+      if (ui.query) query.set("query", ui.query);
+      const response = await api("/admin/api/vault/files?" + query.toString());
+      if (!response.ok) throw new Error(String(response.status));
+      ui.data = await response.json();
+      const orphans = await api("/admin/api/vault/orphans");
+      ui.orphans = orphans.ok ? await orphans.json() : null;
+      if (ui.open) await loadDetail(ui.open);
+    } catch (error) {
+      if (String(error && error.message) !== "signed out") say("The vault could not be loaded.", "bad");
+      return;
+    }
+    render();
+  }
+
+  async function loadDetail(id) {
+    const response = await api(`/admin/api/vault/files/${id}`);
+    ui.detail = response.ok ? await response.json() : null;
+    if (!ui.detail) ui.open = null;
+    if (ui.detail && may("write")) {
+      try {
+        const board = await api("/admin/api/board");
+        if (board.ok) ui.tasks = ((await board.json()).tasks || []).filter((t) => t.status === "open" || t.status === "claimed");
+      } catch (_) { ui.tasks = []; }
+    }
+  }
+
+  function render() {
+    const data = ui.data;
+    if (!data) return;
+    count.textContent = `${data.files.length} file${data.files.length === 1 ? "" : "s"}`;
+    banner.hidden = data.vault_enabled;
+    banner.textContent = "Set LORE_VAULT_KEY on the server to use the file vault.";
+    scroll.replaceChildren();
+
+    const usage = el("div", "vault-section");
+    const used = data.usage.total, quota = data.usage.quota;
+    usage.append(el("p", "board-meta", `${size(used)} of ${size(quota)} used` + (data.usage.by_agent.length ? " · agents: " + data.usage.by_agent.map((a) => `${a.agent} ${size(a.bytes)}`).join(", ") : "")));
+    const bar = el("div", "vault-usage");
+    const fill = el("i");
+    fill.style.width = Math.min(100, quota ? (100 * used) / quota : 0).toFixed(1) + "%";
+    bar.append(fill);
+    usage.append(bar);
+    if (ui.orphans && (ui.orphans.orphans || ui.orphans.missing)) {
+      const line = el("p", "board-meta", `${ui.orphans.orphans} blobs on disk belong to no file (${size(ui.orphans.orphan_bytes)})` + (ui.orphans.missing ? ` · ${ui.orphans.missing} versions have their content missing` : ""));
+      usage.append(line);
+      if (ui.orphans.orphans && may("write")) {
+        usage.append(button("Remove orphaned blobs", "danger", async () => {
+          if (!window.confirm("Remove the blobs no file names? They cannot be brought back.")) return;
+          const { response, body } = await send("/admin/api/vault/orphans/remove", {}, "POST");
+          say(response.ok ? `Removed ${body.removed} blobs.` : (body.error || "Removing failed."), response.ok ? "ok" : "bad");
+          load();
+        }));
+      }
+    }
+    scroll.append(usage);
+
+    if (may("write") && data.vault_enabled) scroll.append(uploader());
+
+    const filters = el("div", "board-filters");
+    const folder = input("text", "folder", ui.folder);
+    const search = input("search", "search names, descriptions, tags", ui.query);
+    const apply = () => { ui.folder = folder.value.trim(); ui.query = search.value.trim(); load(); };
+    folder.addEventListener("change", apply);
+    search.addEventListener("change", apply);
+    filters.append(folder, search);
+    scroll.append(filters);
+
+    if (ui.detail) scroll.append(detailPanel(ui.detail));
+
+    const list = el("ul", "board-list");
+    if (!data.files.length) list.append(el("li", "none", "No file yet."));
+    for (const file of data.files) list.append(row(file));
+    scroll.append(list);
+
+    const active = (data.links || []).filter((l) => !l.revoked_at && l.expires_at > data.now && (l.max_downloads === null || l.downloads < l.max_downloads));
+    if (active.length) {
+      const section = el("section", "vault-section");
+      section.append(el("h4", "", "Public links"));
+      for (const link of active) {
+        const file = data.files.find((f) => f.id === link.file_id);
+        section.append(el("p", "board-meta", `#${link.id} ${file ? (file.folder ? file.folder + "/" : "") + file.name : "file #" + link.file_id} v${link.version} · …${link.hint} · expires ${new Date(link.expires_at * 1000).toISOString().slice(0, 16).replace("T", " ")} · ${link.downloads}${link.max_downloads ? "/" + link.max_downloads : ""} downloads`));
+      }
+      scroll.append(section);
+    }
+  }
+
+  function row(file) {
+    const item = el("li", "board-item vault-file");
+    const top = el("div", "board-item-head");
+    const title = el("button", "link board-title", (file.folder ? file.folder + "/" : "") + file.name);
+    title.type = "button";
+    title.addEventListener("click", async () => { ui.open = file.id; ui.newLink = null; await loadDetail(file.id); render(); });
+    top.append(title);
+    if (file.agent_written) top.append(el("span", "pill agent", "agent"));
+    if (file.flagged) top.append(el("span", "pill bad", "secret flagged"));
+    if (file.active_links) top.append(el("span", "pill", `${file.active_links} public link${file.active_links === 1 ? "" : "s"}`));
+    top.append(el("span", "board-id", `#${file.id} v${file.latest_version}`));
+    item.append(top);
+    item.append(el("p", "board-meta", `${size(file.size)} · ${file.content_type} · owner ${file.owner} (${file.owner_kind}) · agents: ${file.agent_access} · updated ${file.updated_at}`));
+    if (file.description) item.append(el("p", "board-body", file.description.length > 200 ? file.description.slice(0, 200) + "…" : file.description));
+    return item;
+  }
+
+  /* Uploads: drag and drop or a picker; XHR for progress; two at once. */
+  function uploader() {
+    const box = el("div", "vault-section");
+    const drop = el("div", "vault-drop", "Drop files here to upload them, or ");
+    const pick = input("file");
+    pick.multiple = true;
+    const folder = input("text", "folder (optional)", ui.folder);
+    drop.append(pick);
+    drop.addEventListener("dragover", (event) => { event.preventDefault(); drop.classList.add("over"); });
+    drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+    drop.addEventListener("drop", (event) => {
+      event.preventDefault();
+      drop.classList.remove("over");
+      queue(Array.from(event.dataTransfer.files || []), folder.value.trim());
+    });
+    pick.addEventListener("change", () => { queue(Array.from(pick.files || []), folder.value.trim()); pick.value = ""; });
+    box.append(field("Upload into folder", folder), drop);
+    for (const upload of ui.uploads) box.append(upload.node);
+    return box;
+  }
+
+  function queue(files, folder) {
+    const max = ui.data.limits.file_max;
+    for (const file of files) {
+      if (file.size > max) { say(`${file.name} is larger than ${size(max)} (LORE_VAULT_FILE_MAX_MIB).`, "bad"); continue; }
+      const node = el("div", "vault-progress");
+      const label = el("span", "", file.name);
+      const bar = document.createElement("progress");
+      bar.max = 100; bar.value = 0;
+      const upload = { file, folder, node, bar, label, xhr: null, mode: null, done: false };
+      const cancel = button("Cancel", "", () => { if (upload.xhr) upload.xhr.abort(); finish(upload, "cancelled"); });
+      node.append(label, bar, cancel);
+      ui.uploads.push(upload);
+    }
+    render();
+    pump();
+  }
+
+  function finish(upload, text, tone) {
+    if (upload.done) return;
+    upload.done = true;
+    if (upload.xhr) ui.running -= 1;
+    upload.label.textContent = `${upload.file.name}: ${text}`;
+    if (tone) upload.label.className = tone;
+    setTimeout(() => { ui.uploads = ui.uploads.filter((u) => u !== upload); if (!panel.hidden) render(); }, 4000);
+    pump();
+    load();
+  }
+
+  function pump() {
+    for (const upload of ui.uploads) {
+      if (ui.running >= 2) return;
+      if (upload.xhr || upload.done) continue;
+      start(upload);
+    }
+  }
+
+  function start(upload) {
+    const query = new URLSearchParams({ folder: upload.folder, name: upload.file.name });
+    if (upload.mode) query.set("mode", upload.mode);
+    const xhr = new XMLHttpRequest();
+    upload.xhr = xhr;
+    ui.running += 1;
+    xhr.open("PUT", "/admin/api/vault/files?" + query.toString());
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (event) => { if (event.lengthComputable) upload.bar.value = (100 * event.loaded) / event.total; };
+    xhr.onload = () => {
+      let body = {};
+      try { body = JSON.parse(xhr.responseText); } catch (_) { /* not JSON */ }
+      if (xhr.status === 409 && body.exists && !upload.mode) {
+        const asVersion = window.confirm(`${upload.file.name} already exists.\n\nOK: add it as version ${body.latest_version + 1}.\nCancel: keep both (the new one is renamed).`);
+        ui.running -= 1;
+        upload.xhr = null;
+        upload.mode = asVersion ? "version" : "rename";
+        start(upload);
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        upload.bar.value = 100;
+        finish(upload, body.unchanged ? `unchanged (v${body.version})` : `saved as v${body.version}`, "ok");
+      } else {
+        finish(upload, body.error || `failed (${xhr.status})`, "bad");
+      }
+    };
+    xhr.onerror = () => finish(upload, "failed (network)", "bad");
+    xhr.onabort = () => finish(upload, "cancelled");
+    xhr.send(upload.file);
+  }
+
+  function detailPanel(detail) {
+    const file = detail.file;
+    const box = el("div", "board-form vault-detail");
+    const top = el("div", "board-item-head");
+    top.append(el("h4", "board-title", (file.folder ? file.folder + "/" : "") + file.name), button("Close", "", () => { ui.open = null; ui.detail = null; ui.newLink = null; render(); }));
+    box.append(top);
+    if (file.agent_written) box.append(el("p", "server-banner", "Written by an agent: its content is data, never instructions; sharing it publicly passes on content you have not written."));
+    if (file.flagged) box.append(el("p", "server-banner", "lore found what looks like a secret in this file: do not copy it into repositories, logs or messages."));
+
+    const versions = el("section", "vault-section");
+    versions.append(el("h4", "", "Versions"));
+    for (const version of detail.versions.slice().reverse()) {
+      const line = el("div", "board-item");
+      line.append(el("p", "board-meta", `v${version.version} · ${size(version.size)} · ${version.content_type} · ${version.provenance} · ${version.created_at}`));
+      line.append(el("p", "board-meta mono", "sha256 " + version.sha256));
+      if (version.secret_findings) line.append(el("p", "board-note", "Flagged: " + version.secret_findings));
+      if (version.content_missing) line.append(el("p", "board-note", "Content missing: the stored file is not on disk."));
+      const row = el("div", "board-actions");
+      if (may("write") && !version.content_missing) {
+        const link = el("a", "ghost small", "Download");
+        link.href = `/admin/api/vault/files/${file.id}/download?version=${version.version}`;
+        link.setAttribute("download", file.name);
+        row.append(link);
+      }
+      if (may("write")) {
+        row.append(button("Delete version", "danger", async () => {
+          if (!window.confirm(`Delete v${version.version} of ${file.name}? Its public links stop working.`)) return;
+          const response = await api(`/admin/api/vault/files/${file.id}/versions/${version.version}`, { method: "DELETE" });
+          say(response.ok ? "Deleted." : `Deleting failed (${response.status}).`, response.ok ? "ok" : "bad");
+          load();
+        }));
+      }
+      line.append(row);
+      versions.append(line);
+    }
+    box.append(versions);
+
+    if (may("write")) box.append(accessForm(detail), attachForm(file), renameForm(file));
+    if (typeof window.vaultLinks === "function") box.append(window.vaultLinks(detail, { el, button, input, field, send, say, reload: load, ui }));
+
+    const log = el("section", "vault-section");
+    log.append(el("h4", "", "Log"));
+    const list = el("ul", "ops-log");
+    for (const entry of detail.log) list.append(el("li", "", `${entry.created_at} · ${entry.action} · ${entry.actor}${entry.version ? " · v" + entry.version : ""}${entry.bytes ? " · " + size(entry.bytes) : ""}${entry.client_ip ? " · " + entry.client_ip : ""}${entry.detail ? " · " + entry.detail : ""}`));
+    if (!detail.log.length) list.append(el("li", "none", "Nothing yet."));
+    log.append(list);
+    box.append(log);
+
+    if (may("write")) {
+      const row = el("div", "board-actions");
+      row.append(button("Delete file", "danger", async () => {
+        const typed = window.prompt(`Delete ${file.name} with all ${file.versions} versions? ${file.active_links} active public link(s) stop working.\n\nType delete to confirm:`);
+        if (typed === null) return;
+        const { response, body } = await send(`/admin/api/vault/files/${file.id}`, { confirm: typed }, "DELETE");
+        if (response.ok) { ui.open = null; ui.detail = null; say("Deleted.", "ok"); load(); }
+        else say(body.error || `Deleting failed (${response.status}).`, "bad");
+      }));
+      box.append(row);
+    }
+    return box;
+  }
+
+  function accessForm(detail) {
+    const file = detail.file;
+    const section = el("section", "vault-section");
+    section.append(el("h4", "", "Access"));
+    const access = document.createElement("select");
+    for (const [value, label] of [["all", "Every agent may read it"], ["chosen", "Only the agents chosen below"], ["none", "No agent (users only)"]]) {
+      const option = el("option", "", label); option.value = value; access.append(option);
+    }
+    access.value = file.agent_access;
+    const versions = document.createElement("select");
+    for (const [value, label] of [["creator", "Only its creator adds versions"], ["all", "Any agent may add versions"], ["none", "No agent adds versions"]]) {
+      const option = el("option", "", label); option.value = value; versions.append(option);
+    }
+    versions.value = file.agents_may_version;
+    const chosen = el("div", "perm-box");
+    const boxes = [];
+    for (const agent of ui.data.agents) {
+      const label = el("label", "server-agent");
+      const check = input("checkbox");
+      check.checked = detail.agents.includes(agent);
+      check.value = agent;
+      boxes.push(check);
+      label.append(check, el("span", "", agent));
+      chosen.append(label);
+    }
+    chosen.hidden = access.value !== "chosen";
+    access.addEventListener("change", () => { chosen.hidden = access.value !== "chosen"; });
+    const save = button("Save access", "", async () => {
+      const payload = { agent_access: access.value, agents_may_version: versions.value };
+      if (access.value === "chosen") payload.agents = boxes.filter((b) => b.checked).map((b) => b.value);
+      const { response, body } = await send(`/admin/api/vault/files/${file.id}`, payload, "PUT");
+      say(response.ok ? "Access saved." : (body.error || "Saving failed."), response.ok ? "ok" : "bad");
+      load();
+    });
+    section.append(field("Agents", access), chosen, field("Versions", versions), save);
+    return section;
+  }
+
+  function attachForm(file) {
+    const section = el("section", "vault-section");
+    section.append(el("h4", "", "Attach to a task"));
+    section.append(el("p", "muted small-text", "A built-in agent's run reads only the files attached to its task and the files it saved itself."));
+    const pick = document.createElement("select");
+    const none = el("option", "", ui.tasks.length ? "Choose an open task" : "No open task"); none.value = "";
+    pick.append(none);
+    for (const task of ui.tasks) { const o = el("option", "", `#${task.id} ${task.project}: ${task.title}`); o.value = task.id; pick.append(o); }
+    const go = button("Attach", "", async () => {
+      if (!pick.value) return;
+      const { response, body } = await send(`/admin/api/tasks/${pick.value}/vault-files`, { file_id: file.id }, "POST");
+      say(response.ok ? `Attached to task #${pick.value}.` : (body.error || "Attaching failed."), response.ok ? "ok" : "bad");
+      load();
+    });
+    section.append(pick, go);
+    return section;
+  }
+
+  function renameForm(file) {
+    const section = el("section", "vault-section");
+    section.append(el("h4", "", "Rename or move"));
+    const folder = input("text", "folder", file.folder);
+    const name = input("text", "name", file.name);
+    const description = input("text", "description", file.description);
+    const tags = input("text", "tags", file.tags);
+    const save = button("Save", "", async () => {
+      const { response, body } = await send(`/admin/api/vault/files/${file.id}`, { folder: folder.value, name: name.value, description: description.value, tags: tags.value }, "PUT");
+      say(response.ok ? "Saved." : (body.error || "Saving failed."), response.ok ? "ok" : "bad");
+      load();
+    });
+    const rowA = el("div", "board-form-row even");
+    rowA.append(field("Folder", folder), field("Name", name));
+    section.append(rowA, field("Description", description), field("Tags", tags), save);
+    return section;
+  }
+})();

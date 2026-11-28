@@ -884,6 +884,16 @@ pub(super) mod tests {
     /// free port: sessions `admin-token` (everything, fresh), `viewer-token`
     /// (nothing) and `writer-token` (write only).
     pub(in crate::admin) async fn serve(vault: Option<VaultKey>) -> (String, Arc<Admin>) {
+        let files = crate::filevault::FileVault::default();
+        *files.free_space.lock().unwrap() = Some(u64::MAX / 2);
+        serve_files(vault, files).await
+    }
+
+    /// `serve` with this file vault.
+    pub(in crate::admin) async fn serve_files(
+        vault: Option<VaultKey>,
+        files: crate::filevault::FileVault,
+    ) -> (String, Arc<Admin>) {
         static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "lore-admin-vaults-{}-{}",
@@ -912,7 +922,8 @@ pub(super) mod tests {
                 vault,
                 ops::Guard::default(),
             )
-            .with_server_vault(server_vault),
+            .with_server_vault(server_vault)
+            .with_file_vault(Arc::new(files)),
         );
         for (token, user) in [
             ("admin-token", SignedIn::builtin_admin()),

@@ -914,5 +914,233 @@ pub fn file_size(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().map(|m| m.len())
 }
 
+/// A folder: `a/b`, segments of 1 to 64 characters of letters, digits,
+/// `.`, `_`, ` ` and `-`, at most 8 deep, never `.` or `..`; empty is the
+/// top.
+pub fn check_folder(folder: &str) -> Result<String, String> {
+    let folder = folder.trim().trim_matches('/');
+    if folder.is_empty() {
+        return Ok(String::new());
+    }
+    let segments: Vec<&str> = folder.split('/').map(str::trim).collect();
+    let ok = segments.len() <= 8
+        && segments.iter().all(|segment| {
+            !segment.is_empty()
+                && segment.chars().count() <= 64
+                && *segment != "."
+                && *segment != ".."
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'))
+        });
+    if ok {
+        Ok(segments.join("/"))
+    } else {
+        Err(
+            "the folder must be up to 8 segments of 1 to 64 characters of letters, digits, `.`, \
+             `_`, space and `-`, without `.` or `..`"
+                .into(),
+        )
+    }
+}
+
+/// A file name: 1 to 200 characters, no `/`, `\\`, NUL or control
+/// characters, not `.` or `..`.
+pub fn check_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    let ok = !name.is_empty()
+        && name.chars().count() <= 200
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control());
+    if ok {
+        Ok(name.to_string())
+    } else {
+        Err("the name must be 1 to 200 characters without `/`, `\\` or control characters".into())
+    }
+}
+
+/// `report.pdf` → `report.<who>-<n>.pdf` (no extension: `<name>.<who>-<n>`).
+pub fn unique_name(name: &str, who: &str, n: u32) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem}.{who}-{n}.{ext}"),
+        _ => format!("{name}.{who}-{n}"),
+    }
+}
+
+/// The first free unique name next to `name` in `folder`.
+pub fn free_unique_name(db: &Db, folder: &str, name: &str, who: &str) -> Result<String> {
+    for n in 2..10_000 {
+        let candidate = unique_name(name, who, n);
+        if candidate.chars().count() <= 200 && db.vault_name_free(folder, &candidate)? {
+            return Ok(candidate);
+        }
+    }
+    anyhow::bail!("no free name next to {name}")
+}
+
+/// The headers every response carrying vault content has: always an
+/// attachment of `application/octet-stream`, never sniffed, sandboxed, not
+/// framed, not cached, with its size and hash. The detected type is never
+/// sent.
+pub fn download_headers(
+    name: &str,
+    size: u64,
+    sha256: &str,
+) -> Vec<(axum::http::HeaderName, String)> {
+    use axum::http::header;
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ascii = if ascii.trim_matches(['.', '_', ' ']).is_empty() {
+        "download".to_string()
+    } else {
+        ascii
+    };
+    let mut encoded = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    vec![
+        (header::CONTENT_TYPE, "application/octet-stream".into()),
+        (
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}"),
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox; frame-ancestors 'none'".into(),
+        ),
+        (header::X_FRAME_OPTIONS, "DENY".into()),
+        (
+            axum::http::HeaderName::from_static("cross-origin-resource-policy"),
+            "same-origin".into(),
+        ),
+        (header::CACHE_CONTROL, "private, no-store".into()),
+        (header::CONTENT_LENGTH, size.to_string()),
+        (
+            axum::http::HeaderName::from_static("x-content-sha256"),
+            sha256.to_string(),
+        ),
+    ]
+}
+
+/// A download response: the headers above and the decrypted stream; 410
+/// for a missing blob, 500 for a damaged one.
+pub fn download_response(
+    db: &Db,
+    key: &VaultKey,
+    vault: &FileVault,
+    file: &VaultFile,
+    version: &VaultVersion,
+    head: bool,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match BlobReader::open(db, key, vault, file, version) {
+        Ok(reader) => {
+            let headers = download_headers(&file.name, version.size as u64, &version.sha256);
+            let body = if head {
+                axum::body::Body::empty()
+            } else {
+                axum::body::Body::from_stream(reader.into_stream())
+            };
+            let mut response = body.into_response();
+            for (name, value) in headers {
+                if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+                    response.headers_mut().insert(name, value);
+                }
+            }
+            response
+        }
+        Err(ReadError::Missing) => (
+            axum::http::StatusCode::GONE,
+            "content missing: the stored file is not on disk\n",
+        )
+            .into_response(),
+        Err(ReadError::Damaged) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "the stored file is damaged or was written with another LORE_VAULT_KEY\n",
+        )
+            .into_response(),
+    }
+}
+
+/// Saves a request body streamed in chunks: written on the blocking pool
+/// as it arrives, at most `max` bytes, at least `declared` when given.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the store, the key, the limits and what the upload declared"
+)]
+pub async fn save_stream<S, E>(
+    db: Db,
+    key: VaultKey,
+    vault: std::sync::Arc<FileVault>,
+    guard: ops::Guard,
+    meta: VersionMeta,
+    max: u64,
+    declared: Option<u64>,
+    sha256: Option<String>,
+    mut body: S,
+) -> Result<Saved, SaveError>
+where
+    S: tokio_stream::Stream<Item = Result<Bytes, E>> + Unpin,
+{
+    use tokio_stream::StreamExt;
+    let (sender, mut receiver) = tokio::sync::mpsc::channel::<Bytes>(4);
+    let name = meta.name.clone();
+    let writer_db = db.clone();
+    let task = tokio::task::spawn_blocking(move || -> Result<Written, SaveError> {
+        let mut writer = BlobWriter::new(&writer_db, &name, max)?;
+        while let Some(chunk) = receiver.blocking_recv() {
+            writer.write(&chunk)?;
+        }
+        writer.finish(declared, &guard)
+    });
+    let mut interrupted = false;
+    while let Some(chunk) = body.next().await {
+        match chunk {
+            Ok(chunk) => {
+                if sender.send(chunk).await.is_err() {
+                    break;
+                }
+            }
+            Err(_) => {
+                interrupted = true;
+                break;
+            }
+        }
+    }
+    drop(sender);
+    let written = task
+        .await
+        .map_err(|e| SaveError::Failed(format!("storing failed: {e}")))?;
+    if interrupted {
+        return Err(SaveError::Failed("the upload was interrupted".into()));
+    }
+    let written = written?;
+    if let Some(expected) = sha256
+        && !expected.trim().eq_ignore_ascii_case(&written.sha256)
+    {
+        return Err(SaveError::Mismatch);
+    }
+    tokio::task::spawn_blocking(move || commit(&db, &key, &vault, written, &meta))
+        .await
+        .map_err(|e| SaveError::Failed(format!("storing failed: {e}")))?
+}
+
 #[cfg(test)]
 mod tests;
