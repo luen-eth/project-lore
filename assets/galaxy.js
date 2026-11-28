@@ -23,19 +23,21 @@
   /* How the galaxy looks; tune here. Alphas are per line, blended over
      (source-over), so a thousand lines stay lines. */
   const LOOK = {
-    hubLink: 0.12, // a project to each of its memories
-    sameProject: 0.34, crossProject: 0.16, gain: 0.2, // + similarity × gain
-    dustLink: 0.07, // between two small projects of the dust
-    agentFan: 0.085, // an agent to each memory it wrote
-    lineWidth: 0.65, // CSS pixels, whatever the zoom
-    node: 1.5, nodeGrow: 0.15, nodeMax: 8, // a memory's dot radius in CSS pixels, + per link
+    hubLink: 0.1, // a project to each of its memories
+    sameProject: 0.16, crossProject: 0.08, gain: 0.18, // + similarity × gain
+    dustLink: 0.04, // between two small projects of the dust
+    agentFan: 0.07, // an agent to each memory it wrote
+    lineWidth: 0.6, // CSS pixels, whatever the zoom
+    node: 2.3, nodeGrow: 0.12, nodeMax: 8, // a memory's dot radius in CSS pixels, + per link
+    dustNode: 1.1, dustAlpha: 0.5, dustHaze: 0.45, // the small projects' star dust
     hub: 2.8, hubGrow: 0.55, hubMax: 6, // a project's dot: radius + √members × grow (to max)
-    glow: 2.8, // the sprite's half-size, × the dot's radius
-    dotShare: 0.36, // of the sprite, the solid dot
-    glowAlpha: 0.4, // the soft glow around a dot
-    core: 0.75, // the bright core of a galaxy
-    haze: 0.16, // the wide faint haze around it
+    glow: 3, // the sprite's half-size, × the dot's radius
+    dotShare: 0.32, // of the sprite, the solid dot
+    glowAlpha: 0.45, // the soft glow around a dot
+    core: 0.95, // a galaxy's white-hot core
+    haze: 0.2, // a galaxy's wide coloured haze
     dim: 0.06, // what a hover or a filter leaves of the rest
+    agentLabelsFrom: 760, // below this card width agents' names show on hover only
   };
   const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const KIND = { neuron: 0, hub: 1, agent: 2 };
@@ -78,7 +80,7 @@
     while (b < m) b = Math.ceil(b * 1.35);
     return b;
   }
-  const radiusFor = (m) => 30 + 12 * Math.sqrt(bucket(m));
+  const radiusFor = (m) => 44 + 17 * Math.sqrt(bucket(m));
 
   function layoutGalaxies(nodes) {
     const hubs = nodes.filter((n) => n.kind === "hub")
@@ -100,7 +102,7 @@
     }
     for (const g of dust) g.hubs.sort((a, b) => (a.label < b.label ? -1 : 1));
     const all = galaxies.concat(dust);
-    for (const g of all) g.r = g.dust ? 40 + 7 * Math.sqrt(bucket(g.hubs.length * 4)) : radiusFor(g.members);
+    for (const g of all) g.r = g.dust ? 50 + 6 * Math.sqrt(bucket(g.members)) : radiusFor(g.members);
 
     // Pack: largest first, the first free spot along a spiral in an
     // ellipse 1.7 times as wide as it is high.
@@ -129,16 +131,27 @@
         const list = memoriesOf.get(hub.key), room = bucket(list.length);
         list.forEach((n, k) => armPlace(n, k, room, g, arms, twist, start, spin, g.r));
       } else {
-        // Dust: each small project a little knot of its own, the knots on
-        // the arms of the dust galaxy.
-        const room = bucket(g.hubs.length);
-        g.hubs.forEach((hub, k) => {
-          armPlace(hub, k, room, g, arms, twist, start, spin, g.r);
+        // Dust: an irregular cloud of dim points. Each small project sits
+        // where its name's hash puts it (a few lumps, denser in the
+        // middle), its memories scattered loosely around it.
+        const lumps = 3 + (g.seed % 3);
+        const lumpAt = [];
+        for (let l = 0; l < lumps; l++) {
+          const a = unit(g.seed + 101 * l) * Math.PI * 2, d = g.r * 0.55 * Math.sqrt(unit(g.seed + 211 * l));
+          lumpAt.push([g.x + Math.cos(a) * d * 1.3, g.y + Math.sin(a) * d]);
+        }
+        for (const hub of g.hubs) {
+          const h = hash(hub.label);
+          const [lx, ly] = lumpAt[h % lumps];
+          const a = unit(h + 3) * Math.PI * 2, d = g.r * 0.5 * Math.pow(unit(h + 5), 0.7);
+          hub.x = lx + Math.cos(a) * d * 1.3; hub.y = ly + Math.sin(a) * d;
+          hub.dust = true;
           memoriesOf.get(hub.key).forEach((n, j) => {
-            const a = j * 2.4 + unit(hash(hub.label) + j) * 0.8, d = 2 + 1.6 * Math.sqrt(j + 1);
-            n.x = hub.x + Math.cos(a) * d; n.y = hub.y + Math.sin(a) * d;
+            const b = unit(h + 17 * (j + 1)) * Math.PI * 2, e = 3 + 9 * unit(h + 29 * (j + 1));
+            n.x = hub.x + Math.cos(b) * e; n.y = hub.y + Math.sin(b) * e;
+            n.dust = true;
           });
-        });
+        }
       }
     }
 
@@ -174,13 +187,18 @@
      scatter from the place's own hash keeps the arm soft. */
   function armPlace(node, k, room, g, arms, twist, start, spin, size) {
     const arm = k % arms;
-    const r = Math.min(size * 0.95, 4 + (size - 4) * 0.92 * Math.sqrt((k + 1) / Math.max(room, k + 1)));
-    const t = r / size;
-    const angle = start + (arm * Math.PI * 2) / arms + spin * t * twist;
-    const scatter = (unit(g.seed + k * 31) - 0.5) * (2 + 9 * t);
-    const lean = (unit(g.seed + k * 57) - 0.5) * 0.18;
-    node.x = g.x + Math.cos(angle + lean) * r + Math.cos(angle + Math.PI / 2) * scatter;
-    node.y = g.y + Math.sin(angle + lean) * r + Math.sin(angle + Math.PI / 2) * scatter;
+    const r0 = size * 0.08;
+    const r = Math.min(size * 0.98, r0 + (size - r0) * Math.sqrt((k + 1) / Math.max(room, k + 1)));
+    // A logarithmic spiral: the angle grows with the log of the radius.
+    const angle = start + (arm * Math.PI * 2) / arms + spin * Math.log(r / r0) * (twist / 3.2);
+    // Around the arm, more spread further out; a near-normal scatter from
+    // two hashes (their difference), so most points hug the arm.
+    const spread = 1.5 + size * 0.065 * (r / size);
+    const across = (unit(g.seed + k * 31) - unit(g.seed + k * 47)) * spread;
+    const along = (unit(g.seed + k * 57) - unit(g.seed + k * 73)) * spread * 0.6;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    node.x = g.x + c * r - s * across + c * along;
+    node.y = g.y + s * r + c * across + s * along;
   }
 
   class Galaxy {
@@ -424,6 +442,34 @@
       return sprite;
     }
 
+    /* A galaxy's light, rendered once per colour and kind: a white-hot
+       core fading to the colour, and a wide haze at low alpha. */
+    glowSprite(g) {
+      const key = g.color + (g.dust ? "d" : "");
+      let sprite = this.coreSprites.get(key);
+      if (!sprite) {
+        const size = 256, h = size / 2, c = document.createElement("canvas");
+        c.width = c.height = size;
+        const x = c.getContext("2d");
+        const haze = x.createRadialGradient(h, h, 0, h, h, h);
+        haze.addColorStop(0, rgba(g.color, LOOK.haze * 1.6));
+        haze.addColorStop(0.35, rgba(g.color, LOOK.haze));
+        haze.addColorStop(0.7, rgba(g.color, LOOK.haze * 0.35));
+        haze.addColorStop(1, rgba(g.color, 0));
+        x.fillStyle = haze; x.fillRect(0, 0, size, size);
+        if (!g.dust) {
+          const core = x.createRadialGradient(h, h, 0, h, h, h * 0.24);
+          core.addColorStop(0, `rgba(255,255,255,${LOOK.core})`);
+          core.addColorStop(0.3, rgba(g.color, LOOK.core * 0.85));
+          core.addColorStop(1, rgba(g.color, 0));
+          x.fillStyle = core; x.fillRect(0, 0, size, size);
+        }
+        sprite = c;
+        this.coreSprites.set(key, sprite);
+      }
+      return sprite;
+    }
+
     coreSprite(color) {
       let sprite = this.coreSprites.get(color);
       if (!sprite) {
@@ -469,15 +515,14 @@
       ctx.setTransform(r * k, 0, 0, r * k, r * x, r * y);
       const px = 1 / k; // one CSS pixel in graph units
 
-      // The galaxies' glow: a bright core and a wide faint haze.
+      // The galaxies' light: a hot core and a wide soft haze, each drawn
+      // once into a sprite of its own (glowSprite) and only placed here.
       ctx.globalCompositeOperation = "source-over";
       for (const g of this.galaxies) {
         const lit = !dimming || g.hubs.some((hub) => on(hub));
-        const haze = g.r * 1.25, core = g.r * (g.dust ? 0.3 : 0.42);
-        ctx.globalAlpha = LOOK.haze * (lit ? 1 : 0.3) * (g.dust ? 0.6 : 1);
-        ctx.drawImage(this.coreSprite(g.color), g.x - haze, g.y - haze, haze * 2, haze * 2);
-        ctx.globalAlpha = LOOK.core * (lit ? 1 : 0.3) * (g.dust ? 0.4 : 1);
-        ctx.drawImage(this.coreSprite(g.color), g.x - core, g.y - core, core * 2, core * 2);
+        const half = g.r * 1.35;
+        ctx.globalAlpha = (lit ? 1 : 0.3) * (g.dust ? LOOK.dustHaze : 1);
+        ctx.drawImage(this.glowSprite(g), g.x - half, g.y - half, half * 2, half * 2);
       }
 
       // Lines, batched by colour and alpha.
@@ -493,7 +538,7 @@
       for (const link of this.links) {
         const both = on(link.a) && on(link.b);
         let alpha;
-        if (link.kind === "hub") alpha = LOOK.hubLink;
+        if (link.kind === "hub") { if (link.a.dust) continue; alpha = LOOK.hubLink; }
         else if (link.kind === "agent") continue; // the fans below say more
         else if (link.a.hub === link.b.hub) alpha = LOOK.sameProject + link.strength * LOOK.gain;
         else if (this.dusty.has(link.a.hub) && this.dusty.has(link.b.hub)) alpha = LOOK.dustLink;
@@ -541,11 +586,13 @@
       for (const node of this.nodes) {
         const bright = on(node);
         if (node.kind === "neuron") {
-          const radius = (LOOK.node + Math.min(node.degree || 0, LOOK.nodeMax) * LOOK.nodeGrow) * (node === this.hover || node === this._selected ? 1.8 : 1);
+          const grown = node.dust ? LOOK.dustNode : LOOK.node + Math.min(node.degree || 0, LOOK.nodeMax) * LOOK.nodeGrow;
+          const radius = grown * (node === this.hover || node === this._selected ? 1.8 : 1);
           const size = radius * LOOK.glow * px;
-          ctx.globalAlpha = bright ? (node.hollow ? 0.7 : 1) : 0.14;
+          ctx.globalAlpha = (bright ? (node.hollow ? 0.7 : 1) : 0.14) * (node.dust ? LOOK.dustAlpha : 1);
           ctx.drawImage(this.sprite(node.color), node.x - size, node.y - size, size * 2, size * 2);
         } else if (node.kind === "hub") {
+          if (node.dust && node !== this.hover) continue;
           const radius = LOOK.hub + Math.min(Math.sqrt(node.members || 1) * LOOK.hubGrow, LOOK.hubMax);
           const size = radius * LOOK.glow * px * (node === this.hover ? 1.4 : 1);
           ctx.globalAlpha = bright ? 1 : 0.15;
@@ -593,8 +640,10 @@
       ctx.textAlign = "center";
       ctx.textBaseline = "top";
       ctx.font = "600 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace";
+      const small = this.width < LOOK.agentLabelsFrom;
       for (const node of this.nodes) {
         if (node.kind !== "agent") continue;
+        if (small && node !== this.hover) continue;
         const sx = node.x * k + x, sy = node.y * k + y;
         if (sx < -60 || sy < -20 || sx > this.width + 60 || sy > this.height + 20) continue;
         ctx.globalAlpha = on(node) ? 0.92 : 0.3;
