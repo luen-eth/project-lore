@@ -184,6 +184,19 @@ const TASK_RUN_TOOLS: &[&str] = &[
     "vault_file_upload_url",
 ];
 
+/// The agent browser's tools: in task and delegated runs, never in a
+/// conversation.
+const BROWSER_RUN_TOOLS: &[&str] = &[
+    "browser_open",
+    "browser_screenshot",
+    "browser_click",
+    "browser_type",
+    "browser_scroll",
+    "browser_text",
+    "browser_logs",
+    "browser_close",
+];
+
 /// What a conversation may call besides the read tools.
 const CHAT_RUN_TOOLS: &[&str] = &["hello", "bye"];
 
@@ -529,6 +542,11 @@ impl RunScope {
             ));
         }
         if TASK_RUN_TOOLS.contains(&tool) {
+            return Ok(());
+        }
+        // The agent browser: previews are what task runs use it for; the
+        // tools check the rest themselves.
+        if BROWSER_RUN_TOOLS.contains(&tool) {
             return Ok(());
         }
         if tool == "task_update" {
