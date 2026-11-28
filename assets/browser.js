@@ -295,7 +295,19 @@
   canvas.tabIndex = 0;
   const empty = el("p", "browser-empty muted", "Waiting for the page…");
   body.append(canvas, empty, el("div", "term-shield"));
-  win.append(bar, nav, body);
+  // Why the last address or action was refused, in words under the address
+  // bar (the state dot above has no room for a sentence).
+  const notice = el("div", "browser-notice", "");
+  notice.setAttribute("role", "alert");
+  notice.hidden = true;
+  let noticeTimer = 0;
+  function showNotice(message) {
+    notice.textContent = message;
+    notice.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { notice.hidden = true; }, 12000);
+  }
+  win.append(bar, nav, notice, body);
   const float = new window.FloatWindow(win, "lore.browser.window", {
     bar,
     defaultSize: { w: 820, h: 560 },
@@ -366,7 +378,7 @@
       if (typeof event.data === "string") {
         let value;
         try { value = JSON.parse(event.data); } catch { return; }
-        if (value.type === "error") { badge.textContent = value.message; return; }
+        if (value.type === "error") { showNotice(value.message); return; }
         if (value.type === "detached") { hideWindow(); return; }
         renderLive(value);
         return;
@@ -399,8 +411,12 @@
   }
 
   function submitNav() {
-    const url = navInput.value.trim();
-    if (url) liveSend({ t: "nav", url });
+    let url = navInput.value.trim();
+    if (!url) return;
+    // "google.com" means https://google.com, as in any address bar.
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = "https://" + url;
+    notice.hidden = true;
+    liveSend({ t: "nav", url });
   }
 
   /* The owner's input, in the page's own CSS pixels: the canvas is shown
