@@ -325,7 +325,10 @@
 
     /* ---- Camera ---- */
     fit() {
-      const shown = this.nodes;
+      // In a small card the galaxies fill it; the agents' rim (and their
+      // fans) runs past the edge.
+      const small = this.width < LOOK.agentLabelsFrom;
+      const shown = small ? this.nodes.filter((n) => n.kind !== "agent") : this.nodes;
       if (!shown.length) { this.view = { x: this.width / 2, y: this.height / 2, k: 1 }; return; }
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const n of shown) {
