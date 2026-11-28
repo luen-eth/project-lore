@@ -323,4 +323,43 @@ mod tests {
         );
         assert_eq!(param(&json!(true)), MyValue::Int(1));
     }
+
+    use crate::databases::live;
+
+    async fn setup(kind: Kind) {
+        let target = live::target(kind);
+        for statement in [
+            "DROP TABLE IF EXISTS orders",
+            "CREATE TABLE orders (id int PRIMARY KEY AUTO_INCREMENT, item varchar(50), price decimal(10,2), made date)",
+            "INSERT INTO orders (item, price, made) VALUES ('a', 1.50, '2026-11-28'), ('b', 2.25, NULL)",
+        ] {
+            query(&target, Level::Write, statement, &[], &live::limits()).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn live_mysql_and_mariadb_enforce_read_only() {
+        if !live::enabled() {
+            return;
+        }
+        for kind in [Kind::Mysql, Kind::Mariadb] {
+            setup(kind).await;
+            let target = live::target(kind);
+            let out = query(&target, Level::Read, "SELECT id, item, price, made FROM orders WHERE id = ?", &[json!(1)], &live::limits()).await.unwrap();
+            assert_eq!(out.rows[0], vec![json!(1), json!("a"), json!("1.50"), json!("2026-11-28")], "{kind:?}");
+            // Past lore's checks, the READ ONLY transaction refuses a write.
+            let mut conn = connect(&target, &live::limits()).await.unwrap();
+            conn.query_drop("START TRANSACTION READ ONLY").await.unwrap();
+            let error = run(&mut conn, "INSERT INTO orders (item) VALUES ('x')", &[], &live::limits()).await.unwrap_err();
+            assert!(error.to_lowercase().contains("read only"), "{kind:?}: {error}");
+            // One statement per prepared statement.
+            let error = run(&mut conn, "SELECT 1; SELECT 2", &[], &live::limits()).await.unwrap_err();
+            assert!(error.contains("syntax") || error.contains("1064"), "{kind:?}: {error}");
+            drop(conn);
+            let schema = schema(&target, None, Some("orders"), &live::limits()).await.unwrap();
+            assert_eq!(schema["columns"][0]["name"], "id", "{kind:?}");
+            let out = query(&target, Level::Write, "DELETE FROM orders WHERE id = ?", &[json!(2)], &live::limits()).await.unwrap();
+            assert_eq!(out.affected, Some(1), "{kind:?}");
+        }
+    }
 }

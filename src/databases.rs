@@ -1100,3 +1100,92 @@ mod tests {
         assert_eq!(redis.log_text(), "[db 2] GET \"a key\"");
     }
 }
+
+/// Tests against real servers, skipped unless `LORE_TEST_DATABASES=1`.
+/// Start them with (ports on loopback only):
+///
+/// ```sh
+/// docker run -d --name lore-dbtest-pg -e POSTGRES_PASSWORD=pg-test-password-1 -e POSTGRES_USER=lore -e POSTGRES_DB=shop -p 127.0.0.1:55432:5432 postgres:16-alpine
+/// docker run -d --name lore-dbtest-mongo -e MONGO_INITDB_ROOT_USERNAME=mongo -e MONGO_INITDB_ROOT_PASSWORD=mongo-test-password-1 -p 127.0.0.1:57017:27017 mongo:8
+/// docker run -d --name lore-dbtest-mysql -e MYSQL_ROOT_PASSWORD=root-test-password-1 -e MYSQL_DATABASE=shop -e MYSQL_USER=app -e MYSQL_PASSWORD=mysql-test-password-1 -p 127.0.0.1:53306:3306 mysql:8.4
+/// docker run -d --name lore-dbtest-maria -e MARIADB_ROOT_PASSWORD=root-test-password-1 -e MARIADB_DATABASE=shop -e MARIADB_USER=app -e MARIADB_PASSWORD=maria-test-password-1 -p 127.0.0.1:53307:3306 mariadb:11
+/// docker run -d --name lore-dbtest-redis -p 127.0.0.1:56379:6379 redis:7-alpine redis-server --requirepass redis-test-password-1
+/// LORE_TEST_DATABASES=1 cargo test databases::live -- --test-threads=1
+/// ```
+#[cfg(test)]
+pub(crate) mod live {
+    use super::*;
+
+    pub fn enabled() -> bool {
+        std::env::var("LORE_TEST_DATABASES").is_ok_and(|v| v == "1")
+    }
+
+    pub fn target(kind: Kind) -> Target {
+        let (port, user, password, database, auth) = match kind {
+            Kind::Postgres => (55432, "lore", "pg-test-password-1", "shop", ""),
+            Kind::Mongo => (57017, "mongo", "mongo-test-password-1", "shop", "admin"),
+            Kind::Mysql => (53306, "app", "mysql-test-password-1", "shop", ""),
+            Kind::Mariadb => (53307, "app", "maria-test-password-1", "shop", ""),
+            Kind::Redis => (56379, "", "redis-test-password-1", "", ""),
+        };
+        Target {
+            kind,
+            host: "127.0.0.1".into(),
+            port,
+            username: user.into(),
+            password: Some(Arc::new(Zeroizing::new(password.into()))),
+            database: database.into(),
+            auth_database: auth.into(),
+            tls: false,
+            rule: DbAddressRule {
+                unchecked: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    pub fn limits() -> Limits {
+        Limits {
+            rows: 100,
+            bytes: 256 * 1024,
+            timeout: Duration::from_secs(10),
+        }
+    }
+
+    pub fn sql(text: &str) -> Request {
+        Request::Sql {
+            sql: text.into(),
+            params: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_real_address_rule_refuses_loopback_test_servers() {
+        if !enabled() {
+            return;
+        }
+        let mut target = target(Kind::Postgres);
+        target.rule = DbAddressRule {
+            refuse_local: true,
+            ..Default::default()
+        };
+        let error = execute(&target, Level::Read, &sql("SELECT 1"), &limits())
+            .await
+            .unwrap_err();
+        assert!(error.contains("not allowed"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn the_page_test_works_for_every_kind() {
+        if !enabled() {
+            return;
+        }
+        for kind in Kind::ALL {
+            let answer = test(&target(kind)).await;
+            assert!(answer.is_ok(), "{kind:?}: {answer:?}");
+        }
+        let mut wrong = target(Kind::Mongo);
+        wrong.password = Some(Arc::new(Zeroizing::new("wrong-password".into())));
+        assert!(test(&wrong).await.unwrap_err().contains("signing in"));
+    }
+}

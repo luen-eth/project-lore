@@ -4335,9 +4335,12 @@ impl Db {
         duration_ms: i64,
     ) -> Result<OpLog> {
         let agent = agent.trim().to_lowercase();
-        // `ssh`: the server vault's commands are logged here too.
+        // `ssh`: the server vault's commands are logged here too; `db`:
+        // brokered database queries.
         let provider = if provider.trim().eq_ignore_ascii_case("ssh") {
             "ssh".to_string()
+        } else if provider.trim().eq_ignore_ascii_case("db") {
+            "db".to_string()
         } else {
             normalize_level_provider(provider)?
         };

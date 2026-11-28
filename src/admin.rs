@@ -21,6 +21,7 @@ mod builtin;
 mod factors;
 mod notes;
 mod security;
+mod databases;
 mod servers;
 mod stats;
 mod vaultfiles;
@@ -512,6 +513,7 @@ fn needs_fresh(method: &axum::http::Method, pattern: &str) -> bool {
     };
     FRESH_ROUTES
         .iter()
+        .chain(databases::FRESH_ROUTES)
         .any(|(m, path)| *m == method && *path == pattern)
 }
 
@@ -529,6 +531,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
         .chain(stats::ROUTES)
         .chain(servers::ROUTES)
         .chain(vaultfiles::ROUTES)
+        .chain(databases::ROUTES)
         .find(|(m, path, _)| *m == method && *path == pattern)
         .map(|(_, _, access)| *access)
 }
@@ -622,6 +625,8 @@ pub struct Admin {
     server_vault: Arc<crate::servers::ServerVault>,
     /// The file vault's limits and blob directory.
     file_vault: Arc<crate::filevault::FileVault>,
+    /// Brokered database access: limits, address rule and slots.
+    db_vault: Arc<crate::databases::DatabaseVault>,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -702,6 +707,7 @@ impl Admin {
             stats,
             server_vault: Arc::default(),
             file_vault: Arc::default(),
+            db_vault: Arc::default(),
         }
     }
 
@@ -731,6 +737,11 @@ impl Admin {
 
     /// Shares the server vault's limits, address rule and slots with the
     /// MCP tools.
+    pub fn with_db_vault(mut self, vault: Arc<crate::databases::DatabaseVault>) -> Self {
+        self.db_vault = vault;
+        self
+    }
+
     pub fn with_server_vault(mut self, vault: Arc<crate::servers::ServerVault>) -> Self {
         self.server_vault = vault;
         self
@@ -1168,6 +1179,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .merge(stats::routes())
         .merge(servers::routes())
         .merge(vaultfiles::routes())
+        .merge(databases::routes())
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(admin.clone(), guard))
         // Before the guard: a cross-site write is refused whoever sent it.
@@ -1197,6 +1209,7 @@ fn build_id() -> String {
         vaultfiles::SCRIPT,
     )
         .hash(&mut hasher);
+    databases::SCRIPT.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 

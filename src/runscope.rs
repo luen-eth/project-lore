@@ -172,6 +172,13 @@ const RUN_READ_TOOLS: &[&str] = &[
 /// server is unbounded, and nobody watches a run).
 const SERVER_TOOLS: &[&str] = &["servers", "ssh", "server_upload", "server_download"];
 
+/// Brokered database access: never in a run either. A run works
+/// unattended on content others wrote (a task, a repository, a
+/// question), and it can publish (commits, logs, saved files): a prompt
+/// injection there could read the owner's data and carry it out. The
+/// owner reaches databases through sessions and terminals they watch.
+const DATABASE_TOOLS: &[&str] = &["db_list", "db_schema", "db_query"];
+
 /// What a task run may call besides the read tools.
 const TASK_RUN_TOOLS: &[&str] = &[
     "hello",
@@ -513,6 +520,13 @@ impl RunScope {
             return Err(
                 "a built-in agent's run may not use servers: the owner gives server access to \
                  agents in sessions and terminals only"
+                    .into(),
+            );
+        }
+        if DATABASE_TOOLS.contains(&tool) {
+            return Err(
+                "a built-in agent's run may not use databases: the owner gives database access \
+                 to agents in sessions and terminals only"
                     .into(),
             );
         }

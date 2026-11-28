@@ -664,4 +664,92 @@ mod tests {
         assert_eq!(decode(&Type::NUMERIC, &raw), json!("123.45"));
         assert!(decode(&Type::INTERVAL, &[0; 16]).as_str().unwrap().contains("::text"));
     }
+
+    use crate::databases::{Kind, live};
+
+    async fn setup() {
+        let target = live::target(Kind::Postgres);
+        for statement in [
+            "DROP TABLE IF EXISTS orders",
+            "CREATE TABLE orders (id serial PRIMARY KEY, item text, price numeric(10,2), meta jsonb, at timestamptz DEFAULT '2026-01-02 03:04:05+00')",
+            "INSERT INTO orders (item, price, meta) SELECT 'item ' || g, g * 1.5, jsonb_build_object('n', g) FROM generate_series(1, 150) g",
+        ] {
+            super::super::execute(&target, Level::Write, &live::sql(statement), &live::limits()).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn live_reads_are_bounded_and_typed() {
+        if !live::enabled() {
+            return;
+        }
+        setup().await;
+        let target = live::target(Kind::Postgres);
+        let out = query(&target, Level::Read, "SELECT id, item, price, meta, at FROM orders WHERE id <= $1 ORDER BY id", &[json!(3)], &live::limits()).await.unwrap();
+        assert_eq!(out.columns, ["id", "item", "price", "meta", "at"]);
+        assert_eq!(out.rows[0], vec![json!(1), json!("item 1"), json!("1.50"), json!({"n": 1}), json!("2026-01-02T03:04:05Z")]);
+        let all = query(&target, Level::Read, "SELECT * FROM orders", &[], &live::limits()).await.unwrap();
+        assert_eq!(all.rows.len(), 100);
+        assert!(all.truncated);
+        // The superuser reads as pg_read_all_data.
+        let who = query(&target, Level::Read, "SELECT current_user", &[], &live::limits()).await.unwrap();
+        assert_eq!(who.rows[0][0], json!("pg_read_all_data"));
+    }
+
+    #[tokio::test]
+    async fn live_read_only_is_enforced_by_the_server_too() {
+        if !live::enabled() {
+            return;
+        }
+        setup().await;
+        let target = live::target(Kind::Postgres);
+        // sqlguard lets a WITH through; the read-only transaction stops it.
+        let error = query(&target, Level::Read, "WITH d AS (DELETE FROM orders RETURNING id) SELECT count(*) FROM d", &[], &live::limits()).await.unwrap_err();
+        assert!(error.contains("read-only"), "{error}");
+        // Past lore's checks (called directly), the role and the
+        // transaction still refuse what a superuser could do.
+        let client = connect(&target, &live::limits()).await.unwrap();
+        begin_read_only(&client, &live::limits()).await.unwrap();
+        let error = run(&client, "SELECT pg_read_file('/etc/hostname')", &[], &live::limits()).await.unwrap_err();
+        assert!(error.contains("permission denied"), "{error}");
+        let _ = client.batch_execute("ROLLBACK").await;
+        let client = connect(&target, &live::limits()).await.unwrap();
+        begin_read_only(&client, &live::limits()).await.unwrap();
+        let error = run(&client, "CREATE TABLE x (a int)", &[], &live::limits()).await.unwrap_err();
+        assert!(error.contains("read-only") || error.contains("permission denied"), "{error}");
+        drop(client);
+        // A multi-statement text is refused by the server's prepare as well.
+        let client = connect(&target, &live::limits()).await.unwrap();
+        let error = run(&client, "SELECT 1; SELECT 2", &[], &live::limits()).await.unwrap_err();
+        assert!(error.contains("multiple commands"), "{error}");
+        // The rows are all still there.
+        let count = query(&target, Level::Read, "SELECT count(*) FROM orders", &[], &live::limits()).await.unwrap();
+        assert_eq!(count.rows[0][0], json!(150));
+    }
+
+    #[tokio::test]
+    async fn live_timeouts_stop_the_statement() {
+        if !live::enabled() {
+            return;
+        }
+        let target = live::target(Kind::Postgres);
+        let limits = Limits { timeout: std::time::Duration::from_secs(1), ..live::limits() };
+        let error = query(&target, Level::Read, "SELECT pg_sleep(5)", &[], &limits).await.unwrap_err();
+        assert!(error.contains("statement timeout"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn live_writes_and_schema() {
+        if !live::enabled() {
+            return;
+        }
+        setup().await;
+        let target = live::target(Kind::Postgres);
+        let out = query(&target, Level::Write, "UPDATE orders SET item = $1 WHERE id = $2", &[json!("renamed"), json!(1)], &live::limits()).await.unwrap();
+        assert_eq!(out.affected, Some(1));
+        let schema = schema(&target, None, None, &live::limits()).await.unwrap();
+        assert!(schema["tables"].as_array().unwrap().iter().any(|t| t["name"] == "public.orders"), "{schema}");
+        let table = super::schema(&target, None, Some("orders"), &live::limits()).await.unwrap();
+        assert_eq!(table["columns"][0]["name"], "id");
+    }
 }

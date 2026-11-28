@@ -763,4 +763,58 @@ mod tests {
         assert_eq!(to_json(Bson::Document(document))["_id"]["$oid"], json!("65a1b2c3d4e5f60718293a4b"));
         assert!(to_document(&json!([1]), "filter").is_err());
     }
+
+    use crate::databases::{Kind, live};
+
+    fn m(op: &str) -> MongoRequest {
+        MongoRequest { database: "shop".into(), collection: "orders".into(), op: op.into(), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn live_mongo_reads_writes_and_refusals() {
+        if !live::enabled() {
+            return;
+        }
+        let target = live::target(Kind::Mongo);
+        let mut delete = m("delete");
+        delete.filter = Some(json!({}));
+        delete.options = Some(json!({"multi": true}));
+        query(&target, Level::Write, &delete, &live::limits()).await.unwrap();
+        let mut insert = m("insert");
+        insert.documents = Some(Value::Array((0..150).map(|i| json!({"n": i, "tag": if i % 2 == 0 { "even" } else { "odd" }})).collect()));
+        let out = query(&target, Level::Write, &insert, &live::limits()).await.unwrap();
+        assert_eq!(out.affected, Some(150));
+        let mut find = m("find");
+        find.filter = Some(json!({"tag": "even"}));
+        find.options = Some(json!({"sort": {"n": 1}, "projection": {"_id": 0}}));
+        let out = query(&target, Level::Read, &find, &live::limits()).await.unwrap();
+        assert_eq!(out.documents.as_ref().unwrap().len(), 75);
+        assert_eq!(out.documents.as_ref().unwrap()[0], json!({"n": 0, "tag": "even"}));
+        assert!(!out.truncated);
+        let all = query(&target, Level::Read, &m("find"), &live::limits()).await.unwrap();
+        assert_eq!(all.documents.unwrap().len(), 100);
+        assert!(all.truncated);
+        let mut count = m("count");
+        count.filter = Some(json!({"tag": "odd"}));
+        assert_eq!(query(&target, Level::Read, &count, &live::limits()).await.unwrap().value, Some(json!(75)));
+        let mut distinct = m("distinct");
+        distinct.key = Some("tag".into());
+        assert_eq!(query(&target, Level::Read, &distinct, &live::limits()).await.unwrap().documents.unwrap().len(), 2);
+        let mut agg = m("aggregate");
+        agg.pipeline = Some(json!([{"$group": {"_id": "$tag", "c": {"$sum": 1}}}, {"$sort": {"_id": 1}}]));
+        assert_eq!(query(&target, Level::Read, &agg, &live::limits()).await.unwrap().documents.unwrap()[0], json!({"_id": "even", "c": 75}));
+        let mut out_stage = m("aggregate");
+        out_stage.pipeline = Some(json!([{"$out": "copy"}]));
+        assert!(query(&target, Level::Read, &out_stage, &live::limits()).await.is_err());
+        assert!(query(&target, Level::Read, &insert, &live::limits()).await.is_err());
+        let schema = schema(&target, Some("shop"), None, &live::limits()).await.unwrap();
+        assert!(schema["collections"].as_array().unwrap().contains(&json!("orders")), "{schema}");
+        let fields = schema_fields(&target).await;
+        assert!(fields.contains(&"tag".to_string()), "{fields:?}");
+    }
+
+    async fn schema_fields(target: &Target) -> Vec<String> {
+        let schema = schema(target, Some("shop"), Some("orders"), &live::limits()).await.unwrap();
+        schema["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect()
+    }
 }

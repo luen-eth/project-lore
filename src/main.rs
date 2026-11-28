@@ -264,9 +264,19 @@ async fn run() -> Result<()> {
             _ => tracing::warn!("reading the file vault's usage failed"),
         }
     }
+    // Brokered database access: its limits (LORE_DB_*), the address rule
+    // and the slots, shared by the page and the tools. Rows a stopped lore
+    // left `running` are marked `interrupted`.
+    let db_vault = Arc::new(databases::DatabaseVault::new(databases::DbConfig::from_env()?));
+    match db.interrupt_running_db_queries() {
+        Ok(0) => {}
+        Ok(count) => tracing::warn!(count, "database queries were interrupted by the last stop"),
+        Err(error) => tracing::warn!(%error, "marking interrupted database queries failed"),
+    }
     let lore = lore
         .with_server_vault(server_vault.clone())
-        .with_file_vault(file_vault.clone());
+        .with_file_vault(file_vault.clone())
+        .with_db_vault(db_vault.clone());
     let admin = match admin_password()? {
         Some(password) => {
             let viewer_password = viewer_password(&password)?;
@@ -296,7 +306,8 @@ async fn run() -> Result<()> {
                 )
                 .with_sign_in(sign_in)
                 .with_server_vault(server_vault.clone())
-                .with_file_vault(file_vault.clone()),
+                .with_file_vault(file_vault.clone())
+                .with_db_vault(db_vault.clone()),
             )
         }
         None => {
@@ -385,6 +396,25 @@ async fn run() -> Result<()> {
             }
         }
         server_vault.deny_also(&ranges);
+        db_vault.deny_also(&ranges);
+    }
+    // The database query log, pruned like the command log
+    // (LORE_DB_LOG_DAYS; 0, the default, keeps every row).
+    if db_vault.config.log_days > 0 {
+        let db = db.clone();
+        let days = db_vault.config.log_days;
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+            loop {
+                every.tick().await;
+                let db = db.clone();
+                match tokio::task::spawn_blocking(move || db.prune_db_queries(days)).await {
+                    Ok(Ok(0)) => {}
+                    Ok(Ok(removed)) => tracing::info!(removed, "pruned the database query log"),
+                    other => tracing::warn!(?other, "pruning the database query log failed"),
+                }
+            }
+        });
     }
     // The command log: pruned at start-up and once a day when
     // LORE_SSH_LOG_DAYS is set (0, the default, keeps every row).

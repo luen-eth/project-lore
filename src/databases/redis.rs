@@ -432,4 +432,36 @@ mod tests {
         assert_eq!(reader.reply(0).await.unwrap(), Err("ERR wrong".into()));
         assert_eq!(encode(&words("GET k")), b"*2\r\n$3\r\nGET\r\n$1\r\nk\r\n".to_vec());
     }
+
+    use crate::databases::{Kind, live};
+
+    fn w(text: &str) -> Vec<String> {
+        text.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[tokio::test]
+    async fn live_redis_reads_writes_and_refusals() {
+        if !live::enabled() {
+            return;
+        }
+        let target = live::target(Kind::Redis);
+        let l = live::limits();
+        assert_eq!(query(&target, Level::Write, Some(1), &w("SET lore:test hello"), &l).await.unwrap().value, Some(json!("OK")));
+        assert_eq!(query(&target, Level::Read, Some(1), &w("GET lore:test"), &l).await.unwrap().value, Some(json!("hello")));
+        assert_eq!(query(&target, Level::Read, Some(0), &w("GET lore:test"), &l).await.unwrap().value, Some(Value::Null));
+        assert!(query(&target, Level::Read, Some(1), &w("DEL lore:test"), &l).await.is_err());
+        assert!(query(&target, Level::Write, Some(1), &w("CONFIG GET dir"), &l).await.is_err());
+        let error = query(&target, Level::Read, Some(1), &w("NOSUCH"), &l).await.unwrap_err();
+        assert!(error.contains("read access"), "{error}");
+        for i in 0..150 {
+            query(&target, Level::Write, Some(1), &w(&format!("RPUSH lore:list {i}")), &l).await.unwrap();
+        }
+        let out = query(&target, Level::Read, Some(1), &w("LRANGE lore:list 0 -1"), &l).await.unwrap();
+        assert_eq!(out.value.unwrap().as_array().unwrap().len(), 100);
+        assert!(out.truncated);
+        query(&target, Level::Write, Some(1), &w("DEL lore:list lore:test"), &l).await.unwrap();
+        let mut wrong = target.clone();
+        wrong.password = Some(std::sync::Arc::new(zeroize::Zeroizing::new("nope-nope".into())));
+        assert!(query(&wrong, Level::Read, None, &w("PING"), &l).await.unwrap_err().contains("signing in"));
+    }
 }
