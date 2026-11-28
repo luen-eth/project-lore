@@ -70,7 +70,7 @@
   details.hidden = true;
   const fields = {};
   for (const [key, label] of [
-    ["load", "Load 1/5/15"], ["mem", "Memory"], ["swap", "Swap"], ["disk", "Disk"],
+    ["load", "Load 1/5/15"], ["cores", "Cores"], ["mem", "Memory"], ["swap", "Swap"], ["disk", "Disk"], ["free", "Disk free"],
     ["rss", "lore memory"], ["lcpu", "lore CPU"], ["box", "Container"],
   ]) {
     const term = el("dt", null, label);
@@ -94,6 +94,7 @@
   head.addEventListener("click", () => setCollapsed(!collapsed, true));
   body.addEventListener("click", () => {
     details.hidden = !details.hidden;
+    root.classList.toggle("open", !details.hidden);
     body.setAttribute("aria-expanded", details.hidden ? "false" : "true");
   });
   body.setAttribute("aria-expanded", "false");
@@ -144,14 +145,14 @@
     }
 
     const c = sample.cpu, mm = sample.memory, d = sample.disk, l = sample.lore || {};
-    fields.load.value.textContent = c && c.load
-      ? `${c.load.map((v) => v.toFixed(2)).join(" / ")} (${c.cores} cores)`
-      : c ? `${c.cores} cores` : "–";
+    fields.load.value.textContent = c && c.load ? c.load.map((v) => v.toFixed(2)).join("  ") : "\u2013";
+    fields.cores.value.textContent = c ? String(c.cores) : "\u2013";
     fields.mem.value.textContent = mm ? `${gib(mm.used)} of ${gib(mm.total)}` : "–";
     fields.swap.value.textContent = mm
       ? (mm.swap_total ? `${gib(mm.swap_used)} of ${gib(mm.swap_total)}` : "none")
       : "–";
-    fields.disk.value.textContent = d ? `${gib(d.used)} of ${gib(d.total)}, ${gib(d.free)} free` : "–";
+    fields.disk.value.textContent = d ? `${gib(d.used)} of ${gib(d.total)}` : "–";
+    fields.free.value.textContent = d ? gib(d.free) : "\u2013";
     fields.rss.value.textContent = l.rss ? mib(l.rss) : "–";
     fields.lcpu.value.textContent = l.cpu_percent === null || l.cpu_percent === undefined
       ? "–" : `${pct(l.cpu_percent)} of the host`;

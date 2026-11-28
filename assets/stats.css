@@ -10,6 +10,8 @@
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
 }
 #app.feed-hidden .srv { right: 16px; }
+.srv.open { width: 268px; }
+.srv.collapsed.open { width: 208px; }
 @media (max-width: 1180px) { .srv { right: 16px; } }
 
 .srv button {
@@ -17,7 +19,7 @@
 }
 .srv button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
 
-.srv-head { display: flex !important; align-items: center; gap: 8px; }
+.srv-head { display: flex !important; flex-wrap: nowrap; align-items: center; gap: 8px; white-space: nowrap; }
 .srv-title {
   font-size: 10.5px; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
 }
@@ -26,7 +28,10 @@
   background: hsl(var(--hue) 75% 58%); box-shadow: 0 0 6px hsl(var(--hue) 75% 58%);
 }
 .srv-brief { flex: 1; text-align: right; font: 11px var(--mono); color: var(--text); opacity: 0; }
-.srv-chevron { color: var(--muted); font-size: 11px; transition: transform 0.15s; }
+.srv-chevron {
+  flex: none; display: inline-block; width: 12px; height: 12px; line-height: 12px; text-align: center;
+  color: var(--muted); font-size: 11px; transition: transform 0.15s;
+}
 .srv.collapsed .srv-brief { opacity: 1; }
 .srv.collapsed .srv-chevron { transform: rotate(-90deg); }
 .srv.collapsed .srv-body, .srv.collapsed .srv-details { display: none !important; }
@@ -47,7 +52,10 @@
 .srv-value { text-align: right; font: 600 11.5px var(--mono); color: hsl(var(--hue) 75% 70%); }
 .srv-row.none .srv-value { color: var(--muted); }
 
-.srv-spark { --hue: 140; display: block; width: 100%; height: 26px; margin-top: 2px; overflow: visible; }
+.srv-spark {
+  --hue: 140; display: block; width: 100%; height: 26px; margin-top: 2px; overflow: visible;
+  background: rgba(255, 255, 255, 0.03); border-radius: 5px;
+}
 .srv-line { fill: none; stroke: hsl(var(--hue) 80% 62%); stroke-width: 1.4; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 .srv-area { fill: hsl(var(--hue) 80% 60% / 0.14); stroke: none; }
 
@@ -55,8 +63,8 @@
   margin: 8px 0 0; padding-top: 7px; border-top: 1px solid var(--line);
   display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 11.5px;
 }
-.srv-details dt { color: var(--muted); }
-.srv-details dd { margin: 0; text-align: right; font-family: var(--mono); font-size: 11px; }
+.srv-details dt { color: var(--muted); white-space: nowrap; }
+.srv-details dd { margin: 0; text-align: right; font-family: var(--mono); font-size: 11px; white-space: nowrap; }
 .srv-note { grid-column: 1 / -1; margin: 4px 0 0; color: var(--muted); font-size: 10.5px; }
 
 .srv.stale .srv-body, .srv.stale .srv-brief { opacity: 0.45; }
@@ -70,6 +78,11 @@
     width: min(190px, calc(100vw - 28px));
     padding: 6px 9px 7px;
   }
-  .srv.collapsed { width: auto; }
+  .srv.open { width: min(268px, calc(100vw - 28px)); }
+  .srv.collapsed.open { width: min(190px, calc(100vw - 28px)); }
+  /* A smaller touch target than the page's 44 px buttons: the whole
+     header row is the target, and it is the width of the panel. */
+  #app .srv button.srv-head { min-height: 34px; }
+  #app .srv button.srv-body { min-height: 0; margin-top: 2px; }
   .srv-spark { height: 20px; }
 }

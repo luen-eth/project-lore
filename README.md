@@ -803,6 +803,32 @@ before, and the phone layout is unchanged. With the `agents` permission and buil
 agents, a terminal icon in the column's head (and beside **Hide activity**) opens a
 built-in agent's terminal; see [Terminal](#terminal).
 
+**Server resources.** A small glass panel in the bottom right corner (left of Live
+activity; above the tab bar on a phone) shows the machine lore runs on, live: three
+bars for **CPU**, **RAM** and **Disk** with their percentages, shading from green
+through amber to red as they fill, and a sparkline of CPU over the last two minutes.
+Click the bars for the details: the 1, 5 and 15 minute load averages and the number of
+cores, memory and swap used of total, disk used of total and free, lore's own resident
+memory and its share of the host's CPU, and, when lore runs in a container with a
+cgroup v2 limit, the container's memory and limit. The header collapses the panel to
+one line of percentages; the choice is remembered per browser (`lore.stats.collapsed`
+in local storage). The panel greys out when no sample has arrived for three intervals
+(a dropped stream).
+
+The figures come as `stats` events on the page's event stream (`/admin/api/events`),
+every 3 seconds, so they need a signed-in session; every signed-in user, the viewer
+too, sees them: they are host figures (no paths, names or secrets), and a viewer
+already sees the same page. lore samples only while at least one admin page holds the
+stream open: with none, the sampler waits and reads nothing. CPU is the busy share of
+all cores between two readings of `/proc/stat`; memory is `MemTotal` minus
+`MemAvailable` from `/proc/meminfo`; disk is `statvfs` on the data directory (blocks
+free to an unprivileged writer, as `df` shows them); lore's own figures come from
+`/proc/self/status` and `/proc/self/stat`. Inside a container `/proc/stat` and
+`/proc/meminfo` show the **host's** totals, not the container's limits, and the data
+volume's file system is the host's disk, so the panel shows the whole machine, every
+project on it included. The other containers' shares (the built-in agents') would need
+the Docker socket, which lore does not have, so they are not shown separately.
+
 Click a neuron to read the entry, with the commit it was logged at and its related
 memories. Click a project, an agent or a kind (decision, bug, todo…) to isolate that
 part of the graph, or type in the search box to highlight matches.
@@ -1021,7 +1047,7 @@ Every admin route is mapped to exactly one access level in a table in
 | `GET` | `/admin`, `/admin/app.js`, `/admin/app.css`, `/admin/icon.svg`, `/admin/backdrop.jpg`, `/admin/consent.js`, `/admin/consent.css`, `/admin/avatars/{file}` | nothing |
 | `GET` | `/admin/api/session` | nothing |
 | `POST` | `/admin/api/login`, `/admin/api/logout` | nothing |
-| `GET` | `/admin/api/brain`, `/pulse`, `/events`, `/entries/{id}`, `/profile`, `/sessions`, `/sessions/{id}`, `/board`, `/files`, `/files/{id}`, `/files/{id}/download`, `/integrations` | signed in |
+| `GET` | `/admin/api/brain`, `/pulse`, `/events` (`activity`, `run` and `stats` events), `/entries/{id}`, `/profile`, `/sessions`, `/sessions/{id}`, `/board`, `/files`, `/files/{id}`, `/files/{id}/download`, `/integrations` | signed in |
 | `PUT` | `/admin/api/password` (own password, every user; fresh when the account has a second step) | signed in |
 | `DELETE` | `/admin/api/password` (built-in users: back to the environment password) (fresh) | signed in |
 | `PUT` | `/admin/api/builtin-users/{name}/password` (fresh) | signed in; viewer: `users`; admin: only admin |
@@ -1045,6 +1071,7 @@ Every admin route is mapped to exactly one access level in a table in
 | `PUT`, `DELETE` | `/admin/api/agents/{name}` | `agents` |
 | `POST` | `/admin/api/agents/{name}/revoke` | `agents` |
 | `GET` | `/admin/builtin.js`, `/admin/builtin.css` | nothing |
+| `GET` | `/admin/stats.js`, `/admin/stats.css` (the server widget) | nothing |
 | `GET` | `/admin/api/builtin` (the built-in agents; sign-in prompts only with `agents`) | signed in |
 | `PUT` | `/admin/api/builtin/{name}` (model, enabled, available, daily cap, active hours) | `agents` |
 | `POST` | `/admin/api/builtin/{name}/refresh`, `/login`, `/login/code`, `/login/cancel`, `/credential`, `/logout` | `agents` |
