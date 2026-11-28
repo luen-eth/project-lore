@@ -27,7 +27,6 @@ const READ_COMMANDS: &[(&str, Option<&[&str]>)] = &[
     ("EXPIRETIME", None),
     ("PEXPIRETIME", None),
     ("SCAN", None),
-    ("KEYS", None),
     ("RANDOMKEY", None),
     ("DBSIZE", None),
     ("INFO", None),
@@ -407,7 +406,7 @@ mod tests {
         for ok in ["GET a", "hgetall h", "SCAN 0 MATCH x* COUNT 10", "XINFO STREAM s", "MEMORY USAGE k", "info"] {
             assert_eq!(check(&words(ok), Level::Read), Ok(()), "{ok}");
         }
-        for bad in ["SET a b", "DEL a", "EXPIRE a 1", "SORT l STORE x", "GEORADIUS a 0 0 1 km STORE x", "OBJECT FOO", "MEMORY PURGE", "FLUSHDB"] {
+        for bad in ["KEYS *", "SET a b", "DEL a", "EXPIRE a 1", "SORT l STORE x", "GEORADIUS a 0 0 1 km STORE x", "OBJECT FOO", "MEMORY PURGE", "FLUSHDB"] {
             assert!(check(&words(bad), Level::Read).is_err(), "{bad}");
         }
         assert_eq!(check(&words("SET a b"), Level::Write), Ok(()));

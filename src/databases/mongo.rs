@@ -23,6 +23,108 @@ const OP_MSG: i32 = 2013;
 /// Stages that write.
 const WRITE_STAGES: &[&str] = &["$out", "$merge"];
 
+/// The deepest nesting lore parses in a reply. The bson crate parses
+/// recursively, so a hostile server's deeply nested reply would overflow
+/// the stack; lore walks the raw bytes without recursion first.
+pub const MAX_DEPTH: usize = 128;
+
+/// The highest SCRAM iteration count lore computes: MongoDB uses 15,000
+/// (SHA-256) and 10,000 (SHA-1); a hostile server's 4 billion would hold
+/// a worker for hours.
+pub const MAX_SCRAM_ITERATIONS: u32 = 100_000;
+
+/// The databases lore never queries: users and roles (`admin`), the
+/// cluster's configuration (`config`) and the replication log (`local`).
+pub const SYSTEM_DATABASES: &[&str] = &["admin", "config", "local"];
+
+/// Most getMore rounds one query reads.
+const MAX_GET_MORE: usize = 100;
+
+/// Refuses a BSON document nested deeper than `max` (documents, arrays
+/// and code-with-scope), or one whose lengths do not add up, without
+/// recursion.
+pub fn check_depth(bytes: &[u8], max: usize) -> Result<(), String> {
+    let damaged = || "a damaged reply".to_string();
+    let int = |at: usize| -> Result<usize, String> {
+        let b = bytes.get(at..at + 4).ok_or_else(damaged)?;
+        usize::try_from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])).map_err(|_| damaged())
+    };
+    let cstring_end = |at: usize| -> Result<usize, String> {
+        bytes[at.min(bytes.len())..]
+            .iter()
+            .position(|b| *b == 0)
+            .map(|i| at + i + 1)
+            .ok_or_else(damaged)
+    };
+    let len = int(0)?;
+    if len < 5 || len > bytes.len() {
+        return Err(damaged());
+    }
+    // The end offsets of the open documents.
+    let mut ends: Vec<usize> = vec![len];
+    let mut at = 4;
+    while let Some(&end) = ends.last() {
+        if at + 1 == end {
+            if bytes.get(at) != Some(&0) {
+                return Err(damaged());
+            }
+            at += 1;
+            ends.pop();
+            continue;
+        }
+        if at >= end {
+            return Err(damaged());
+        }
+        let kind = bytes[at];
+        at = cstring_end(at + 1)?;
+        let nested = |at: usize, ends: &mut Vec<usize>| -> Result<usize, String> {
+            let len = int(at)?;
+            if len < 5 || at + len > *ends.last().unwrap_or(&0) {
+                return Err(damaged());
+            }
+            if ends.len() >= max {
+                return Err(format!("the reply is nested deeper than {max} levels"));
+            }
+            ends.push(at + len);
+            Ok(at + 4)
+        };
+        at = match kind {
+            0x01 | 0x09 | 0x11 | 0x12 => at + 8,
+            0x02 | 0x0D | 0x0E => at + 4 + int(at)?,
+            0x03 | 0x04 => nested(at, &mut ends)?,
+            0x05 => at + 5 + int(at)?,
+            0x06 | 0x0A | 0x7F | 0xFF => at,
+            0x07 => at + 12,
+            0x08 => at + 1,
+            0x0B => cstring_end(cstring_end(at)?)?,
+            0x0C => at + 4 + int(at)? + 12,
+            0x0F => {
+                // Code with scope: total length, the code string, then the
+                // scope document.
+                let code = at + 4;
+                let scope = code + 4 + int(code)?;
+                nested(scope, &mut ends)?
+            }
+            0x10 => at + 4,
+            0x13 => at + 16,
+            _ => return Err(damaged()),
+        };
+        if at > *ends.last().unwrap_or(&len) && !ends.is_empty() {
+            return Err(damaged());
+        }
+    }
+    if at != len {
+        return Err(damaged());
+    }
+    Ok(())
+}
+
+/// A reply document from raw bytes: depth checked first, then parsed.
+pub fn parse_document(bytes: &[u8]) -> Result<Document, String> {
+    check_depth(bytes, MAX_DEPTH)?;
+    Document::from_reader(bytes).map_err(|e| format!("a damaged reply: {e}"))
+}
+
 struct Client {
     io: Box<dyn Io>,
     next_id: i32,
@@ -69,8 +171,7 @@ impl Client {
         if rest.get(4) != Some(&0) {
             return Err("MongoDB sent a reply lore does not understand".into());
         }
-        let reply = Document::from_reader(&rest[5..])
-            .map_err(|e| format!("a damaged reply: {e}"))?;
+        let reply = parse_document(&rest[5..])?;
         let ok = match reply.get("ok") {
             Some(Bson::Double(n)) => *n == 1.0,
             Some(Bson::Int32(n)) => *n == 1,
@@ -218,6 +319,12 @@ async fn scram(
     if !server_nonce.starts_with(&nonce) || iterations < 4096 || salt.is_empty() {
         return Err("MongoDB sent an unexpected sign-in challenge".into());
     }
+    if iterations > MAX_SCRAM_ITERATIONS {
+        return Err(format!(
+            "MongoDB asked for {iterations} sign-in iterations; lore computes at most \
+             {MAX_SCRAM_ITERATIONS}"
+        ));
+    }
     let salt = unb64(salt)?;
     let (algorithm, hmac_alg, digest_alg, len): (
         pbkdf2::Algorithm,
@@ -244,14 +351,20 @@ async fn scram(
             md5::compute(format!("{user}:mongo:{password}"))
         ))
     };
-    let mut salted = zeroize::Zeroizing::new(vec![0u8; len]);
-    pbkdf2::derive(
-        algorithm,
-        std::num::NonZeroU32::new(iterations).expect("checked above"),
-        &salt,
-        secret.as_bytes(),
-        &mut salted,
-    );
+    // Off the async workers: even a bounded derivation takes milliseconds.
+    let salted = tokio::task::spawn_blocking(move || {
+        let mut salted = zeroize::Zeroizing::new(vec![0u8; len]);
+        pbkdf2::derive(
+            algorithm,
+            std::num::NonZeroU32::new(iterations).expect("checked above"),
+            &salt,
+            secret.as_bytes(),
+            &mut salted,
+        );
+        salted
+    })
+    .await
+    .map_err(|_| "the sign-in computation failed".to_string())?;
     let salted_key = hmac::Key::new(hmac_alg, &salted);
     let client_key = hmac::sign(&salted_key, b"Client Key");
     let stored_key = digest::digest(digest_alg, client_key.as_ref());
@@ -321,8 +434,80 @@ fn to_documents(value: &Value, what: &str) -> Result<Vec<Document>, String> {
     items.iter().map(|item| to_document(item, what)).collect()
 }
 
+/// A value as relaxed Extended JSON; one nested deeper than `MAX_DEPTH`
+/// (which a parsed reply never is) becomes a marker instead of recursing.
 fn to_json(value: Bson) -> Value {
+    let mut stack: Vec<(&Bson, usize)> = vec![(&value, 1)];
+    while let Some((item, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return json!(format!("[cut by lore: nested deeper than {MAX_DEPTH} levels]"));
+        }
+        match item {
+            Bson::Document(d) => stack.extend(d.values().map(|v| (v, depth + 1))),
+            Bson::Array(a) => stack.extend(a.iter().map(|v| (v, depth + 1))),
+            _ => {}
+        }
+    }
     value.into_relaxed_extjson()
+}
+
+/// The fields and options each op uses; anything else is refused, so
+/// nothing the op ignores can pad the log.
+fn op_fields(op: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match op {
+        "find" => (&["filter", "options"], &["projection", "sort", "skip", "hint", "collation"]),
+        "aggregate" => (&["pipeline", "options"], &["allowDiskUse"]),
+        "count" => (&["filter"], &[]),
+        "distinct" => (&["filter", "key", "options"], &["key"]),
+        "insert" => (&["documents"], &[]),
+        "update" => (&["filter", "update", "options"], &["multi", "upsert"]),
+        "delete" => (&["filter", "options"], &["multi"]),
+        _ => (&[], &[]),
+    }
+}
+
+/// Refuses fields and options the op does not use.
+pub fn check_fields(request: &MongoRequest) -> Result<(), String> {
+    let op = request.op.trim().to_ascii_lowercase();
+    let (fields, options) = op_fields(&op);
+    for (name, given) in [
+        ("filter", request.filter.is_some()),
+        ("pipeline", request.pipeline.is_some()),
+        ("update", request.update.is_some()),
+        ("documents", request.documents.is_some()),
+        ("key", request.key.is_some()),
+        ("options", request.options.is_some()),
+    ] {
+        if given && !fields.contains(&name) {
+            return Err(format!("`{op}` does not use `{name}`: leave it out"));
+        }
+    }
+    if let Some(given) = &request.options {
+        let Some(map) = given.as_object() else {
+            return Err("`options` must be an object".into());
+        };
+        for key in map.keys() {
+            if !options.contains(&key.as_str()) {
+                return Err(format!(
+                    "`{op}` takes no option `{key}` (it takes: {})",
+                    if options.is_empty() { "none".to_string() } else { options.join(", ") }
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses the databases lore never queries.
+pub fn check_database(database: &str) -> Result<(), String> {
+    if SYSTEM_DATABASES.iter().any(|d| database.trim().eq_ignore_ascii_case(d)) {
+        return Err(format!(
+            "lore does not query MongoDB's `{}` database (users, roles, cluster configuration, \
+             the replication log)",
+            database.trim()
+        ));
+    }
+    Ok(())
 }
 
 /// Why this request may not run at this level, or `Ok`.
@@ -338,6 +523,10 @@ pub fn check(request: &MongoRequest, level: Level) -> Result<(), String> {
     }
     if request.collection.trim().is_empty() {
         return Err("name the `collection`".into());
+    }
+    check_fields(request)?;
+    if !request.database.trim().is_empty() {
+        check_database(&request.database)?;
     }
     if level == Level::Read {
         if writes.contains(&op.as_str()) {
@@ -382,6 +571,7 @@ pub async fn query(
     if database.is_empty() {
         return Err("name the `database` (the connection has no default one)".into());
     }
+    check_database(&database)?;
     let mut client = connect(target).await?;
     let max_ms = limits.timeout.as_millis() as i64;
     let collection = request.collection.trim().to_string();
@@ -544,6 +734,7 @@ async fn drain(
 ) -> Result<(), String> {
     let mut cursor = reply.get_document("cursor").cloned().map_err(|_| "no cursor in the reply")?;
     let mut batch = cursor.get_array("firstBatch").cloned().unwrap_or_default();
+    let mut rounds = 0;
     loop {
         for document in batch.drain(..) {
             if !output.push_document(to_json(document), limits) {
@@ -551,6 +742,11 @@ async fn drain(
             }
         }
         let id = cursor.get_i64("id").unwrap_or(0);
+        rounds += 1;
+        if rounds > MAX_GET_MORE && id != 0 {
+            output.truncated = true;
+            output.notes.push("lore stopped after 100 batches of the cursor".into());
+        }
         if output.truncated || id == 0 {
             if id != 0 {
                 let _ = client
@@ -585,6 +781,9 @@ pub async fn schema(
         .map(str::to_string)
         .unwrap_or_else(|| target.database.clone());
     let max_ms = limits.timeout.as_millis() as i64;
+    if !database.is_empty() {
+        check_database(&database)?;
+    }
     if let Some(collection) = object.map(str::trim).filter(|o| !o.is_empty()) {
         if database.is_empty() {
             return Err("name the `database`".into());

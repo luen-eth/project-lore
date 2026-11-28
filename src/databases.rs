@@ -43,6 +43,8 @@ pub mod mongo;
 pub mod mysql;
 pub mod postgres;
 pub mod redis;
+#[cfg(test)]
+mod review;
 pub mod sqlguard;
 
 /// The provider id a connection's password is sealed under (associated
@@ -251,6 +253,9 @@ impl DbAddressRule {
         if self.unchecked {
             return Ok(());
         }
+        // Judged by the IPv4 address inside an IPv4-mapped, -compatible or
+        // NAT64 one, like the SSH rule, so the deny list cannot be dodged.
+        let ip = embedded_v4(ip).map(IpAddr::V4).unwrap_or(ip);
         if self.deny.iter().any(|cidr| cidr.contains(ip)) {
             return Err(format!(
                 "{ip} is in a range lore never connects to (an agent network or LORE_DB_DENY)"
@@ -268,6 +273,27 @@ impl DbAddressRule {
             format!("{reason} (the owner can allow it with LORE_DB_ALLOW on lore's server)")
         })
     }
+}
+
+/// The IPv4 address inside an IPv4-mapped (`::ffff:a.b.c.d`),
+/// IPv4-compatible (`::a.b.c.d`) or NAT64 (`64:ff9b::/96`) address.
+fn embedded_v4(ip: IpAddr) -> Option<std::net::Ipv4Addr> {
+    let IpAddr::V6(v6) = ip else {
+        return None;
+    };
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return Some(v4);
+    }
+    let s = v6.segments();
+    let o = v6.octets();
+    let tail = std::net::Ipv4Addr::new(o[12], o[13], o[14], o[15]);
+    if s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0) {
+        return Some(tail);
+    }
+    if s[..6].iter().all(|x| *x == 0) && !(s[6] == 0 && s[7] <= 1) {
+        return Some(tail);
+    }
+    None
 }
 
 /// What lore keeps while it runs: the limits, the address rule (the
@@ -699,25 +725,30 @@ impl Request {
                 format!("{sql}\n-- params: {}", Value::Array(params.clone()))
             }
             Request::Mongo(m) => {
-                let mut map = serde_json::Map::new();
-                map.insert("database".into(), json!(m.database));
-                map.insert("collection".into(), json!(m.collection));
-                map.insert("op".into(), json!(m.op));
+                // The operative parts first, in a fixed order (serde_json's
+                // map would sort the keys).
+                let mut parts = vec![
+                    format!("\"op\":{}", json!(m.op)),
+                    format!("\"database\":{}", json!(m.database)),
+                    format!("\"collection\":{}", json!(m.collection)),
+                ];
                 for (name, value) in [
                     ("filter", &m.filter),
-                    ("pipeline", &m.pipeline),
                     ("update", &m.update),
-                    ("documents", &m.documents),
+                    ("pipeline", &m.pipeline),
                     ("options", &m.options),
                 ] {
                     if let Some(value) = value {
-                        map.insert(name.into(), value.clone());
+                        parts.push(format!("\"{name}\":{value}"));
                     }
                 }
                 if let Some(key) = &m.key {
-                    map.insert("key".into(), json!(key));
+                    parts.push(format!("\"key\":{}", json!(key)));
                 }
-                Value::Object(map).to_string()
+                if let Some(documents) = &m.documents {
+                    parts.push(format!("\"documents\":{documents}"));
+                }
+                format!("{{{}}}", parts.join(","))
             }
             Request::Redis { database, command } => {
                 let words: Vec<String> = command
@@ -775,15 +806,29 @@ impl Output {
     }
 
     /// Adds a row when it fits; `false` (and `truncated`) when it does not.
+    /// A first row larger than the cap is kept with its large values
+    /// replaced by a marker, so the answer stays within the cap.
     pub fn push_row(&mut self, row: Vec<Value>, limits: &Limits) -> bool {
         if self.rows.len() >= limits.rows {
             self.truncated = true;
             return false;
         }
-        let size = Value::Array(row.clone()).to_string().len() + 1;
+        let mut row = row;
+        let mut size = Value::Array(row.clone()).to_string().len() + 1;
         if self.bytes + size > limits.bytes && !self.rows.is_empty() {
             self.truncated = true;
             return false;
+        }
+        if size > limits.bytes {
+            let share = (limits.bytes / row.len().max(1)).max(64);
+            for cell in &mut row {
+                let cell_size = cell.to_string().len();
+                if cell_size > share {
+                    *cell = over_cap(cell_size);
+                }
+            }
+            size = Value::Array(row.clone()).to_string().len() + 1;
+            self.truncated = true;
         }
         self.bytes += size;
         self.rows.push(row);
@@ -797,10 +842,16 @@ impl Output {
             self.truncated = true;
             return false;
         }
-        let size = document.to_string().len() + 1;
+        let mut document = document;
+        let mut size = document.to_string().len() + 1;
         if self.bytes + size > limits.bytes && !documents.is_empty() {
             self.truncated = true;
             return false;
+        }
+        if size > limits.bytes {
+            document = json!({ "$lore": over_cap(size - 1) });
+            size = document.to_string().len() + 1;
+            self.truncated = true;
         }
         self.bytes += size;
         documents.push(document);
@@ -834,6 +885,22 @@ impl Output {
         out.insert("duration_ms".into(), json!(duration.as_millis() as u64));
         Value::Object(out)
     }
+}
+
+/// The marker for a value larger than the answer may hold.
+pub fn over_cap(bytes: usize) -> Value {
+    Value::String(format!(
+        "[cut by lore: a value of {bytes} bytes is over the output cap; select less of it]"
+    ))
+}
+
+/// A JSON cell from its text: parsed when it is small, otherwise cut as
+/// text (never parsed whole), so one cell cannot pass the output cap.
+pub fn json_cell(raw: &[u8]) -> Value {
+    if raw.len() > MAX_CELL_CHARS {
+        return bytes_value(raw);
+    }
+    serde_json::from_slice(raw).unwrap_or_else(|_| bytes_value(raw))
 }
 
 /// A text value, cut at `MAX_CELL_CHARS`.
@@ -1019,6 +1086,11 @@ mod tests {
         // The agent networks: refused even when allowed.
         let error = rule.check("172.31.250.5".parse().unwrap()).unwrap_err();
         assert!(error.contains("agent network"), "{error}");
+        // Also in its IPv6 forms (mapped, compatible, NAT64).
+        for ip in ["::ffff:172.31.250.5", "::172.31.250.5", "64:ff9b::ac1f:fa05"] {
+            let error = rule.check(ip.parse().unwrap()).unwrap_err();
+            assert!(error.contains("agent network"), "{ip}: {error}");
+        }
         // The owner's exception lifts the fixed refusal.
         assert!(rule.check("127.0.0.1".parse().unwrap()).is_ok());
         assert!(strict.check("127.0.0.1".parse().unwrap()).unwrap_err().contains("LORE_DB_ALLOW"));

@@ -51,6 +51,13 @@
     if (value !== undefined) node.value = value;
     return node;
   }
+  /* Log text is written by agents: control and bidirectional-override
+     characters are shown as escapes, so a query cannot hide or reorder what
+     the owner reads. */
+  const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/g;
+  function visible(text) {
+    return String(text === undefined || text === null ? "" : text).replace(HIDDEN, (c) => "\\u{" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "}");
+  }
   const mayManage = () => typeof can === "function" && can("integrations");
 
   const ui = { data: null, log: [], logFilter: { connection: "", agent: "", outcome: "" }, adding: false, editing: null, tests: {}, dokploy: null, picked: {} };
@@ -378,12 +385,13 @@
     if (!ui.log.length) list.append(el("li", "none", "No query yet."));
     for (const row of ui.log) {
       const item = el("li", "server-command " + row.outcome);
-      const line = el("button", "link server-command-line", `${row.created_at} · ${row.agent} · ${row.connection_name} · ${row.tool} · ${row.level} · ${row.outcome}${row.outcome === "ok" ? ` · ${row.row_count} rows${row.truncated ? " (cut)" : ""}` : ""} · ${row.duration_ms} ms`);
+      const line = el("button", "link server-command-line", `${row.created_at} · ${visible(row.agent)} · ${visible(row.connection_name)} · ${row.tool} · ${row.level} · ${row.outcome}${row.outcome === "ok" ? ` · ${row.row_count} rows${row.truncated ? " (cut)" : ""}` : ""} · ${row.duration_ms} ms`);
       line.type = "button";
-      const detail = el("pre", "server-output", row.query + (row.detail ? `\n\n${row.detail}` : ""));
+      const detail = el("pre", "server-output", visible(row.query) + (row.detail ? `\n\n${visible(row.detail)}` : ""));
       detail.hidden = true;
       line.addEventListener("click", () => { detail.hidden = !detail.hidden; });
-      const preview = el("span", "server-command-text", row.query.length > 140 ? row.query.slice(0, 140) + "…" : row.query);
+      const shown = visible(row.query);
+      const preview = el("span", "server-command-text", shown.length > 140 ? shown.slice(0, 140) + "…" : shown);
       item.append(line, preview, detail);
       list.append(item);
     }

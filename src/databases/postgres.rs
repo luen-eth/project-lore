@@ -110,31 +110,34 @@ async fn begin_read_only(client: &Client, limits: &Limits) -> Result<Vec<String>
         ))
         .await
         .map_err(describe)?;
-    let mut notes = Vec::new();
+    let notes = Vec::new();
     let row = client
         .query_one(
-            "SELECT r.rolsuper, EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pg_read_all_data') \
+            "SELECT r.rolsuper, r.rolreplication, \
+             EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pg_read_all_data') \
              FROM pg_roles r WHERE r.rolname = current_user",
             &[],
         )
         .await
         .map_err(describe)?;
     let superuser: bool = row.get(0);
-    let reader: bool = row.get(1);
-    if superuser {
-        if reader {
-            client
-                .batch_execute("SET LOCAL ROLE pg_read_all_data")
-                .await
-                .map_err(describe)?;
-        } else {
-            notes.push(
-                "this PostgreSQL has no pg_read_all_data role (before 14): read access relies on \
-                 the read-only transaction and lore's statement checks; give lore a read-only \
-                 user for a stronger boundary"
-                    .into(),
-            );
-        }
+    let replication: bool = row.get(1);
+    let reader: bool = row.get(2);
+    if superuser && reader {
+        // The reading role has neither superuser nor REPLICATION.
+        client
+            .batch_execute("SET LOCAL ROLE pg_read_all_data")
+            .await
+            .map_err(describe)?;
+    } else if superuser || replication {
+        // Without a reading role a rollback does not undo everything such
+        // a user can do (replication slots, backups, statistics).
+        return Err(
+            "read access is refused on this connection: its user is a superuser or has \
+             REPLICATION, and this PostgreSQL has no pg_read_all_data role (before 14) to read \
+             as. The owner should add the connection with a read-only database user"
+                .into(),
+        );
     }
     Ok(notes)
 }
@@ -371,15 +374,11 @@ fn decode(ty: &Type, raw: &[u8]) -> Value {
             .map_or_else(unknown, float),
         Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::UNKNOWN | Type::XML
         | Type::CHAR => bytes_value(raw),
-        Type::JSON => std::str::from_utf8(raw)
-            .ok()
-            .and_then(|t| serde_json::from_str(t).ok())
-            .unwrap_or_else(|| bytes_value(raw)),
+        Type::JSON => super::json_cell(raw),
         Type::JSONB => raw
             .split_first()
-            .and_then(|(_, rest)| std::str::from_utf8(rest).ok())
-            .and_then(|t| serde_json::from_str(t).ok())
-            .unwrap_or_else(|| bytes_value(raw)),
+            .map(|(_, rest)| super::json_cell(rest))
+            .unwrap_or(Value::Null),
         Type::UUID if raw.len() == 16 => {
             let h: String = raw.iter().map(|b| format!("{b:02x}")).collect();
             json!(format!(

@@ -80,7 +80,27 @@ pub async fn query(
             .await
             .map_err(describe)?;
     }
-    let answer = run(&mut conn, sql, params, limits).await;
+    let id = conn.id();
+    let answer = match tokio::time::timeout(limits.timeout, run(&mut conn, sql, params, limits)).await {
+        Ok(answer) => answer,
+        Err(_) => {
+            // The server's own limit may not apply (older servers, or a
+            // statement it does not cover): stop it from a second
+            // connection, so it does not run on after lore gave up.
+            let target = target.clone();
+            let limits = *limits;
+            tokio::spawn(async move {
+                if let Ok(mut killer) = connect(&target, &limits).await {
+                    let _ = killer.query_drop(format!("KILL QUERY {id}")).await;
+                    let _ = killer.disconnect().await;
+                }
+            });
+            return Err(format!(
+                "timeout: the query did not finish within {} s and was stopped",
+                limits.timeout.as_secs()
+            ));
+        }
+    };
     if level == Level::Read {
         let _ = conn.query_drop("ROLLBACK").await;
     }
@@ -150,10 +170,8 @@ fn cell(value: MyValue, ty: ColumnType, charset: u16) -> Value {
             .map(Value::Number)
             .unwrap_or(Value::Null),
         MyValue::Bytes(bytes) => {
-            if ty == ColumnType::MYSQL_TYPE_JSON
-                && let Ok(parsed) = serde_json::from_slice::<Value>(&bytes)
-            {
-                return parsed;
+            if ty == ColumnType::MYSQL_TYPE_JSON {
+                return super::json_cell(&bytes);
             }
             let binary = charset == 63
                 && matches!(

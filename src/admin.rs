@@ -9448,6 +9448,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stored_database_password_never_follows_a_new_address() {
+        let (base, admin) = serve().await;
+        sign_in(&admin, "admin-db", SignedIn::builtin_admin());
+        let response = send_as(
+            reqwest::Method::POST,
+            &base,
+            "/admin/api/databases",
+            "admin-db",
+            json!({ "name": "shop", "kind": "postgres", "host": "10.0.1.5", "username": "app",
+                    "password": "stored-db-password-1", "database": "shop" }),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert!(!body.to_string().contains("stored-db-password-1"));
+        let id = body["connection"]["id"].as_i64().unwrap();
+        let path = format!("/admin/api/databases/{id}");
+        let edit = |host: &str, port: u16, extra: serde_json::Value| {
+            let mut form = json!({ "name": "shop", "kind": "postgres", "host": host, "port": port,
+                                   "username": "app", "database": "shop" });
+            for (k, v) in extra.as_object().unwrap() {
+                form[k] = v.clone();
+            }
+            form
+        };
+        // Notes or user may change without the password.
+        let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit("10.0.1.5", 5432, json!({"notes": "n"}))).await;
+        assert_eq!(response.status(), 200);
+        // A new host or port without the password is refused…
+        for (host, port, extra) in [
+            ("203.0.113.9", 5432, json!({})),
+            ("10.0.1.5", 6543, json!({})),
+            ("10.0.1.5", 5432, json!({"tls": true})),
+        ] {
+            let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit(host, port, extra)).await;
+            assert_eq!(response.status(), 400, "{host}:{port}");
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert!(body["error"].as_str().unwrap().contains("password again"), "{body}");
+        }
+        // …and allowed with it, or with the password removed.
+        let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit("203.0.113.9", 5432, json!({"password": "another-password-1"}))).await;
+        assert_eq!(response.status(), 200);
+        let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit("203.0.113.10", 5432, json!({"clear_password": true}))).await;
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["connection"]["has_password"], false);
+    }
+
+    #[tokio::test]
     async fn every_fresh_route_asks_to_confirm_and_reauth_makes_it_fresh() {
         let (base, admin) = serve().await;
         let user = stored_user(&admin, "luis", &Perm::ALL.map(Perm::id), "luis-token");
@@ -9470,7 +9519,8 @@ mod tests {
             let body: serde_json::Value = response.json().await.unwrap_or_default();
             assert_eq!(body["reauth"], true, "{method} {path}");
         }
-        // A write grant on a database needs a fresh sign-in; read does not.
+        // A read or write grant on a database needs a fresh sign-in; off
+        // does not.
         let response = send_as(
             reqwest::Method::PUT,
             &base,
@@ -9486,6 +9536,15 @@ mod tests {
             "/admin/api/databases/1/access",
             "luis-token",
             json!({ "agent": "codex", "level": "read" }),
+        )
+        .await;
+        assert_eq!(response.status(), 403);
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            "/admin/api/databases/1/access",
+            "luis-token",
+            json!({ "agent": "codex", "level": "off" }),
         )
         .await;
         assert_eq!(response.status(), 404, "no connection 1, but no reauth either");

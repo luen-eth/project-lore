@@ -33,7 +33,7 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
 
 /// Routes that need a fresh authentication: storing a password (adding,
 /// editing, importing) and deleting a connection. (`PUT …/access` needs
-/// one for `write`; its handler checks.)
+/// one for `read` and `write`; its handler checks.)
 pub(super) const FRESH_ROUTES: &[(&str, &str)] = &[
     ("POST", "/admin/api/databases"),
     ("PUT", "/admin/api/databases/{id}"),
@@ -296,6 +296,22 @@ async fn edit(
     drop(form);
     let state = admin.clone();
     let result = tokio::task::spawn_blocking(move || {
+        // A stored password goes only where it was entered for: a new
+        // kind, host, port or TLS setting needs it again (or no password).
+        if let Some(current) = state.db.db_connection(id)?
+            && current.info.has_password
+            && password.is_empty()
+            && !clear
+            && (current.info.kind != fields.kind
+                || current.info.host != fields.host
+                || current.info.port != fields.port
+                || current.info.tls != fields.tls)
+        {
+            anyhow::bail!(
+                "MOVED: enter the password again (or remove it): the kind, host, port or TLS \
+                 setting changed, and lore never sends a stored password to a new address"
+            );
+        }
         let seal = |id: i64| databases::seal(&key, id, &password);
         let updated = state.db.update_db_connection(
             id,
@@ -327,6 +343,9 @@ async fn edit(
     match result {
         Ok(Ok(Some(info))) => Json(json!({ "connection": info })).into_response(),
         Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(e)) if e.to_string().starts_with("MOVED: ") => {
+            bad_request(e.to_string().trim_start_matches("MOVED: "))
+        }
         Ok(Err(e)) if e.to_string().contains("already exists") => {
             fail(StatusCode::CONFLICT, &e.to_string())
         }
@@ -466,8 +485,8 @@ struct AccessForm {
     level: String,
 }
 
-/// Sets an agent's grant on a connection; `write` needs a fresh
-/// authentication.
+/// Sets an agent's grant on a connection; `read` and `write` need a
+/// fresh authentication, `off` does not.
 async fn set_access(
     State(admin): State<Arc<Admin>>,
     Extension(me): Extension<SignedIn>,
@@ -483,7 +502,8 @@ async fn set_access(
     if !matches!(level.as_str(), "off" | "read" | "write") {
         return bad_request("level must be off, read or write");
     }
-    if level == "write"
+    // Any access to a database's data needs a fresh sign-in to give.
+    if level != "off"
         && let Err(refusal) = admin.require_fresh(&headers)
     {
         return refusal.into_response();

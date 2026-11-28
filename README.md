@@ -1076,29 +1076,45 @@ enforces too (`statement_timeout`, `max_execution_time` / `max_statement_time`,
     takes the `pg_read_all_data` role (PostgreSQL 14+), which reads every table but
     cannot run programs, read server files or signal other sessions. lore refuses at
     read level the functions that could leave that role or run SQL given as text
-    (`set_config`, `query_to_xml`, `ts_stat`, `crosstab`, `dblink`, …) and
-    Unicode-escaped names; it checks the whole text, literals included.
+    (`set_config`, `query_to_xml`, `ts_stat`, `crosstab`, `dblink`, …), what a
+    rollback does not undo (replication slots, `pg_start_backup`, `pg_stat_reset*`,
+    WAL replay), the password verifiers (`pg_authid`, `pg_shadow`) and
+    Unicode-escaped names; it checks the whole text, literals included. On
+    PostgreSQL before 14, or for a user with REPLICATION that cannot take the reading
+    role, read access to a superuser or REPLICATION account is refused: add the
+    connection with a read-only database user.
   - MySQL / MariaDB: a read statement must start with `SELECT`, `WITH`, `SHOW`,
     `EXPLAIN`, `DESCRIBE`, `VALUES` or `TABLE` (which keeps out every statement with an
-    implicit commit), executable comments (`/*! … */`) are refused, and it runs as
-    one prepared statement in `START TRANSACTION READ ONLY`, rolled back.
+    implicit commit); every block comment except an optimizer hint (`/*+ … */`) is
+    refused, since MySQL runs `/*! … */` and MariaDB `/*M! … */` as code; hints and
+    settings that lift the timeout (`SET_VAR`, `max_execution_time`,
+    `max_statement_time`) are refused; it runs as one prepared statement in
+    `START TRANSACTION READ ONLY`, rolled back. A statement still running at the
+    timeout is stopped with `KILL QUERY` from a second connection.
   - MongoDB: lore builds every command itself; read level allows `find`, `aggregate`
-    (no `$out` or `$merge` stage at any depth), `count` and `distinct`.
+    (no `$out` or `$merge` stage at any depth), `count` and `distinct`. Fields and
+    options an op does not use are refused. The `admin`, `config` and `local`
+    databases are never queried, at any level. Against a hostile server, lore refuses
+    replies nested deeper than 128 levels (checked on the raw bytes, without
+    recursion) and SCRAM iteration counts above 100,000, and computes the sign-in off
+    the async workers.
   - Redis: read level allows an allowlist of read commands (`GET`, `HGETALL`,
-    `LRANGE`, `SCAN`, `INFO`, …).
+    `LRANGE`, `SCAN`, `INFO`, …; not `KEYS`, use `SCAN`).
 - **Never the database host.** At every level lore refuses what reaches the server's
   host rather than its data: `COPY`, server-file functions, `lo_import`/`lo_export`,
   `ALTER SYSTEM`, `CREATE EXTENSION`, untrusted languages and foreign servers;
   MySQL's `LOAD_FILE`, `INTO OUTFILE`, `LOAD DATA`, plugins and `SET GLOBAL`; Redis'
   `CONFIG`, `MODULE`, `EVAL`, `FLUSHALL`, replication, `CLIENT`, `MONITOR`, … MySQL's
   `LOAD DATA LOCAL` has no handler, so a server can never read a file of lore's.
-- **Write needs the owner twice.** Setting a `write` grant needs a fresh sign-in, and
-  the agent must ask for it on every call (`mode: "write"`).
+- **Grants need the owner.** Giving an agent `read` or `write` needs a fresh sign-in;
+  for writing the agent must also ask on every call (`mode: "write"`).
 - **Credentials.** A connection's password is encrypted with `LORE_VAULT_KEY`
   (XChaCha20-Poly1305, bound to the connection id) and decrypted only for one call.
   No API answer, log line, `Debug` output or JSON backup carries it (the full database
   backup carries it encrypted). Storing a password (adding, editing, importing) and deleting a connection need
-  a fresh sign-in. Every stored password, also URL-encoded, is redacted from every
+  a fresh sign-in. A stored password goes only where it was entered for: changing a
+  connection's kind, host, port or TLS setting needs the password again (or removes
+  it). Every stored password, also URL-encoded, is redacted from every
   answer lore gives (database answers, `dokploy`, `ssh`, …) and is known to the leak
   scan of public pushes.
 - **Addresses.** lore resolves the host itself, checks every address and connects
@@ -1110,9 +1126,16 @@ enforces too (`statement_timeout`, `max_execution_time` / `max_statement_time`,
 - **Limits and kill switch.** Queries per agent per hour, at once per agent and per
   connection (`LORE_DB_*`). *Agents may operate services* (Integrations) switches
   databases off with everything else.
+- **Bounded answers.** A JSON or JSONB cell is parsed only when small and otherwise cut
+  as text; a first row or document larger than the cap keeps a marker in place of its
+  large values.
 - **Logging.** Every call writes a row in the query log **before** anything is sent
   to the database (`running`), finished afterwards with outcome, row count, whether
-  it was cut, duration and error; refusals are logged as `denied`. A row lore could
+  it was cut, duration and error; refusals are logged as `denied`. A request whose
+  logged text (with its parameters) would exceed 64 KiB is refused rather than logged
+  cut, so nothing runs that the log does not show; MongoDB's operative parts
+  (filter, update, pipeline) are logged before its documents. The page shows control
+  and bidirectional-override characters in the log as escapes. A row lore could
   not write stops the call. Rows a stopped lore left `running` become `interrupted`
   at start-up. The query text is recorded in full, with stored secrets redacted. Each
   call also goes to the operations log (provider `db`) and the activity feed. The
@@ -1161,7 +1184,10 @@ than a superuser account gives (for example PostgreSQL before 14, or MySQL), add
 connection with a read-only database user instead of the imported one.
 
 Not supported yet: TLS for MySQL/MariaDB (PostgreSQL, MongoDB and Redis support TLS
-with verified certificates), MongoDB `mongodb+srv` names and replica-set discovery
+with verified certificates). A MySQL or MariaDB connection is plain TCP: the sign-in
+does not send the password in clear (native or SHA-2 challenge, RSA for the full
+SHA-2 exchange), but queries and results travel unencrypted, so use it only on a
+private network such as `dokploy-network`. Also not supported: MongoDB `mongodb+srv` names and replica-set discovery
 (lore talks to the one host given), Redis Cluster.
 
 ## The admin view

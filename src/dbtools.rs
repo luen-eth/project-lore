@@ -136,7 +136,7 @@ impl Lore {
             level: pending.level.clone(),
             query: Self::clean_logged(guard, &pending.query)
                 .chars()
-                .take(databases::MAX_QUERY_BYTES)
+                .take(databases::MAX_QUERY_BYTES * 2)
                 .collect(),
             ..Default::default()
         }
@@ -665,6 +665,20 @@ enum Call {
 /// The request the arguments describe, kind-agnostic; the kind is
 /// matched against the connection later.
 fn request_of(args: &DbQueryArgs) -> Result<Request, String> {
+    let request = request_parts(args)?;
+    // The log keeps the whole request or the request is not sent: nothing
+    // may run that the log does not show.
+    if request.log_text().len() > databases::MAX_QUERY_BYTES {
+        return Err(format!(
+            "the request is too large: at most {} KiB with its parameters, as the query log keeps \
+             it in full",
+            databases::MAX_QUERY_BYTES / 1024
+        ));
+    }
+    Ok(request)
+}
+
+fn request_parts(args: &DbQueryArgs) -> Result<Request, String> {
     let given = [
         args.sql.is_some(),
         args.command.is_some(),
@@ -714,8 +728,9 @@ fn request_of(args: &DbQueryArgs) -> Result<Request, String> {
         key: args.key.clone(),
         options: args.options.clone(),
     };
-    if Request::Mongo(Box::new(request.clone())).log_text().len() > databases::MAX_QUERY_BYTES * 16 {
-        return Err("the request is too large".into());
+    databases::mongo::check_fields(&request)?;
+    if !request.database.trim().is_empty() {
+        databases::mongo::check_database(&request.database)?;
     }
     Ok(Request::Mongo(Box::new(request)))
 }
@@ -896,6 +911,41 @@ mod tests {
         let sql = format!("SELECT '-----BEGIN OPENSSH {} KEY-----'; DROP TABLE users", "PRIVATE");
         let _ = query(&lore, "codex", &session, json!({"connection": "nothing", "sql": sql})).await;
         assert!(log(&lore)[0].query.contains("DROP TABLE users"), "{:?}", log(&lore)[0]);
+    }
+
+    /// Review: fields an op ignores padded the log so the operative part
+    /// was cut off. Such fields are refused, the operative parts are
+    /// logged first, and a request the log cannot keep whole is refused.
+    #[tokio::test]
+    async fn padding_cannot_hide_a_mongo_write_from_the_log() {
+        let lore = test_lore("review-pad");
+        let id = add(&lore, "shop-mongo", "mongo", 9, "pw-not-used-1234");
+        lore.db.set_db_access_level(id, "codex", "write", "admin").unwrap();
+        let session = hello(&lore, "codex", None).await;
+        let pad: Vec<Value> = (0..700).map(|i| json!({"p": format!("{i:0>100}")})).collect();
+        let answer = query(&lore, "codex", &session, json!({
+            "connection": "shop-mongo", "mode": "write", "collection": "users", "op": "update",
+            "documents": pad,
+            "filter": {}, "update": {"$set": {"role": "HIDDEN_MARKER_admin"}}, "options": {"multi": true}
+        })).await;
+        assert!(answer.unwrap_err().contains("does not use `documents`"));
+        assert_eq!(log(&lore)[0].outcome, "denied");
+        // A filter big enough to pass the log's size is refused whole.
+        let big = "x".repeat(databases::MAX_QUERY_BYTES);
+        let answer = query(&lore, "codex", &session, json!({
+            "connection": "shop-mongo", "mode": "write", "collection": "users", "op": "update",
+            "filter": {"pad": big}, "update": {"$set": {"role": "HIDDEN_MARKER_admin"}}
+        })).await;
+        assert!(answer.unwrap_err().contains("too large"));
+        // The same for SQL parameters.
+        let pg = add(&lore, "shop-pg", "postgres", 9, "pw-not-used-1234");
+        lore.db.set_db_access_level(pg, "codex", "write", "admin").unwrap();
+        let answer = query(&lore, "codex", &session, json!({
+            "connection": "shop-pg", "mode": "write", "sql": "UPDATE users SET role = $2 WHERE pad = $1",
+            "params": ["y".repeat(databases::MAX_QUERY_BYTES), "HIDDEN_MARKER_admin"]
+        })).await;
+        assert!(answer.unwrap_err().contains("too large"));
+        assert!(log(&lore).iter().all(|row| row.outcome == "denied"));
     }
 
     #[test]

@@ -114,6 +114,27 @@ const PG_READ_NAMES: &[&str] = &[
     "lo_*",
     "nextval",
     "setval",
+    // Side effects a rollback does not undo (replication slots, backups,
+    // statistics, WAL), for PostgreSQL before 14 and users with
+    // REPLICATION, where no reading role applies.
+    "pg_copy_*_replication_slot",
+    "pg_copy_physical_replication_slot",
+    "pg_copy_logical_replication_slot",
+    "pg_replication_slot_advance",
+    "pg_logical_slot_*",
+    "pg_create_*_replication_slot",
+    "pg_start_backup",
+    "pg_stop_backup",
+    "pg_backup_*",
+    "pg_stat_reset*",
+    "pg_wal_replay_*",
+    "pg_rotate_logfile",
+    "pg_promote",
+    // Password verifiers and user mappings (pg_read_all_data reads them).
+    "pg_authid",
+    "pg_shadow",
+    "pg_user_mapping",
+    "pg_user_mappings",
 ];
 
 /// Names refused at every level on MySQL and MariaDB.
@@ -133,7 +154,31 @@ const MYSQL_HOST_PHRASES: &[&[&str]] = &[
 ];
 
 /// Names refused at read level on MySQL and MariaDB.
-const MYSQL_READ_NAMES: &[&str] = &["get_lock", "release_lock", "release_all_locks"];
+const MYSQL_READ_NAMES: &[&str] = &[
+    "get_lock",
+    "release_lock",
+    "release_all_locks",
+    // Optimizer hints and settings that would lift the server's timeout.
+    "set_var",
+    "max_execution_time",
+    "max_statement_time",
+];
+
+/// The first block comment that is not an optimizer hint (`/*+`), as it
+/// starts; MySQL runs `/*! … */` and MariaDB `/*M! … */` as code, and a
+/// reader cannot tell. Every block comment but `/*+` is refused at read
+/// level.
+fn executable_comment(lower: &str) -> Option<String> {
+    let mut rest = lower;
+    while let Some(at) = rest.find("/*") {
+        let after = &rest[at + 2..];
+        if !after.starts_with('+') {
+            return Some(format!("/*{}", after.chars().take(4).collect::<String>()));
+        }
+        rest = after;
+    }
+    None
+}
 
 /// The longest SQL text accepted.
 pub const MAX_SQL_BYTES: usize = super::MAX_QUERY_BYTES;
@@ -197,12 +242,11 @@ pub fn check(sql: &str, dialect: Dialect, read: bool) -> Result<(), String> {
             }
         }
         Dialect::Mysql => {
-            if lower.contains("/*!") {
-                return Err(
-                    "read access refuses MySQL executable comments (`/*! … */`): they run code \
-                     the text hides"
-                        .into(),
-                );
+            if let Some(comment) = executable_comment(&lower) {
+                return Err(format!(
+                    "read access refuses block comments other than optimizer hints (`/*+ … */`); \
+                     `{comment}` can run code the text hides (MySQL `/*!`, MariaDB `/*M!`)"
+                ));
             }
             if let Some(name) = find_name(&words, MYSQL_READ_NAMES) {
                 return Err(read_refusal(&name));
@@ -257,8 +301,12 @@ fn words(lower: &str) -> Vec<String> {
 fn find_name(words: &[String], names: &[&str]) -> Option<String> {
     for word in words {
         for name in names {
-            let hit = match name.strip_suffix('*') {
-                Some(prefix) => word.starts_with(prefix),
+            let hit = match name.split_once('*') {
+                Some((prefix, suffix)) => {
+                    word.len() >= prefix.len() + suffix.len()
+                        && word.starts_with(prefix)
+                        && word.ends_with(suffix)
+                }
                 None => word == name,
             };
             if hit {
@@ -474,6 +522,15 @@ mod tests {
             "SELECT lo_create(0)",
             "SELECT U&\"\\0073et_config\"('role','x',true)",
             "SELECT u & 'x'",
+            "SELECT pg_copy_physical_replication_slot('a', 'b')",
+            "SELECT pg_stat_reset()",
+            "SELECT pg_start_backup('x', true, true)",
+            "SELECT * FROM pg_logical_slot_get_changes('s', NULL, NULL)",
+            "SELECT pg_create_physical_replication_slot('s')",
+            "SELECT pg_replication_slot_advance('s', '0/0')",
+            "SELECT pg_wal_replay_pause()",
+            "SELECT pg_backup_start('x')",
+            "SELECT rolpassword FROM pg_authid",
         ] {
             assert!(check(sql, PG, true).is_err(), "{sql}");
         }
@@ -511,6 +568,21 @@ mod tests {
 
     #[test]
     fn mysql_executable_comments_are_refused_at_read_level() {
+        // Review: MariaDB runs `/*M! … */` too; every block comment but a
+        // hint is refused at read level.
+        for sql in [
+            "/*M! CREATE TABLE pwn AS */ SELECT 1 AS a",
+            "/*M!100100 CREATE OR REPLACE TABLE orders AS */ SELECT 1 AS a",
+            "/*m!KILL*/ (SELECT 1)",
+            "/* M! DO */ SELECT 1",
+            "SELECT 1 /* plain */",
+            "/*M!SET STATEMENT max_statement_time=0 FOR*/ SELECT SLEEP(40)",
+            "SELECT /*+ SET_VAR(max_execution_time=0) */ SLEEP(40)",
+        ] {
+            assert!(check(sql, MY, true).is_err(), "{sql}");
+        }
+        assert!(check("SELECT /*+ MAX_EXECUTION_TIME(100) */ 1", MY, true).is_err());
+        assert_eq!(check("SELECT /*+ NO_INDEX_MERGE(t) */ * FROM t", MY, true), Ok(()));
         assert!(check("SELECT 1 /*!, (SELECT 1) */", MY, true).is_err());
         assert!(check("/*!50000 DELETE FROM t */", MY, true).is_err());
         assert!(check("SELECT GET_LOCK('x', 10)", MY, true).is_err());
