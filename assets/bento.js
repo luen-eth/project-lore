@@ -769,7 +769,7 @@
       if (item.querySelector(".clock") || !item.dataset.at) continue;
       const at = new Date(item.dataset.at);
       if (isNaN(at)) continue;
-      const clock = el("span", "clock", at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+      const clock = el("span", "clock", at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }));
       clock.title = shortDate(item.dataset.at);
       item.prepend(clock);
     }

@@ -22,12 +22,13 @@
   /* How the galaxy looks; tune here. Alphas are per line, blended over
      (source-over), so a thousand lines stay lines. */
   const LOOK = {
-    hubLink: 0.1, // a project to each of its memories
-    sameProject: 0.26, crossProject: 0.2, gain: 0.25, // + similarity × gain
-    agentFan: 0.075, // an agent to each memory it wrote
-    lineWidth: 0.7, // CSS pixels, whatever the zoom
-    node: 2.3, nodeGrow: 0.35, // radius in CSS pixels, + per link (to 6)
-    core: 0.13, // the soft core under a cluster
+    hubLink: 0.12, // a project to each of its memories
+    sameProject: 0.34, crossProject: 0.28, gain: 0.3, // + similarity × gain
+    agentFan: 0.085, // an agent to each memory it wrote
+    lineWidth: 0.65, // CSS pixels, whatever the zoom
+    node: 1.6, nodeGrow: 0.16, nodeMax: 8, // radius in CSS pixels, + per link
+    glow: 2.5, // the glow around a node, × its radius
+    core: 0.12, // the soft core under a cluster
     dim: 0.06, // what a hover or a filter leaves of the rest
   };
   const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -220,8 +221,9 @@
         if (n.x < minX) minX = n.x; if (n.x > maxX) maxX = n.x;
         if (n.y < minY) minY = n.y; if (n.y > maxY) maxY = n.y;
       }
-      const pad = Math.min(48, this.width * 0.08);
-      const w = Math.max(this.width - 2 * pad, 60), h = Math.max(this.height - 2 * pad, 60);
+      // Room for the agents' names on the rim.
+      const padX = Math.min(70, this.width * 0.12), padY = Math.min(36, this.height * 0.08);
+      const w = Math.max(this.width - 2 * padX, 60), h = Math.max(this.height - 2 * padY, 60);
       const k = Math.min(w / Math.max(maxX - minX, 120), h / Math.max(maxY - minY, 120), 2.5);
       this.view = { k, x: this.width / 2 - ((minX + maxX) / 2) * k, y: this.height / 2 - ((minY + maxY) / 2) * k };
       this.onCamera(this.view.x, this.view.y, this.view.k);
@@ -301,6 +303,8 @@
       requestAnimationFrame(step);
     }
 
+    /* A memory: a small bright ring with a faint glow, so the links
+       between memories stay visible through the cluster. */
     sprite(color) {
       let sprite = this.sprites.get(color);
       if (!sprite) {
@@ -308,13 +312,16 @@
         c.width = c.height = size;
         const g = c.getContext("2d");
         const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-        grad.addColorStop(0, "rgba(255,255,255,0.95)");
-        grad.addColorStop(0.16, rgba(color, 1));
-        grad.addColorStop(0.34, rgba(color, 0.55));
-        grad.addColorStop(0.62, rgba(color, 0.12));
+        grad.addColorStop(0, rgba(color, 0.35));
+        grad.addColorStop(0.45, rgba(color, 0.14));
         grad.addColorStop(1, rgba(color, 0));
         g.fillStyle = grad;
         g.fillRect(0, 0, size, size);
+        g.strokeStyle = rgba(color, 1);
+        g.lineWidth = 2.4;
+        g.beginPath(); g.arc(size / 2, size / 2, size * 0.2, 0, Math.PI * 2); g.stroke();
+        g.fillStyle = "rgba(255,255,255,0.9)";
+        g.beginPath(); g.arc(size / 2, size / 2, size * 0.06, 0, Math.PI * 2); g.fill();
         sprite = c;
         this.sprites.set(color, sprite);
       }
@@ -425,12 +432,13 @@
       for (const node of this.nodes) {
         const bright = on(node);
         if (node.kind === "neuron") {
-          const radius = (LOOK.node + Math.min(node.degree || 0, 10) * LOOK.nodeGrow) * (node === this.hover || node === this._selected ? 1.8 : 1);
-          const size = radius * 3.2 * px;
+          const radius = (LOOK.node + Math.min(node.degree || 0, LOOK.nodeMax) * LOOK.nodeGrow) * (node === this.hover || node === this._selected ? 1.8 : 1);
+          const size = radius * LOOK.glow * px;
           ctx.globalAlpha = bright ? (node.hollow ? 0.6 : 1) : 0.14;
           ctx.drawImage(this.sprite(node.color), node.x - size, node.y - size, size * 2, size * 2);
         } else if (node.kind === "hub") {
-          const radius = (3 + Math.min(Math.sqrt(node.members || 1), 6)) * px;
+          if ((node.members || 0) < 4 && node !== this.hover) continue;
+          const radius = (2.5 + Math.min(Math.sqrt(node.members || 1) * 0.7, 6)) * px;
           ctx.globalAlpha = bright ? 0.9 : 0.15;
           ctx.strokeStyle = node.color;
           ctx.lineWidth = 1.3 * px;
