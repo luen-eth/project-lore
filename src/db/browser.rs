@@ -648,13 +648,13 @@ mod tests {
             db.add_browser_allow(&NewBrowserAllow {
                 pattern: pattern.into(),
                 ports: "80,443".into(),
-                resolve_cidr: Some("159.195.68.174/32".into()),
+                resolve_cidr: Some("93.184.215.14/32".into()),
                 added_by: "admin".into(),
                 ..Default::default()
             })
             .unwrap()
         };
-        add("*-159-195-68-174.sslip.io");
+        add("*-93-184-215-14.sslip.io");
         db.start_browser_session("a", "a", None, None).unwrap();
         db.browser_event(None, "a", "browser_open", "", "ok", "")
             .unwrap();
@@ -666,7 +666,7 @@ mod tests {
         db.restore(&backup).unwrap();
         let list = db.browser_allow().unwrap();
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0].resolve_cidr.as_deref(), Some("159.195.68.174/32"));
+        assert_eq!(list[0].resolve_cidr.as_deref(), Some("93.184.215.14/32"));
         add(".later.test");
         db.merge(&backup).unwrap();
         assert_eq!(db.browser_allow().unwrap().len(), 2);

@@ -187,7 +187,7 @@ pub fn check_ranges(resolve: &str, private: &str) -> Result<(Option<Cidr>, Optio
         }
         Cidr::parse(text)
             .map(Some)
-            .ok_or_else(|| format!("{name} must be a range like 203.0.113.7/32"))
+            .ok_or_else(|| format!("{name} must be a range like 93.184.215.14/32"))
     };
     let resolve = field(resolve, "the resolve range")?;
     let private = field(private, "the private range")?;
@@ -840,15 +840,15 @@ mod tests {
         assert!(pattern_matches(".example.com", "a.b.example.com"));
         assert!(!pattern_matches(".example.com", "example.com"));
         assert!(!pattern_matches(".example.com", "badexample.com"));
-        let glob = "*-159-195-68-174.sslip.io";
+        let glob = "*-93-184-215-14.sslip.io";
         assert!(pattern_matches(
             glob,
-            "preview-shop-a1b2c3-159-195-68-174.sslip.io"
+            "preview-shop-a1b2c3-93-184-215-14.sslip.io"
         ));
-        assert!(!pattern_matches(glob, "-159-195-68-174.sslip.io.x"));
-        assert!(!pattern_matches(glob, "159-195-68-174.sslip.io"));
+        assert!(!pattern_matches(glob, "-93-184-215-14.sslip.io.x"));
+        assert!(!pattern_matches(glob, "93-184-215-14.sslip.io"));
         // The glob covers one label only.
-        assert!(!pattern_matches(glob, "evil.x-159-195-68-174.sslip.io"));
+        assert!(!pattern_matches(glob, "evil.x-93-184-215-14.sslip.io"));
         assert!(!pattern_matches(glob, "1-2-3-4.sslip.io"));
     }
 
@@ -877,8 +877,8 @@ mod tests {
     }
 
     fn policy() -> Policy {
-        let mut sslip = entry("*-159-195-68-174.sslip.io");
-        sslip.resolve_cidr = Some(cidr("159.195.68.174/32"));
+        let mut sslip = entry("*-93-184-215-14.sslip.io");
+        sslip.resolve_cidr = Some(cidr("93.184.215.14/32"));
         let mut lan = entry("preview.lan.test");
         lan.private_cidr = Some(cidr("192.168.5.0/24"));
         lan.ports = vec![3000];
@@ -957,10 +957,10 @@ mod tests {
             );
         }
         let sslip = p
-            .check_name("preview-a-x1-159-195-68-174.sslip.io", 80)
+            .check_name("preview-a-x1-93-184-215-14.sslip.io", 80)
             .unwrap()
             .clone();
-        assert!(p.check_address("h", &sslip, ip("159.195.68.174")).is_ok());
+        assert!(p.check_address("h", &sslip, ip("93.184.215.14")).is_ok());
         assert!(p.check_address("h", &sslip, ip("1.2.3.4")).is_err());
         let lan = p.check_name("preview.lan.test", 3000).unwrap().clone();
         assert!(p.check_address("h", &lan, ip("192.168.5.9")).is_ok());

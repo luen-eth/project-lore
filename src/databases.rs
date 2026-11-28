@@ -1138,7 +1138,7 @@ mod tests {
                 .contains("LORE_DB_ALLOW")
         );
         // Private and public addresses pass.
-        for ip in ["10.0.1.23", "192.168.1.5", "159.195.68.174"] {
+        for ip in ["10.0.1.23", "192.168.1.5", "93.184.215.14"] {
             assert!(strict.check(ip.parse().unwrap()).is_ok(), "{ip}");
         }
     }
