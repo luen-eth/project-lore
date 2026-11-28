@@ -23,6 +23,8 @@ const LINK_VISIBILITY = {
   sameProject: 0.24, sameProjectGain: 0.3, // + similarity × gain
   crossProject: 0.2, crossProjectGain: 0.3, // between memories of two projects
   agent: 0.14, // an agent to each project it wrote in
+  width2d: 0.8, // the 2D view's line width in CSS pixels, at any zoom
+  over2d: true, // the 2D view draws links over the nodes' glow
   lengthFade: false,
 };
 const TOOLS = {
@@ -428,38 +430,41 @@ class FlatGraph {
     // Links, batched by colour and brightness.
     // Links: alphas from LINK_VISIBILITY, brighter under a hover or a
     // filter, the rest dimmed.
-    const batches = new Map();
-    const reach = 150;
-    for (const link of this.links) {
-      const lit = !dimming || (this.bright(link.a) && this.bright(link.b));
-      const color = link.kind === "synapse" ? link.b.color : link.a.color;
-      let alpha = 0.012;
-      if (lit) {
-        const V = LINK_VISIBILITY;
-        if (link.kind === "hub") alpha = V.hub;
-        else if (link.kind === "agent") alpha = dimming ? 0.3 : V.agent;
-        else if (link.a.hub === link.b.hub || dimming) alpha = V.sameProject + link.strength * V.sameProjectGain;
-        else {
-          alpha = V.crossProject + link.strength * V.crossProjectGain;
-          if (V.lengthFade) alpha *= Math.min(Math.max(1.3 - Math.hypot(link.b.x - link.a.x, link.b.y - link.a.y) / reach, 0.05), 1);
+    const drawLinks = () => {
+      const batches = new Map();
+      const reach = 150;
+      for (const link of this.links) {
+        const lit = !dimming || (this.bright(link.a) && this.bright(link.b));
+        const color = link.kind === "synapse" ? link.b.color : link.a.color;
+        let alpha = 0.012;
+        if (lit) {
+          const V = LINK_VISIBILITY;
+          if (link.kind === "hub") alpha = V.hub;
+          else if (link.kind === "agent") alpha = dimming ? 0.3 : V.agent;
+          else if (link.a.hub === link.b.hub || dimming) alpha = V.sameProject + link.strength * V.sameProjectGain;
+          else {
+            alpha = V.crossProject + link.strength * V.crossProjectGain;
+            if (V.lengthFade) alpha *= Math.min(Math.max(1.3 - Math.hypot(link.b.x - link.a.x, link.b.y - link.a.y) / reach, 0.05), 1);
+          }
         }
+        if (alpha < 0.008) continue;
+        alpha = Math.round(alpha * 40) / 40 || 0.01;
+        const key = color + "|" + alpha.toFixed(3) + "|" + link.kind;
+        if (!batches.has(key)) batches.set(key, { color, alpha, kind: link.kind, lines: [] });
+        batches.get(key).lines.push(link);
       }
-      if (alpha < 0.008) continue;
-      alpha = Math.round(alpha * 40) / 40 || 0.01;
-      const key = color + "|" + alpha.toFixed(3) + "|" + link.kind;
-      if (!batches.has(key)) batches.set(key, { color, alpha, kind: link.kind, lines: [] });
-      batches.get(key).lines.push(link);
-    }
-    for (const batch of batches.values()) {
-      ctx.beginPath();
-      for (const { a, b } of batch.lines) { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
-      ctx.strokeStyle = batch.color;
-      ctx.globalAlpha = batch.alpha;
-      ctx.lineWidth = (batch.kind === "synapse" ? 0.7 : 0.5) * thin;
-      ctx.setLineDash(batch.kind === "agent" ? [3 * thin, 5 * thin] : []);
-      ctx.stroke();
-    }
-    ctx.setLineDash([]);
+      for (const batch of batches.values()) {
+        ctx.beginPath();
+        for (const { a, b } of batch.lines) { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
+        ctx.strokeStyle = batch.color;
+        ctx.globalAlpha = batch.alpha;
+        ctx.lineWidth = (batch.kind === "synapse" ? LINK_VISIBILITY.width2d : LINK_VISIBILITY.width2d * 0.75) / k;
+        ctx.setLineDash(batch.kind === "agent" ? [3 * thin, 5 * thin] : []);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    };
+    if (!LINK_VISIBILITY.over2d) drawLinks();
 
     // Signals travelling along synapses.
     if (!REDUCED_MOTION) {
@@ -497,6 +502,9 @@ class FlatGraph {
       ctx.drawImage(this.sprite(node.color), node.x - glow, node.y - glow, glow * 2, glow * 2);
     }
     ctx.globalCompositeOperation = "source-over";
+    // Links over the glow (LINK_VISIBILITY.over2d): the web stays readable
+    // where clusters' glows add up.
+    if (LINK_VISIBILITY.over2d) drawLinks();
 
     // Outlines: selection, open todos, project hubs and agents.
     for (const node of this.nodes) {
