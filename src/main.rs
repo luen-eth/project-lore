@@ -4,6 +4,7 @@ mod admin;
 mod auth;
 mod avatars;
 mod browser;
+mod browserhost;
 mod builtin;
 mod db;
 mod embed;
@@ -82,6 +83,11 @@ async fn run() -> Result<()> {
     // `lore runner`: the supervisor inside a built-in agent's container.
     if std::env::args().nth(1).as_deref() == Some("runner") {
         return runner::main_from_env().await;
+    }
+    // `lore browser-host`: the supervisor inside the agent browser's
+    // container.
+    if std::env::args().nth(1).as_deref() == Some("browser-host") {
+        return browserhost::main_from_env().await;
     }
     // `lore proxy`: the built-in agents' allowlisted way out.
     if std::env::args().nth(1).as_deref() == Some("proxy") {
