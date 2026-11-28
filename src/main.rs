@@ -7,6 +7,7 @@ mod builtin;
 mod db;
 mod embed;
 mod events;
+mod filevault;
 mod gitproxy;
 mod leakscan;
 mod mail;
