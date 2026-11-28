@@ -1163,6 +1163,8 @@ fn build_id() -> String {
         builtin::STYLE,
         stats::SCRIPT,
         stats::STYLE,
+        servers::SCRIPT,
+        servers::STYLE,
     )
         .hash(&mut hasher);
     format!("{:016x}", hasher.finish())

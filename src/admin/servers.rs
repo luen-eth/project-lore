@@ -16,6 +16,8 @@ use crate::{
 /// The server vault's routes and who may reach them; `access` reads this
 /// table after the main one.
 pub(super) const ROUTES: &[(&str, &str, Access)] = &[
+    ("GET", "/admin/servers.js", Access::Public),
+    ("GET", "/admin/vaults.css", Access::Public),
     ("GET", "/admin/api/servers", Access::SignedIn),
     ("GET", "/admin/api/servers/commands", Access::SignedIn),
     (
@@ -63,8 +65,20 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
 /// Largest server form: a pasted key fits well inside.
 const MAX_SERVER_JSON: usize = 64 * 1024;
 
+/// The Servers view, and the style both vault views share.
+pub(super) const SCRIPT: &str = include_str!("../../assets/servers.js");
+pub(super) const STYLE: &str = include_str!("../../assets/vaults.css");
+
 pub(super) fn routes() -> Router<Arc<Admin>> {
     Router::new()
+        .route(
+            "/admin/servers.js",
+            get(|| async { asset("text/javascript; charset=utf-8", SCRIPT) }),
+        )
+        .route(
+            "/admin/vaults.css",
+            get(|| async { asset("text/css; charset=utf-8", STYLE) }),
+        )
         .route(
             "/admin/api/servers",
             get(list).post(add.layer(DefaultBodyLimit::max(MAX_SERVER_JSON))),
@@ -966,6 +980,7 @@ pub(super) mod tests {
         );
         for (m, p) in ROUTES
             .iter()
+            .filter(|(_, p, _)| p.starts_with("/admin/api/"))
             .map(|(m, p, _)| (*m, *p))
             .filter(|(m, _)| *m != "GET")
         {

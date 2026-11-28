@@ -1,0 +1,42 @@
+/* The server vault's and the file vault's views (servers.js, vaultfiles.js):
+   the Board panel's frame and cards, plus what is their own. */
+.servers .pill.server-ok, .vault .pill.ok { color: var(--ok); }
+.servers .pill.server-bad, .vault .pill.bad { color: var(--danger); }
+.servers .pill.server-unknown { color: var(--muted); }
+.vault .pill.agent { color: var(--warn); }
+.server-card.mismatch { border-color: rgba(255, 122, 144, 0.55); }
+.server-banner {
+  margin: 4px 0; padding: 8px 10px; border-radius: 10px; font-size: 12px;
+  background: rgba(255, 122, 144, 0.12); border: 1px solid rgba(255, 122, 144, 0.4); color: var(--danger);
+}
+.server-notice {
+  display: grid; gap: 6px; margin: 4px 0; padding: 8px 10px; border-radius: 10px;
+  background: rgba(111, 182, 255, 0.08); border: 1px solid rgba(111, 182, 255, 0.3);
+}
+.server-notice p { margin: 0; }
+.server-key, .server-output {
+  margin: 0; padding: 8px 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.3);
+  font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto;
+}
+.server-access h4, .server-log h4, .vault-section h4 { margin: 6px 0 2px; font-size: 13px; }
+.server-access p { margin: 0 0 4px; }
+.server-agent { display: inline-flex; align-items: center; gap: 6px; margin: 2px 12px 2px 0; font-size: 13px; }
+.server-agent .board-id { margin-left: 2px; }
+.server-paste { display: grid; gap: 6px; }
+.server-keyfields { display: grid; gap: 6px; }
+.server-keyfields textarea { font: 12px/1.4 var(--mono); min-height: 90px; }
+.mono { font-family: var(--mono); }
+.server-commands .server-command { display: grid; gap: 2px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.server-command-line { text-align: left; font: 12px var(--mono); color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; }
+.server-command.denied .server-command-line, .server-command.error .server-command-line { color: var(--danger); }
+.server-command.timeout .server-command-line { color: var(--warn); }
+.server-command-text { font: 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.vault-usage { height: 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.vault-usage > i { display: block; height: 100%; background: var(--accent); }
+.vault-drop { padding: 14px; border: 1px dashed var(--line); border-radius: 12px; text-align: center; font-size: 13px; color: var(--muted); }
+.vault-drop.over { border-color: var(--accent); color: var(--text); }
+.vault-progress { display: grid; grid-template-columns: minmax(0, 1fr) 120px auto; gap: 8px; align-items: center; font-size: 12px; }
+.vault-progress progress { width: 100%; }
+.vault-link-url { font: 12px var(--mono); overflow-wrap: anywhere; }
+.vault-link.dead { opacity: 0.55; }
+#servers > p:empty, #vault > p:empty { display: none; }
