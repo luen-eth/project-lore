@@ -50,6 +50,13 @@ function captchaToken() {
   });
 }
 
+/* Why lore ended the session, when it did. */
+function signedOutNotice(reason) {
+  if (reason === "address") {
+    $("login-error").textContent = "You were signed out because your session was used from another address. Sign in again.";
+  }
+}
+
 function showLogin() {
   show("consent-login");
   $("password").value = "";
@@ -134,7 +141,12 @@ async function loadRequest() {
     message("Lore cannot be reached", "Check the connection and reload this page.");
     return;
   }
-  if (response.status === 401) { showLogin(); return; }
+  if (response.status === 401) {
+    const body = await response.json().catch(() => ({}));
+    showLogin();
+    signedOutNotice(body.signed_out);
+    return;
+  }
   const body = await response.json().catch(() => ({}));
   if (response.status === 403 && body.permission === false) {
     state.csrf = body.csrf || "";
@@ -310,7 +322,7 @@ $("message-deny").addEventListener("click", deny);
     $("passkey-or").hidden = !passkeys;
     if (session.authenticated) await loadRequest();
     else if (session.second_factor_pending) showSecondFactor(session.second_factor_pending);
-    else showLogin();
+    else { showLogin(); signedOutNotice(session.signed_out); }
   } catch (_) {
     message("Lore cannot be reached", "Check the connection and reload this page.");
   }

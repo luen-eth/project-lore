@@ -1279,7 +1279,10 @@ mod tests {
             never: Vec::new(),
         };
         let mut forwarded = HeaderMap::new();
-        forwarded.insert("x-forwarded-for", "9.9.9.9, ::ffff:1.2.3.4".parse().unwrap());
+        forwarded.insert(
+            "x-forwarded-for",
+            "9.9.9.9, ::ffff:1.2.3.4".parse().unwrap(),
+        );
         let none = HeaderMap::new();
 
         // Behind the listed proxy: its last hop, IPv4-mapped as IPv4.
@@ -1304,7 +1307,12 @@ mod tests {
         );
         // Without a list, a peer that sends no header is the client.
         assert_eq!(
-            session_client_ip_with(&ProxyTrust::Any, &none, peer("[::ffff:10.0.0.7]:4000"), true),
+            session_client_ip_with(
+                &ProxyTrust::Any,
+                &none,
+                peer("[::ffff:10.0.0.7]:4000"),
+                true
+            ),
             Some(ip("10.0.0.7"))
         );
         assert_eq!(

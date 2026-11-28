@@ -144,7 +144,10 @@ impl Admin {
         // A session signed in while the binding was off (only possible
         // within one process, so never in practice) counts as another
         // address.
-        if session.address.is_some_and(|recorded| mode.accepts(recorded, now)) {
+        if session
+            .address
+            .is_some_and(|recorded| mode.accepts(recorded, now))
+        {
             return Binding::Fine;
         }
         let Some(session) = sessions.remove(&token) else {
@@ -189,7 +192,10 @@ impl Admin {
 
     /// Why the session the request's cookie names was ended, when lore
     /// ended it for being used from another address.
-    pub(super) fn signed_out_reason(&self, headers: &axum::http::HeaderMap) -> Option<&'static str> {
+    pub(super) fn signed_out_reason(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Option<&'static str> {
         let token = cookie(headers, COOKIE)?;
         let ended = self.ended_by_address();
         ended

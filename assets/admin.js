@@ -847,7 +847,9 @@ async function api(path, options) {
   if (response.status === 401 && !path.endsWith("/login")) {
     // Sessions do not survive a restart, so a 401 often means a new deploy.
     reloadIfOutdated();
+    const body = await response.clone().json().catch(() => ({}));
     showLogin();
+    signedOutNotice(body.signed_out);
     throw new Error("signed out");
   }
   return response;
@@ -980,6 +982,13 @@ function showPasskeyButton(session) {
   const on = window.loreSignIn.available() && !!(session && session.passkey_sign_in);
   $("passkey-button").hidden = !on;
   $("passkey-or").hidden = !on;
+}
+
+/* Why lore ended the session, when it did. */
+function signedOutNotice(reason) {
+  if (reason === "address") {
+    signinNotice("You were signed out because your session was used from another address. Sign in again.");
+  }
 }
 
 function signinNotice(text) {
@@ -5101,6 +5110,7 @@ syncTabs();
       await enter(session);
     } else {
       showLogin();
+      signedOutNotice(session.signed_out);
       // A right password whose second step was not finished yet.
       if (session.second_factor_pending) showSecondFactor(session.second_factor_pending);
     }

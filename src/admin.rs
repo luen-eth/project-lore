@@ -4724,6 +4724,18 @@ mod tests {
         extra: Router<Arc<Admin>>,
         options: SignInOptions,
     ) -> (String, Arc<Admin>) {
+        serve_full(vault, extra, options, None).await
+    }
+
+    /// Like `serve_custom`; with `proxy`, `X-Forwarded-For` is believed
+    /// under that proxy trust (`LORE_TRUST_PROXY=on`), so a test can send
+    /// requests from any address.
+    async fn serve_full(
+        vault: Option<VaultKey>,
+        extra: Router<Arc<Admin>>,
+        options: SignInOptions,
+        proxy: Option<crate::auth::ProxyTrust>,
+    ) -> (String, Arc<Admin>) {
         // A counter keeps every server, even two in one test, on its own
         // database.
         static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -4734,24 +4746,24 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
-        let admin = Arc::new(
-            Admin::new(
-                db,
-                "admin-password".into(),
-                Some("viewer-password".into()),
-                None,
-                false,
-                vec!["claude".into()],
-                None,
-                0.8,
-                Events::new(),
-                Embedder::disabled(),
-                12,
-                vault,
-                ops::Guard::default(),
-            )
-            .with_sign_in(options),
-        );
+        let mut admin = Admin::new(
+            db,
+            "admin-password".into(),
+            Some("viewer-password".into()),
+            None,
+            proxy.is_some(),
+            vec!["claude".into()],
+            None,
+            0.8,
+            Events::new(),
+            Embedder::disabled(),
+            12,
+            vault,
+            ops::Guard::default(),
+        )
+        .with_sign_in(options);
+        admin.proxy_trust = proxy;
+        let admin = Arc::new(admin);
         sign_in(&admin, "admin-token", SignedIn::builtin_admin());
         sign_in(&admin, "viewer-token", SignedIn::builtin_viewer());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -10144,5 +10156,333 @@ mod tests {
             .count();
         assert_eq!(markers, 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A server for the address-binding tests: `X-Forwarded-For` is
+    /// believed (from any peer, or under `proxy`), so a request can come
+    /// from any address.
+    async fn serve_bound(
+        mode: IpBind,
+        proxy: Option<crate::auth::ProxyTrust>,
+    ) -> (String, Arc<Admin>) {
+        serve_full(
+            None,
+            Router::new(),
+            SignInOptions {
+                session_ip_bind: mode,
+                ..SignInOptions::default()
+            },
+            Some(proxy.unwrap_or(crate::auth::ProxyTrust::Any)),
+        )
+        .await
+    }
+
+    /// Signs in as admin from `from` (no header when `None`); the cookie.
+    async fn login_from(base: &str, from: Option<&str>) -> reqwest::Response {
+        let mut request = reqwest::Client::new()
+            .post(format!("{base}/admin/api/login"))
+            .json(&json!({ "password": "admin-password" }));
+        if let Some(from) = from {
+            request = request.header("x-forwarded-for", from);
+        }
+        request.send().await.unwrap()
+    }
+
+    async fn cookie_from(base: &str, from: &str) -> String {
+        let response = login_from(base, Some(from)).await;
+        assert_eq!(response.status(), 200, "sign-in from {from}");
+        format!("{COOKIE}={}", session_token_of(&response).unwrap())
+    }
+
+    /// `GET path` with `cookie`, from `from` (no header when `None`).
+    async fn get_from(
+        base: &str,
+        path: &str,
+        cookie: &str,
+        from: Option<&str>,
+    ) -> (u16, serde_json::Value) {
+        let mut request = reqwest::Client::new()
+            .get(format!("{base}{path}"))
+            .header(header::COOKIE, cookie);
+        if let Some(from) = from {
+            request = request.header("x-forwarded-for", from);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn a_session_used_from_another_address_ends() {
+        let (base, admin) = serve_bound(IpBind::Exact, None).await;
+        let a = "203.0.113.5";
+        let b = "198.51.100.7";
+        let cookie = cookie_from(&base, a).await;
+        let token = cookie.split_once('=').unwrap().1.to_string();
+        assert_eq!(admin.sessions()[&token].address, Some(a.parse().unwrap()));
+
+        // From where it was signed in: fine, again and again.
+        for _ in 0..2 {
+            assert_eq!(
+                get_from(&base, "/admin/api/profile", &cookie, Some(a))
+                    .await
+                    .0,
+                200
+            );
+        }
+        // From elsewhere: refused, and the session is over.
+        let (status, body) = get_from(&base, "/admin/api/profile", &cookie, Some(b)).await;
+        assert_eq!(status, 401);
+        assert_eq!(body["signed_out"], "address");
+        assert!(!has_session(&admin, &token));
+        // The owner, back at the first address, is signed out too and is
+        // told why.
+        let (status, body) = get_from(&base, "/admin/api/profile", &cookie, Some(a)).await;
+        assert_eq!(status, 401);
+        assert_eq!(body["signed_out"], "address");
+        let (status, session) = get_from(&base, "/admin/api/session", &cookie, Some(a)).await;
+        assert_eq!(status, 200);
+        assert_eq!(session["authenticated"], false);
+        assert_eq!(session["signed_out"], "address");
+        // A plain signed-out page has no reason to show.
+        let (_, session) = get_from(&base, "/admin/api/session", "", Some(a)).await;
+        assert!(session["signed_out"].is_null());
+        // A fresh sign-in works again, and is not marked.
+        let again = cookie_from(&base, a).await;
+        let (_, session) = get_from(&base, "/admin/api/session", &again, Some(a)).await;
+        assert_eq!(session["authenticated"], true);
+        assert!(session["signed_out"].is_null());
+
+        // The sign-in log has it, with both addresses and the account...
+        let events = admin.db.auth_events(Some(ADMIN_USER), 50).unwrap();
+        let mismatch = events
+            .iter()
+            .find(|event| event.event == "session.ip_mismatch")
+            .expect("the mismatch is in the sign-in log");
+        assert_eq!(mismatch.ip, b);
+        assert!(
+            mismatch.detail.contains(a) && mismatch.detail.contains(b),
+            "{}",
+            mismatch.detail
+        );
+        assert_eq!(mismatch.actor, ADMIN_USER);
+        // ... once: a session ends once.
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.event == "session.ip_mismatch")
+                .count(),
+            1
+        );
+        // ... and anonymous noise cannot push it out.
+        for _ in 0..5_050 {
+            admin
+                .db
+                .record_auth_event("", "", "signin.fail.password", "192.0.2.1", "x")
+                .unwrap();
+        }
+        let all = admin.db.auth_events(None, 20_000).unwrap();
+        assert!(all.iter().any(|event| event.event == "session.ip_mismatch"));
+    }
+
+    #[tokio::test]
+    async fn prefix_mode_keeps_the_network_and_off_mode_ignores_it() {
+        let (base, _admin) = serve_bound(IpBind::Prefix, None).await;
+        let cookie = cookie_from(&base, "203.0.113.5").await;
+        for same in ["203.0.113.5", "203.0.113.250", "::ffff:203.0.113.9"] {
+            assert_eq!(
+                get_from(&base, "/admin/api/profile", &cookie, Some(same))
+                    .await
+                    .0,
+                200,
+                "{same}"
+            );
+        }
+        assert_eq!(
+            get_from(&base, "/admin/api/profile", &cookie, Some("203.0.114.5"))
+                .await
+                .0,
+            401
+        );
+        assert_eq!(
+            get_from(&base, "/admin/api/profile", &cookie, Some("203.0.113.5"))
+                .await
+                .0,
+            401
+        );
+
+        let cookie = cookie_from(&base, "2001:db8:1:2::1").await;
+        assert_eq!(
+            get_from(
+                &base,
+                "/admin/api/profile",
+                &cookie,
+                Some("2001:db8:1:2:abcd::9")
+            )
+            .await
+            .0,
+            200
+        );
+        assert_eq!(
+            get_from(
+                &base,
+                "/admin/api/profile",
+                &cookie,
+                Some("2001:db8:1:3::1")
+            )
+            .await
+            .0,
+            401
+        );
+
+        let (base, admin) = serve_bound(IpBind::Off, None).await;
+        let cookie = cookie_from(&base, "203.0.113.5").await;
+        for elsewhere in ["198.51.100.7", "2001:db8::1", "203.0.113.5"] {
+            assert_eq!(
+                get_from(&base, "/admin/api/profile", &cookie, Some(elsewhere))
+                    .await
+                    .0,
+                200,
+                "{elsewhere}"
+            );
+        }
+        assert!(
+            !admin
+                .db
+                .auth_events(None, 50)
+                .unwrap()
+                .iter()
+                .any(|event| event.event == "session.ip_mismatch")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ipv4_mapped_address_is_the_ipv4_one() {
+        let (base, _admin) = serve_bound(IpBind::Exact, None).await;
+        let cookie = cookie_from(&base, "::ffff:203.0.113.5").await;
+        assert_eq!(
+            get_from(&base, "/admin/api/profile", &cookie, Some("203.0.113.5"))
+                .await
+                .0,
+            200
+        );
+        let cookie = cookie_from(&base, "203.0.113.6").await;
+        assert_eq!(
+            get_from(
+                &base,
+                "/admin/api/profile",
+                &cookie,
+                Some("::ffff:203.0.113.6")
+            )
+            .await
+            .0,
+            200
+        );
+    }
+
+    /// The terminal's WebSocket and the event stream go through the same
+    /// check: from another address the upgrade is refused.
+    #[tokio::test]
+    async fn streams_from_another_address_are_refused() {
+        let (base, admin) = serve_bound(IpBind::Exact, None).await;
+        let upgrade = |cookie: &str, from: &str| {
+            reqwest::Client::new()
+                .get(format!("{base}/admin/api/builtin/claude-builtin/terminal"))
+                .header(header::COOKIE, cookie.to_string())
+                .header("x-forwarded-for", from)
+                .header(header::ORIGIN, base.clone())
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header(header::SEC_WEBSOCKET_VERSION, "13")
+                .header(header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+                .send()
+        };
+        let cookie = cookie_from(&base, "203.0.113.5").await;
+        // From the address it was signed in from, the guard lets it on to
+        // the handler (which has no built-in agents to open here).
+        let response = upgrade(&cookie, "203.0.113.5").await.unwrap();
+        assert_ne!(response.status(), 401);
+        assert!(has_session(&admin, cookie.split_once('=').unwrap().1));
+        let response = upgrade(&cookie, "198.51.100.7").await.unwrap();
+        assert_eq!(response.status(), 401);
+        assert!(!has_session(&admin, cookie.split_once('=').unwrap().1));
+
+        let cookie = cookie_from(&base, "203.0.113.5").await;
+        let events = |from: &str| {
+            reqwest::Client::new()
+                .get(format!("{base}/admin/api/events"))
+                .header(header::COOKIE, cookie.clone())
+                .header("x-forwarded-for", from.to_string())
+                .send()
+        };
+        assert_eq!(events("198.51.100.7").await.unwrap().status(), 401);
+        assert_eq!(events("203.0.113.5").await.unwrap().status(), 401);
+    }
+
+    /// Behind a listed proxy that sends no `X-Forwarded-For`, lore cannot
+    /// tell the address: that request is answered as signed out, the
+    /// session is kept (a broken proxy must not end every session), and a
+    /// sign-in is refused with a sentence saying why.
+    #[tokio::test]
+    async fn an_unknown_address_is_never_a_match_and_ends_nothing() {
+        let proxy = crate::auth::ProxyTrust::Listed {
+            trusted: crate::auth::parse_trusted_proxies("127.0.0.1").unwrap(),
+            hosts: None,
+            never: Vec::new(),
+        };
+        let (base, admin) = serve_bound(IpBind::Exact, Some(proxy)).await;
+        let cookie = cookie_from(&base, "203.0.113.5").await;
+        let token = cookie.split_once('=').unwrap().1.to_string();
+
+        let (status, body) = get_from(&base, "/admin/api/profile", &cookie, None).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["address_unknown"], true);
+        let (_, session) = get_from(&base, "/admin/api/session", &cookie, None).await;
+        assert_eq!(session["authenticated"], false);
+        assert!(has_session(&admin, &token));
+        assert_eq!(
+            get_from(&base, "/admin/api/profile", &cookie, Some("203.0.113.5"))
+                .await
+                .0,
+            200
+        );
+        assert!(
+            !admin
+                .db
+                .auth_events(None, 50)
+                .unwrap()
+                .iter()
+                .any(|event| event.event == "session.ip_mismatch")
+        );
+
+        let response = login_from(&base, None).await;
+        assert_eq!(response.status(), 503);
+        assert!(session_token_of(&response).is_none());
+
+        // Signing out still works without an address.
+        let response = reqwest::Client::new()
+            .post(format!("{base}/admin/api/logout"))
+            .header(header::COOKIE, cookie.clone())
+            .header(header::ORIGIN, base.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(!has_session(&admin, &token));
+
+        // With the binding off, the same proxy still lets one sign in.
+        let proxy = crate::auth::ProxyTrust::Listed {
+            trusted: crate::auth::parse_trusted_proxies("127.0.0.1").unwrap(),
+            hosts: None,
+            never: Vec::new(),
+        };
+        let (base, _admin) = serve_bound(IpBind::Off, Some(proxy)).await;
+        let response = login_from(&base, None).await;
+        assert_eq!(response.status(), 200);
+        let cookie = format!("{COOKIE}={}", session_token_of(&response).unwrap());
+        assert_eq!(
+            get_from(&base, "/admin/api/profile", &cookie, None).await.0,
+            200
+        );
     }
 }
