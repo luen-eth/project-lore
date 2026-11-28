@@ -806,3 +806,25 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   .clusters li { font-size: 13px; padding: 4px; }
   .card-actions button { height: 40px; }
 }
+
+/* The swirl mark (top bar, sign-in, consent) */
+.mark.logo { width: 46px; height: 46px; }
+.mark.logo::before { display: none; }
+.mark.logo svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 0 8px rgba(110, 130, 255, 0.45)); }
+.brand .mark.logo { width: 36px; height: 36px; transform: none; margin: 0 2px 0 0; }
+
+/* Stat tiles: the whole label, on two lines when it needs them */
+.stat { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+.stat > svg { margin-top: 1px; }
+.stat span { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.2; }
+@media (min-width: 1181px) {
+  .stat span { font-size: 9.5px; letter-spacing: 0.08em; }
+  .stat { padding: 7px 9px 6px; gap: 3px 6px; }
+  .stats { gap: 7px; }
+  #card-stats .card-head, #card-server .srv-head { margin-bottom: 6px; }
+  #card-stats .card-sub { margin: 9px 0 3px; }
+  .recent-projects li { min-height: 25px; padding: 1px 6px; }
+  #card-server .srv { padding: 11px 15px 10px; }
+  #card-server .srv-body { margin-top: 6px; gap: 6px; }
+  #bento-left { gap: 12px; }
+}

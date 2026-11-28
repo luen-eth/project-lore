@@ -7,10 +7,11 @@
    wrote. No labels for memories; hovering shows the tooltip, a click opens
    the entry, as in the engine.
 
-   The layout is the engine's own 2D force layout (graph-worker.js, dims 2),
-   used unchanged; this file only draws. It draws when something changes
-   (a layout step, the pointer, a beam), never in an idle loop, and with
-   reduced motion nothing animates.
+   The layout is its own (layoutGalaxies below): every large project a
+   spiral galaxy, the small ones gathered into a few dust galaxies, the
+   agents on a rim; deterministic and computed once per data change, no
+   worker. It draws when something changes (the data, the pointer, a beam),
+   never in an idle loop, and with reduced motion nothing animates.
 
    It has the engine's interface (see admin.js: setData, byId, neighbours,
    working/work, beam, ring, focus, selected, showLabels, onHover,
@@ -23,7 +24,8 @@
      (source-over), so a thousand lines stay lines. */
   const LOOK = {
     hubLink: 0.12, // a project to each of its memories
-    sameProject: 0.34, crossProject: 0.28, gain: 0.3, // + similarity × gain
+    sameProject: 0.34, crossProject: 0.16, gain: 0.2, // + similarity × gain
+    dustLink: 0.07, // between two small projects of the dust
     agentFan: 0.085, // an agent to each memory it wrote
     lineWidth: 0.65, // CSS pixels, whatever the zoom
     node: 1.5, nodeGrow: 0.15, nodeMax: 8, // a memory's dot radius in CSS pixels, + per link
@@ -31,7 +33,8 @@
     glow: 2.8, // the sprite's half-size, × the dot's radius
     dotShare: 0.36, // of the sprite, the solid dot
     glowAlpha: 0.4, // the soft glow around a dot
-    core: 0.3, // the bright soft core under a cluster
+    core: 0.75, // the bright core of a galaxy
+    haze: 0.16, // the wide faint haze around it
     dim: 0.06, // what a hover or a filter leaves of the rest
   };
   const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -47,6 +50,137 @@
       rgbCache.set(hex, c);
     }
     return `rgba(${c[0]},${c[1]},${c[2]},${alpha})`;
+  }
+
+  /* ---------- The layout: galaxies ----------
+
+     Deterministic: the same memories give the same picture, and a new
+     memory takes the next place on its galaxy's arm without moving the
+     others. The largest projects (up to GALAXIES, from MIN_GALAXY memories)
+     get a galaxy each, sized by their memory count; the long tail of small
+     projects is gathered into a few "dust" galaxies by a hash of their
+     name. Galaxies are packed largest first along a spiral in a wide
+     ellipse, with dark space between them; agents sit on a rim around
+     them, each on the side of the galaxies it wrote in. */
+  const GALAXIES = 16, MIN_GALAXY = 8, DUST_SIZE = 45;
+  const GOLDEN = Math.PI * (3 - Math.sqrt(5));
+
+  function hash(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  const unit = (n) => ((Math.imul(n ^ (n >>> 15), 2246822519) >>> 0) % 100000) / 100000;
+  /* Room a galaxy is given, by memory count in steps, so one more memory
+     does not move every galaxy. */
+  function bucket(m) {
+    let b = 4;
+    while (b < m) b = Math.ceil(b * 1.35);
+    return b;
+  }
+  const radiusFor = (m) => 30 + 12 * Math.sqrt(bucket(m));
+
+  function layoutGalaxies(nodes) {
+    const hubs = nodes.filter((n) => n.kind === "hub")
+      .sort((a, b) => (b.members || 0) - (a.members || 0) || (a.label < b.label ? -1 : 1));
+    const memoriesOf = new Map(hubs.map((h) => [h.key, []]));
+    for (const n of nodes) if (n.kind === "neuron" && memoriesOf.has(n.hub)) memoriesOf.get(n.hub).push(n);
+    for (const list of memoriesOf.values()) list.sort((a, b) => (a.data ? a.data.id : 0) - (b.data ? b.data.id : 0));
+
+    const big = hubs.filter((h, i) => i < GALAXIES && (h.members || 0) >= MIN_GALAXY);
+    const tail = hubs.filter((h) => !big.includes(h));
+    const dustCount = tail.length ? Math.max(1, Math.min(4, Math.round(tail.length / DUST_SIZE))) : 0;
+    const galaxies = big.map((hub) => ({ hubs: [hub], members: hub.members || 0, color: hub.color, dust: false, seed: hash(hub.label) }));
+    const dust = [];
+    for (let d = 0; d < dustCount; d++) dust.push({ hubs: [], members: 0, color: "#8f9bb8", dust: true, seed: 977 * (d + 1) });
+    for (const hub of tail) {
+      const g = dust[hash(hub.label) % dustCount];
+      g.hubs.push(hub);
+      g.members += hub.members || 0;
+    }
+    for (const g of dust) g.hubs.sort((a, b) => (a.label < b.label ? -1 : 1));
+    const all = galaxies.concat(dust);
+    for (const g of all) g.r = g.dust ? 40 + 7 * Math.sqrt(bucket(g.hubs.length * 4)) : radiusFor(g.members);
+
+    // Pack: largest first, the first free spot along a spiral in an
+    // ellipse 1.7 times as wide as it is high.
+    const placed = [];
+    // The projects' galaxies first (the middle), the dust after (outside).
+    for (const g of galaxies.concat(dust)) {
+      for (let step = 0; step < 4000; step++) {
+        const dist = step === 0 ? 0 : 14 * Math.sqrt(step);
+        const angle = step * GOLDEN + (g.seed % 360) * 0.0;
+        const x = Math.cos(angle) * dist * 1.7, y = Math.sin(angle) * dist;
+        if (placed.every((o) => Math.hypot((x - o.x) / 1.15, y - o.y) > g.r + o.r + 26)) { g.x = x; g.y = y; break; }
+      }
+      placed.push(g);
+    }
+
+    // Memories on spiral arms around the core; each its own place by its
+    // order in the project (oldest nearest the core).
+    for (const g of all) {
+      const arms = 2 + (g.seed % 2);
+      const twist = g.dust ? 2.6 + unit(g.seed) * 1.2 : 4.2 + unit(g.seed) * 1.6;
+      const start = unit(g.seed + 7) * Math.PI * 2;
+      const spin = g.seed % 3 === 0 ? -1 : 1;
+      if (!g.dust) {
+        const hub = g.hubs[0];
+        hub.x = g.x; hub.y = g.y;
+        const list = memoriesOf.get(hub.key), room = bucket(list.length);
+        list.forEach((n, k) => armPlace(n, k, room, g, arms, twist, start, spin, g.r));
+      } else {
+        // Dust: each small project a little knot of its own, the knots on
+        // the arms of the dust galaxy.
+        const room = bucket(g.hubs.length);
+        g.hubs.forEach((hub, k) => {
+          armPlace(hub, k, room, g, arms, twist, start, spin, g.r);
+          memoriesOf.get(hub.key).forEach((n, j) => {
+            const a = j * 2.4 + unit(hash(hub.label) + j) * 0.8, d = 2 + 1.6 * Math.sqrt(j + 1);
+            n.x = hub.x + Math.cos(a) * d; n.y = hub.y + Math.sin(a) * d;
+          });
+        });
+      }
+    }
+
+    // Agents on a rim around everything, on the side of what they wrote.
+    let maxR = 1;
+    for (const g of all) maxR = Math.max(maxR, Math.hypot(g.x / 1.7, g.y) + g.r);
+    const galaxyOf = new Map();
+    for (const g of all) for (const hub of g.hubs) galaxyOf.set(hub.key, g);
+    const agents = nodes.filter((n) => n.kind === "agent").sort((a, b) => (a.name < b.name ? -1 : 1));
+    const wish = agents.map((agent) => {
+      let sx = 0, sy = 0;
+      for (const n of nodes) {
+        if (n.kind !== "neuron" || !n.data || n.data.agent !== agent.name) continue;
+        sx += n.x; sy += n.y / 1;
+      }
+      const angle = sx || sy ? Math.atan2(sy, sx / 1.7) : unit(hash(agent.name)) * Math.PI * 2;
+      return { agent, angle };
+    }).sort((a, b) => a.angle - b.angle);
+    // In the order they wish, evenly spaced, turned to fit the wishes best:
+    // names never pile up.
+    const step = (Math.PI * 2) / Math.max(wish.length, 1);
+    let sx = 0, sy = 0;
+    wish.forEach((w, i) => { const d = w.angle - i * step; sx += Math.cos(d); sy += Math.sin(d); });
+    const turn = Math.atan2(sy, sx);
+    wish.forEach((w, i) => { w.angle = turn + i * step; });
+    const rim = maxR + 46;
+    for (const { agent, angle } of wish) { agent.x = Math.cos(angle) * rim * 1.7; agent.y = Math.sin(angle) * rim; }
+    return all;
+  }
+
+  /* The k-th place on a galaxy's arms: the radius grows with the square
+     root of k (an even disc), the angle winds with the radius, and a small
+     scatter from the place's own hash keeps the arm soft. */
+  function armPlace(node, k, room, g, arms, twist, start, spin, size) {
+    const arm = k % arms;
+    const r = Math.min(size * 0.95, 4 + (size - 4) * 0.92 * Math.sqrt((k + 1) / Math.max(room, k + 1)));
+    const t = r / size;
+    const angle = start + (arm * Math.PI * 2) / arms + spin * t * twist;
+    const scatter = (unit(g.seed + k * 31) - 0.5) * (2 + 9 * t);
+    const lean = (unit(g.seed + k * 57) - 0.5) * 0.18;
+    node.x = g.x + Math.cos(angle + lean) * r + Math.cos(angle + Math.PI / 2) * scatter;
+    node.y = g.y + Math.sin(angle + lean) * r + Math.sin(angle + Math.PI / 2) * scatter;
   }
 
   class Galaxy {
@@ -82,7 +216,8 @@
       this.coreSprites = new Map();
       this.queued = false;
       this.width = 1; this.height = 1; this.ratio = 1;
-      this.startWorker();
+      this.galaxies = [];
+      this.dusty = new Set();
       this.resize();
       this.observer = new ResizeObserver(() => this.resize());
       this.observer.observe(this.host);
@@ -97,32 +232,8 @@
     get showLabels() { return this._showLabels; }
     set showLabels(show) { this._showLabels = !!show; this.draw(); }
 
-    startWorker() {
-      this.worker = null;
-      try { this.worker = new Worker("/admin/graph-worker.js"); } catch (_) { return; }
-      this.worker.onmessage = (event) => this.positions(event.data);
-      this.worker.onerror = () => { this.worker = null; this.ready = true; this.draw(); };
-    }
-
-    positions(message) {
-      if (message.type !== "positions") return;
-      const buffer = message.positions;
-      if (message.generation === this.generation && buffer.length === this.nodes.length * 3) {
-        for (let i = 0; i < this.nodes.length; i++) {
-          this.nodes[i].x = buffer[i * 3]; this.nodes[i].y = buffer[i * 3 + 1];
-        }
-        const first = !this.ready;
-        this.ready = true;
-        if (!this.touched) this.fit();
-        if (first) this.onReady && this.onReady();
-        this.draw();
-      }
-      if (this.worker) this.worker.postMessage({ type: "return", positions: buffer }, [buffer.buffer]);
-    }
-
     destroy() {
       this.destroyed = true;
-      if (this.worker) { this.worker.terminate(); this.worker = null; }
       this.observer.disconnect();
       this.unbind();
       this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -147,14 +258,8 @@
       this.nodes = nodes.map((node) => {
         const old = previous.get(node.key);
         const placed = { ...node };
-        if (old) { placed.x = old.x; placed.y = old.y; } else {
-          const anchor = node.hub ? this.byId.get(node.hub) || previous.get(node.hub) : null;
-          const angle = Math.random() * Math.PI * 2;
-          const spread = node.kind === "hub" ? 260 * Math.sqrt(Math.random()) + 40 : node.kind === "agent" ? 400 : 30 + Math.random() * 50;
-          placed.x = (anchor ? anchor.x : 0) + Math.cos(angle) * spread;
-          placed.y = (anchor ? anchor.y : 0) + Math.sin(angle) * spread;
-          if (fireNew && hadNodes && node.kind === "neuron") this.rings.push({ node: placed, born: performance.now() });
-        }
+        placed.x = 0; placed.y = 0;
+        if (!old && fireNew && hadNodes && node.kind === "neuron") this.rings.push({ node: placed, born: performance.now() });
         this.byId.set(node.key, placed);
         return placed;
       });
@@ -192,26 +297,11 @@
         .map((beam) => ({ ...beam, a: this.byId.get(beam.a.key), b: this.byId.get(beam.b.key) }));
       if (!hadNodes) this.touched = false;
       this.generation++;
-      if (this.worker && this.nodes.length) {
-        const count = this.nodes.length, index = new Map(this.nodes.map((n, i) => [n, i]));
-        const positions = new Float32Array(count * 3), known = new Uint8Array(count);
-        this.nodes.forEach((n, i) => { positions[i * 3] = n.x; positions[i * 3 + 1] = n.y; known[i] = previous.has(n.key) ? 1 : 0; });
-        const message = {
-          type: "data", generation: this.generation, dims: 2, positions, known,
-          kind: Uint8Array.from(this.nodes, (n) => KIND[n.kind] || 0),
-          members: Float32Array.from(this.nodes, (n) => n.members || 0),
-          group: Int32Array.from(this.nodes, (n, i) => (n.kind === "hub" ? i : n.hub && this.byId.has(n.hub) ? index.get(this.byId.get(n.hub)) : -1)),
-          linkA: Int32Array.from(this.links, (l) => index.get(l.a)), linkB: Int32Array.from(this.links, (l) => index.get(l.b)),
-          linkKind: Uint8Array.from(this.links, (l) => LINK[l.kind] || 0), linkStrength: Float32Array.from(this.links, (l) => l.strength || 0),
-          alpha: hadNodes ? 0.5 : 1, update: hadNodes, warmup: hadNodes ? 0 : 240,
-        };
-        if (!hadNodes) this.ready = false;
-        this.worker.postMessage(message, [positions.buffer, known.buffer, message.kind.buffer, message.members.buffer, message.group.buffer,
-          message.linkA.buffer, message.linkB.buffer, message.linkKind.buffer, message.linkStrength.buffer]);
-      } else {
-        this.ready = true;
-        if (!this.touched) this.fit();
-      }
+      this.galaxies = layoutGalaxies(this.nodes);
+      this.dusty = new Set();
+      for (const g of this.galaxies) if (g.dust) for (const hub of g.hubs) this.dusty.add(hub.key);
+      this.ready = true;
+      if (!this.touched) this.fit();
       this.draw();
     }
 
@@ -379,23 +469,25 @@
       ctx.setTransform(r * k, 0, 0, r * k, r * x, r * y);
       const px = 1 / k; // one CSS pixel in graph units
 
-      // Soft cores under the larger clusters.
+      // The galaxies' glow: a bright core and a wide faint haze.
       ctx.globalCompositeOperation = "source-over";
-      for (const node of this.nodes) {
-        if (node.kind !== "hub" || (node.members || 0) < 6) continue;
-        const radius = (10 + 7 * Math.sqrt(node.members)) * 1.15;
-        ctx.globalAlpha = LOOK.core * (on(node) ? 1 : 0.3);
-        ctx.drawImage(this.coreSprite(node.color), node.x - radius, node.y - radius, radius * 2, radius * 2);
+      for (const g of this.galaxies) {
+        const lit = !dimming || g.hubs.some((hub) => on(hub));
+        const haze = g.r * 1.25, core = g.r * (g.dust ? 0.3 : 0.42);
+        ctx.globalAlpha = LOOK.haze * (lit ? 1 : 0.3) * (g.dust ? 0.6 : 1);
+        ctx.drawImage(this.coreSprite(g.color), g.x - haze, g.y - haze, haze * 2, haze * 2);
+        ctx.globalAlpha = LOOK.core * (lit ? 1 : 0.3) * (g.dust ? 0.4 : 1);
+        ctx.drawImage(this.coreSprite(g.color), g.x - core, g.y - core, core * 2, core * 2);
       }
 
       // Lines, batched by colour and alpha.
       const batches = new Map();
-      const add = (color, alpha, a, b) => {
+      const add = (color, alpha, a, b, curve) => {
         const q = Math.round(alpha * 50) / 50;
         if (q <= 0) return;
-        const key = color + q;
+        const key = color + q + (curve ? "~" : "");
         let batch = batches.get(key);
-        if (!batch) { batch = { color, alpha: q, lines: [] }; batches.set(key, batch); }
+        if (!batch) { batch = { color, alpha: q, curve, lines: [] }; batches.set(key, batch); }
         batch.lines.push(a, b);
       };
       for (const link of this.links) {
@@ -403,9 +495,12 @@
         let alpha;
         if (link.kind === "hub") alpha = LOOK.hubLink;
         else if (link.kind === "agent") continue; // the fans below say more
-        else alpha = (link.a.hub === link.b.hub ? LOOK.sameProject : LOOK.crossProject) + link.strength * LOOK.gain;
+        else if (link.a.hub === link.b.hub) alpha = LOOK.sameProject + link.strength * LOOK.gain;
+        else if (this.dusty.has(link.a.hub) && this.dusty.has(link.b.hub)) alpha = LOOK.dustLink;
+        else alpha = LOOK.crossProject + link.strength * LOOK.gain;
         if (dimming) alpha = both ? Math.min(alpha * 2.2, 0.85) : alpha * LOOK.dim;
-        add(link.kind === "synapse" ? link.b.color : link.a.color, alpha, link.a, link.b);
+        // Between galaxies a link bends a little: an arc, not a spoke.
+        add(link.kind === "synapse" ? link.b.color : link.a.color, alpha, link.a, link.b, link.kind === "synapse" && link.a.hub !== link.b.hub);
       }
       for (const fan of this.fans) {
         const both = on(fan.a) && on(fan.b);
@@ -416,7 +511,15 @@
       for (const batch of batches.values()) {
         ctx.beginPath();
         const lines = batch.lines;
-        for (let i = 0; i < lines.length; i += 2) { ctx.moveTo(lines[i].x, lines[i].y); ctx.lineTo(lines[i + 1].x, lines[i + 1].y); }
+        if (batch.curve) {
+          for (let i = 0; i < lines.length; i += 2) {
+            const a = lines[i], b = lines[i + 1];
+            ctx.moveTo(a.x, a.y);
+            ctx.quadraticCurveTo((a.x + b.x) / 2 - (b.y - a.y) * 0.18, (a.y + b.y) / 2 + (b.x - a.x) * 0.18, b.x, b.y);
+          }
+        } else {
+          for (let i = 0; i < lines.length; i += 2) { ctx.moveTo(lines[i].x, lines[i].y); ctx.lineTo(lines[i + 1].x, lines[i + 1].y); }
+        }
         ctx.strokeStyle = batch.color;
         ctx.globalAlpha = batch.alpha;
         ctx.stroke();
