@@ -1153,6 +1153,21 @@ mod tests {
 
     /// E2: one allowlist of lore's own tools for run tokens.
     #[test]
+    fn no_run_of_any_kind_reaches_a_database() {
+        let chat = RunScope {
+            read_only: true,
+            task_id: None,
+            ..scope()
+        };
+        for scope in [scope(), chat] {
+            for tool in DATABASE_TOOLS {
+                let why = scope.check_tool(tool, None).unwrap_err();
+                assert!(why.contains("databases"), "{tool}: {why}");
+            }
+        }
+    }
+
+    #[test]
     fn a_run_calls_only_the_tools_on_its_allowlist() {
         let task = scope();
         let args = |value: Value| value.as_object().cloned();

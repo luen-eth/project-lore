@@ -206,10 +206,8 @@ fn checked(vault: &DatabaseVault, form: &ConnectionForm) -> Result<DbConnectionF
         &form.database,
         &form.auth_database,
     )?;
-    if kind == Kind::Mysql || kind == Kind::Mariadb {
-        if form.tls {
-            return Err("TLS is not supported for MySQL and MariaDB connections yet".into());
-        }
+    if (kind == Kind::Mysql || kind == Kind::Mariadb) && form.tls {
+        return Err("TLS is not supported for MySQL and MariaDB connections yet".into());
     }
     if form.password.len() > 1024 {
         return Err("the password is longer than 1024 bytes".into());

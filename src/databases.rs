@@ -392,6 +392,9 @@ pub struct Permits {
 // What the owner enters
 // ---------------------------------------------------------------------------
 
+/// Checked fields: (name, kind, host, port, user, database, auth database).
+pub type CheckedFields = (String, Kind, String, u16, String, String, String);
+
 /// The fields of a connection, checked (the password apart).
 pub fn check_fields(
     name: &str,
@@ -401,7 +404,7 @@ pub fn check_fields(
     username: &str,
     database: &str,
     auth_database: &str,
-) -> Result<(String, Kind, String, u16, String, String, String), String> {
+) -> Result<CheckedFields, String> {
     let name = crate::servers::check_name(name)?;
     let kind = Kind::parse(kind)
         .ok_or("the kind must be postgres, mysql, mariadb, mongo or redis".to_string())?;
@@ -683,7 +686,7 @@ pub struct MongoRequest {
 #[derive(Debug, Clone)]
 pub enum Request {
     Sql { sql: String, params: Vec<Value> },
-    Mongo(MongoRequest),
+    Mongo(Box<MongoRequest>),
     Redis { database: Option<u32>, command: Vec<String> },
 }
 
