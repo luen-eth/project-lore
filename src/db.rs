@@ -4760,6 +4760,7 @@ impl Db {
     }
 
     /// The model a switch is embedding into `embedding_next`, if one runs.
+    #[cfg(test)]
     pub fn next_embedding_model(&self) -> Result<Option<String>> {
         meta_opt(&self.lock(), "embedding_model_next")
     }
@@ -6300,6 +6301,14 @@ fn store_vector(conn: &Connection, table: &str, id: i64, vector: &Embedded) -> R
 
 #[cfg(test)]
 mod tests {
+    /// A query vector of the model the test databases record.
+    fn tagged(values: &[f32]) -> crate::embed::Embedded {
+        crate::embed::Embedded {
+            model: "test-model",
+            values: values.to_vec(),
+        }
+    }
+
     /// The owner's notes belong to one task: a board restore drops them,
     /// and a row left behind (an older binary's restore) never attaches to
     /// a new task that reuses the id.
@@ -7063,7 +7072,7 @@ mod tests {
         assert_eq!(missing.len(), 1);
         assert!(!missing.contains(&first.id));
         let hits = db
-            .search("zz", Some(&[1.0, 0.0]), None, None, 5, 0.8)
+            .search("zz", Some(&tagged(&[1.0, 0.0])), None, None, 5, 0.8)
             .unwrap();
         assert_eq!(hits[0].entry.id, first.id);
         assert_eq!(db.activity(10).unwrap().len(), 1);
@@ -7097,15 +7106,123 @@ mod tests {
         assert_eq!(build_fts_query("the of is"), None);
     }
 
+    fn vector(model: &'static str, values: &[f32]) -> crate::embed::Embedded {
+        crate::embed::Embedded {
+            model,
+            values: values.to_vec(),
+        }
+    }
+
+    /// A runtime switch of embedding models: the old vectors serve search
+    /// until one transaction swaps in the new ones; vectors are stored and
+    /// compared only by the model they belong to; an edit during the switch
+    /// is embedded again; and the state survives a restart.
+    #[test]
+    fn an_embedding_switch_never_mixes_two_models() {
+        let dir = std::env::temp_dir().join(format!("lore-db-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("lore.db");
+        let db = Db::open(&path).unwrap();
+        let a = db.insert(&entry("p", "alpha", "first")).unwrap();
+        let b = db.insert(&entry("p", "beta", "second")).unwrap();
+        db.use_embedding_model("old").unwrap();
+        // 2 dimensions for the old model, 3 for the new one.
+        assert!(db.store_embedding(a.id, &vector("old", &[1.0, 0.0])).unwrap());
+        assert!(db.store_embedding(b.id, &vector("old", &[0.0, 1.0])).unwrap());
+        // A vector of a model no column belongs to is not stored.
+        assert!(!db.store_embedding(a.id, &vector("new", &[1.0, 0.0, 0.0])).unwrap());
+        assert_eq!(db.missing_embedding_count(false).unwrap(), 0);
+
+        db.begin_embedding_switch("new").unwrap();
+        assert_eq!(db.next_embedding_model().unwrap().as_deref(), Some("new"));
+        assert_eq!(db.missing_embedding_count(true).unwrap(), 2);
+        assert!(db.store_embedding(a.id, &vector("new", &[0.0, 0.0, 1.0])).unwrap());
+        // Not finished while an entry lacks its new vector.
+        assert!(!db.finish_embedding_switch("new").unwrap());
+        // The old model still answers; the new one does not yet.
+        let semantic = |db: &Db, query: &crate::embed::Embedded| -> Vec<i64> {
+            db.search("zz", Some(query), None, None, 5, 0.5)
+                .unwrap()
+                .iter()
+                .map(|hit| hit.entry.id)
+                .collect()
+        };
+        assert_eq!(semantic(&db, &vector("old", &[0.0, 1.0])), vec![b.id]);
+        assert!(semantic(&db, &vector("new", &[0.0, 0.0, 1.0])).is_empty());
+
+        // A restart in the middle keeps the switch and its vectors.
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        db.begin_embedding_switch("new").unwrap();
+        assert_eq!(db.missing_embedding_count(true).unwrap(), 1);
+
+        // An edit drops both vectors of the entry.
+        db.amend(
+            a.id,
+            &Patch {
+                body: Some("first, edited".into()),
+                ..Patch::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(db.missing_embedding_count(true).unwrap(), 2);
+        assert_eq!(db.missing_embedding_count(false).unwrap(), 1);
+        assert!(db.store_embedding(a.id, &vector("old", &[1.0, 0.0])).unwrap());
+        for id in [a.id, b.id] {
+            assert!(db.store_embedding(id, &vector("new", &[0.0, 0.0, 1.0])).unwrap());
+        }
+        // An entry written meanwhile holds the switch up too.
+        let c = db.insert(&entry("p", "gamma", "third")).unwrap();
+        assert!(!db.finish_embedding_switch("new").unwrap());
+        assert!(db.store_embedding(c.id, &vector("new", &[0.0, 1.0, 0.0])).unwrap());
+        assert!(!db.finish_embedding_switch("other").unwrap());
+        assert!(db.finish_embedding_switch("new").unwrap());
+
+        assert_eq!(db.embedding_model().unwrap().as_deref(), Some("new"));
+        assert_eq!(db.next_embedding_model().unwrap(), None);
+        assert_eq!(db.missing_embedding_count(true).unwrap(), 3);
+        assert_eq!(db.missing_embedding_count(false).unwrap(), 0);
+        // Old-model vectors arriving late are refused; old queries find
+        // nothing by meaning; new ones do.
+        assert!(!db.store_embedding(a.id, &vector("old", &[1.0, 0.0])).unwrap());
+        assert!(semantic(&db, &vector("old", &[0.0, 1.0])).is_empty());
+        assert_eq!(semantic(&db, &vector("new", &[0.0, 1.0, 0.0])), vec![c.id]);
+
+        // Switching away part-way, to a third model, drops the partial
+        // vectors of the abandoned one.
+        db.begin_embedding_switch("third").unwrap();
+        assert!(db.store_embedding(a.id, &vector("third", &[1.0])).unwrap());
+        db.begin_embedding_switch("fourth").unwrap();
+        assert_eq!(db.missing_embedding_count(true).unwrap(), 3);
+        db.clear_embedding_switch().unwrap();
+        assert_eq!(db.next_embedding_model().unwrap(), None);
+        assert_eq!(db.embedding_model().unwrap().as_deref(), Some("new"));
+
+        // A plain model change (nothing to keep) drops every vector.
+        db.use_embedding_model("fifth").unwrap();
+        assert_eq!(db.missing_embedding_count(false).unwrap(), 3);
+        assert_eq!(db.embedded_count().unwrap(), 0);
+
+        // The owner's choice is kept in meta.
+        assert_eq!(db.selected_embedding_model().unwrap(), None);
+        db.select_embedding_model("e5-small").unwrap();
+        assert_eq!(
+            db.selected_embedding_model().unwrap().as_deref(),
+            Some("e5-small")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn semantic_ranking_uses_vectors() {
         let db = temp_db();
         let a = db.insert(&entry("p", "one", "x")).unwrap();
         let b = db.insert(&entry("p", "two", "y")).unwrap();
+        db.use_embedding_model("test-model").unwrap();
         db.set_embedding(a.id, &[1.0, 0.0]).unwrap();
         db.set_embedding(b.id, &[0.0, 1.0]).unwrap();
         let hits = db
-            .search("zz", Some(&[0.0, 1.0]), None, None, 5, 0.8)
+            .search("zz", Some(&tagged(&[0.0, 1.0])), None, None, 5, 0.8)
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].entry.id, b.id);
@@ -8075,6 +8192,7 @@ mod tests {
     #[test]
     fn files_are_found_by_text_and_by_vector() {
         let db = temp_db();
+        db.use_embedding_model("test-model").unwrap();
         let ideas = db
             .save_file(&NewFile {
                 description: "The principles the checkout is built on".into(),
@@ -8118,12 +8236,12 @@ mod tests {
 
         // A vector finds by meaning; text matches still come first.
         let hits = db
-            .search_files("zzz", None, Some(&[0.0, 1.0]), 0.8, 10)
+            .search_files("zzz", None, Some(&tagged(&[0.0, 1.0])), 0.8, 10)
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].file.id, hits[0].matched), (schema.id, "semantic"));
         let hits = db
-            .search_files("checkout", None, Some(&[0.0, 1.0]), 0.8, 10)
+            .search_files("checkout", None, Some(&tagged(&[0.0, 1.0])), 0.8, 10)
             .unwrap();
         assert_eq!(hits.len(), 3);
         assert!(hits[..2].iter().all(|hit| hit.matched == "text"));
@@ -8140,9 +8258,9 @@ mod tests {
         assert_eq!(hits[0].file.version, 2);
 
         // A new model drops file vectors along with entry vectors.
-        assert_eq!(db.files_missing_embeddings(10).unwrap().len(), 2);
+        assert_eq!(db.files_missing_embeddings(false, 10).unwrap().len(), 2);
         db.use_embedding_model("another-model").unwrap();
-        assert_eq!(db.files_missing_embeddings(10).unwrap().len(), 4);
+        assert_eq!(db.files_missing_embeddings(false, 10).unwrap().len(), 4);
     }
 
     #[test]
@@ -8196,7 +8314,7 @@ mod tests {
         assert_eq!(db.file(binary.id).unwrap().unwrap().content, bytes);
         assert!(db.file_at("shop", "scratch.md", None).unwrap().is_none());
         let missing: Vec<i64> = db
-            .files_missing_embeddings(10)
+            .files_missing_embeddings(false, 10)
             .unwrap()
             .iter()
             .map(|file| file.id)

@@ -163,23 +163,30 @@ impl Model {
     /// noise. Each model has its own score band, calibrated on lore's
     /// benchmark (project-lore-notes/embedding-eval/REPORT.md).
     pub fn min_similarity(self) -> f32 {
+        // The benchmark's rule (keep 90% of the relevant top-10 matches)
+        // gives 0.82 / 0.80 / 0.80 for E5 and 0.50 for BGE-M3; the values
+        // in use since before it are within 0.02 and stay.
         match self {
             Self::E5Small | Self::E5Base | Self::E5Large => 0.80,
             Self::BgeM3 => 0.48,
-            Self::Gemma300m => 0.40,
-            Self::BekkoA25m => 0.40,
-            Self::BekkoA8m => 0.40,
+            Self::Gemma300m => 0.38,
+            Self::BekkoA25m => 0.39,
+            Self::BekkoA8m => 0.35,
         }
     }
 
     /// Entry-to-entry similarity above which two entries are drawn as linked.
     pub fn link_similarity(self) -> f32 {
+        // 90% of real near-duplicates (same fact, other wording or
+        // language) stay linked; e5-small's 0.86 is what the rule gives
+        // there too. BGE-M3's old 0.56 linked twice as much.
         match self {
-            Self::E5Small | Self::E5Base | Self::E5Large => 0.86,
-            Self::BgeM3 => 0.56,
-            Self::Gemma300m => 0.60,
-            Self::BekkoA25m => 0.60,
-            Self::BekkoA8m => 0.60,
+            Self::E5Small => 0.86,
+            Self::E5Base | Self::E5Large => 0.88,
+            Self::BgeM3 => 0.77,
+            Self::Gemma300m => 0.71,
+            Self::BekkoA25m => 0.62,
+            Self::BekkoA8m => 0.56,
         }
     }
 
@@ -196,13 +203,13 @@ impl Model {
 
     pub fn hints(self) -> Hints {
         let (disk_mb, ram_mb, ndcg, entry_ms, note) = match self {
-            Self::E5Small => (465, 1000, 0.0, 36, ""),
-            Self::E5Base => (1100, 0, 0.0, 0, ""),
-            Self::E5Large => (2200, 0, 0.0, 0, ""),
-            Self::BgeM3 => (2200, 1800, 0.0, 103, ""),
-            Self::Gemma300m => (420, 480, 0.0, 32, "Gemma terms of use"),
-            Self::BekkoA25m => (230, 0, 0.0, 0, ""),
-            Self::BekkoA8m => (160, 0, 0.0, 0, ""),
+            Self::E5Small => (465, 1030, 0.83, 53, "MIT"),
+            Self::E5Base => (1100, 1830, 0.90, 32, "MIT"),
+            Self::E5Large => (2100, 1820, 0.93, 176, "MIT"),
+            Self::BgeM3 => (2200, 1820, 0.97, 179, "MIT; the most RAM"),
+            Self::Gemma300m => (215, 530, 0.96, 39, "Gemma terms of use; recommended"),
+            Self::BekkoA25m => (235, 800, 0.95, 12, "MIT"),
+            Self::BekkoA8m => (165, 670, 0.92, 4, "MIT; the fastest"),
         };
         Hints {
             disk_mb,

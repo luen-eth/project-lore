@@ -3307,8 +3307,6 @@ esac
             None,
             false,
             Vec::new(),
-            None,
-            0.8,
             crate::events::Events::new(),
             crate::embed::Embedder::disabled(),
             12,

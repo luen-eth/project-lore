@@ -38,7 +38,7 @@ use axum::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -417,6 +417,16 @@ const ROUTES: &[(&str, &str, Access)] = &[
         Access::Needs(Perm::Users),
     ),
     ("GET", "/admin/api/auth-events", Access::Needs(Perm::Users)),
+    // The embedding model: everyone signed in sees which one and how far a
+    // switch is; choosing one re-embeds every entry, so it is the
+    // administrator's.
+    ("GET", "/admin/api/embeddings", Access::SignedIn),
+    ("PUT", "/admin/api/embeddings/model", Access::Everything),
+    (
+        "DELETE",
+        "/admin/api/embeddings/cache/{model}",
+        Access::Everything,
+    ),
     // Profile → Security: the signed-in user's own sign-in settings.
     ("GET", "/admin/api/security", Access::SignedIn),
     (
@@ -487,6 +497,8 @@ const FRESH_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/admin/api/vault/files/{id}"),
     ("DELETE", "/admin/api/vault/files/{id}/versions/{version}"),
     ("POST", "/admin/api/vault/orphans/remove"),
+    // Re-embeds every entry and changes what search finds.
+    ("PUT", "/admin/api/embeddings/model"),
 ];
 
 /// Whether a passkey relying-party id may be used on `host`: equal to it,
@@ -1025,6 +1037,15 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
             axum::routing::delete(factors::reset_user_factors),
         )
         .route("/admin/api/auth-events", get(factors::auth_events))
+        .route("/admin/api/embeddings", get(embeddings))
+        .route(
+            "/admin/api/embeddings/model",
+            put(select_embedding_model).layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
+        )
+        .route(
+            "/admin/api/embeddings/cache/{model}",
+            delete(delete_cached_model),
+        )
         .route("/admin/api/security", get(factors::security))
         .route(
             "/admin/api/security/reauth/options",
@@ -1910,6 +1931,126 @@ async fn logout(State(admin): State<Arc<Admin>>, headers: HeaderMap) -> Response
     ([(header::SET_COOKIE, expired)], Json(json!({ "ok": true }))).into_response()
 }
 
+/// The embedding models: the one in use, the one chosen, a switch's
+/// progress, and per model its size, memory and quality as measured.
+async fn embeddings(State(admin): State<Arc<Admin>>) -> Response {
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let embedder = &state.embedder;
+        let cached: HashMap<&str, u64> = embedder
+            .cached_models()
+            .into_iter()
+            .map(|(model, bytes)| (model.name(), bytes))
+            .collect();
+        let target = embedder.target(&state.db);
+        let models: Vec<serde_json::Value> = crate::embed::Model::ALL
+            .iter()
+            .map(|model| {
+                json!({
+                    "name": model.name(),
+                    "repo": model.repo(),
+                    "dimensions": model.dimensions(),
+                    "hints": model.hints(),
+                    "cached_bytes": cached.get(model.name()),
+                    "active": embedder.active_model() == Some(*model),
+                    "chosen": target == *model,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "enabled": embedder.is_enabled(),
+            "status": embedder.status(),
+            "default": embedder.default_model().name(),
+            "selected": state.db.selected_embedding_model()?,
+            "chosen": target.name(),
+            "missing": state.db.missing_embedding_count(false)?,
+            "models": models,
+        }))
+    })
+    .await;
+    respond(result)
+}
+
+#[derive(Deserialize)]
+struct ModelForm {
+    model: String,
+}
+
+/// Chooses the embedding model. The switch runs in the background: the
+/// old model serves search until every entry has a new vector.
+async fn select_embedding_model(
+    State(admin): State<Arc<Admin>>,
+    Json(form): Json<ModelForm>,
+) -> Response {
+    let Some(model) = crate::embed::Model::parse(&form.model) else {
+        return bad_request(&format!(
+            "the model must be one of: {}",
+            crate::embed::Model::names()
+        ));
+    };
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let before = state.embedder.target(&state.db);
+        state.embedder.select(&state.db, model)?;
+        if before != model {
+            note_activity(
+                &state,
+                "embeddings",
+                &format!(
+                    "embedding model {} → {}; every entry is embedded again",
+                    before.name(),
+                    model.name()
+                ),
+            );
+        }
+        Ok(json!({ "ok": true, "chosen": model.name() }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => bad_request(&error.to_string()),
+        Err(error) => {
+            tracing::error!(%error, "choosing the embedding model failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// Deletes the downloaded files of a model that is not in use.
+async fn delete_cached_model(
+    State(admin): State<Arc<Admin>>,
+    Path(name): Path<String>,
+) -> Response {
+    let Some(model) = crate::embed::Model::parse(&name) else {
+        return bad_request("unknown model");
+    };
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let freed = state.embedder.delete_cached(&state.db, model)?;
+        if freed > 0 {
+            note_activity(
+                &state,
+                "embeddings",
+                &format!(
+                    "deleted the downloaded {} model ({} MiB)",
+                    model.name(),
+                    freed / (1024 * 1024)
+                ),
+            );
+        }
+        Ok(json!({ "ok": true, "freed_bytes": freed }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => bad_request(&error.to_string()),
+        Err(error) => {
+            tracing::error!(%error, "deleting a cached model failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
 /// Notes a change made from the page in the activity feed.
 fn note_activity(admin: &Admin, tool: &str, summary: &str) {
     if let Ok(activity) = admin
@@ -2654,7 +2795,15 @@ async fn events(
     // the graceful shutdown waiting for as long as it stays open.
     // The server's resource use, every few seconds while the page is open.
     let stats = stats::events(&admin);
-    let stream = crate::shutdown::until_stopping(activity.merge(runs).merge(stats));
+    // The embedding worker: loading, re-embedding (n of total), ready.
+    let embedding = BroadcastStream::new(admin.embedder.subscribe()).filter_map(|message| {
+        let status = message.ok()?;
+        let event = Event::default().event("embedding").json_data(&status).ok()?;
+        Some(Ok(event))
+    });
+    let stream = crate::shutdown::until_stopping(
+        activity.merge(runs).merge(stats).merge(embedding),
+    );
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
 }
 

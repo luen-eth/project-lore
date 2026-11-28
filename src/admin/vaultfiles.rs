@@ -1471,7 +1471,6 @@ mod tests {
         let lore = crate::server::Lore::new(
             admin.db.clone(),
             Embedder::disabled(),
-            0.5,
             Events::new(),
             12,
             Some(key()),
