@@ -37,7 +37,7 @@ ARG GRAPHIFY_VERSION=0.9.120
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git openssh-client \
-       python3 pipx procps \
+       python3 pipx procps curl \
     && rm -rf /var/lib/apt/lists/*
 
 RUN case "$AGENT" in \

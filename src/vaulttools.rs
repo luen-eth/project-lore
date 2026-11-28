@@ -1248,6 +1248,122 @@ async fn upload(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Public links: `GET /p/{token}`, on the public listener only
+// ---------------------------------------------------------------------------
+
+impl Lore {
+    /// `GET` and `HEAD /p/{token}`: the owner's public links, without any
+    /// sign-in. Mounted only on the public router.
+    pub fn public_link_routes(&self) -> Router {
+        Router::new()
+            .route("/p/{token}", get(public_link))
+            .with_state(VaultHttp { lore: self.clone() })
+    }
+}
+
+/// Every failure: one answer, no hint which.
+fn link_missing() -> Response {
+    let mut response = (
+        StatusCode::NOT_FOUND,
+        "this link does not exist or has expired\n",
+    )
+        .into_response();
+    link_headers(&mut response);
+    response
+}
+
+fn link_headers(response: &mut Response) {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        ("x-robots-tag", "noindex, nofollow, noarchive"),
+        ("cache-control", "private, no-store"),
+        ("referrer-policy", "no-referrer"),
+    ] {
+        headers.insert(
+            axum::http::HeaderName::from_static(name),
+            axum::http::HeaderValue::from_static(value),
+        );
+    }
+    headers.remove(header::SET_COOKIE);
+}
+
+async fn public_link(
+    State(state): State<VaultHttp>,
+    Path(token): Path<String>,
+    method: axum::http::Method,
+    request: Request,
+) -> Response {
+    let lore = state.lore.clone();
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0);
+    let ip = crate::auth::client_ip(request.headers(), peer, lore.file_vault.trust_proxy());
+    if let Some(retry) = lore.file_vault.link_misses.blocked(&ip) {
+        return crate::auth::too_many_requests(retry);
+    }
+    if let Some(retry) = lore.file_vault.link_requests.hit(&ip) {
+        return crate::auth::too_many_requests(retry);
+    }
+    let token = token.trim().to_ascii_lowercase();
+    let Some(key) = lore.vault.clone() else {
+        return link_missing();
+    };
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        lore.file_vault.link_misses.hit(&ip);
+        return link_missing();
+    }
+    let head = method == axum::http::Method::HEAD;
+    let hash = crate::oauth::token_hash(&token);
+    let found = {
+        let lore = lore.clone();
+        tokio::task::spawn_blocking(move || {
+            lore.db.vault_link_use(&hash, crate::db::unix_now(), !head)
+        })
+        .await
+    };
+    let (link, file, version) = match found {
+        Ok(Ok(Some(found))) => found,
+        Ok(Ok(None)) => {
+            lore.file_vault.link_misses.hit(&ip);
+            return link_missing();
+        }
+        _ => return link_missing(),
+    };
+    let mut response =
+        filevault::download_response(&lore.db, &key, &lore.file_vault, &file, &version, head);
+    if !response.status().is_success() {
+        return link_missing();
+    }
+    link_headers(&mut response);
+    if !head {
+        let lore = lore.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = lore.db.log_vault(&VaultLogRow {
+                file_id: Some(file.id),
+                version: Some(version.version),
+                action: "link_download".into(),
+                actor: format!("link:{}", link.id),
+                via: "public".into(),
+                client_ip: ip,
+                bytes: version.size,
+                ..Default::default()
+            });
+            lore.note(
+                "lore",
+                "vault",
+                "",
+                None,
+                None,
+                &[],
+                &format!("public link #{} of {} downloaded", link.id, file.path()),
+            );
+        });
+    }
+    response
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

@@ -4133,7 +4133,8 @@ impl Lore {
                                 &ops::stored_secrets(&this.db, key).map_err(internal)?,
                             ),
                             None => this.guard.clone(),
-                        };
+                        }
+                        .with_vault_flags(&this.db.flagged_vault_versions().map_err(internal)?);
                         // The leak scan's switches, for a GitHub write.
                         let leak = if provider.service() == ops::GITHUB.id && method != "GET" {
                             Some(this.db.leak_scan_settings().map_err(internal)?)

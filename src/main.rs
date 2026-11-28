@@ -673,6 +673,8 @@ fn app_and_agents(
     // agent's own token, on both listeners (run and terminal tokens only
     // on the internal one, as everywhere).
     let vault_routes = lore.vault_routes();
+    // The owner's public links: no token, the public listener only.
+    let public_links = lore.public_link_routes();
     let internal_lore = lore.clone();
     let internal_mcp = StreamableHttpService::new(
         move || Ok(internal_lore.clone()),
@@ -710,7 +712,8 @@ fn app_and_agents(
         ))
         .route("/health", get(|| async { "ok" }))
         .merge(git)
-        .merge(vault_routes);
+        .merge(vault_routes)
+        .merge(public_links);
     if let (Some(admin), Some(oauth)) = (admin, oauth) {
         app = app
             .merge(admin::router(Arc::new(admin.with_oauth(oauth.clone()))))
@@ -999,6 +1002,81 @@ mod tests {
     }
 
     const ENV_TOKEN: &str = "claude-env-token-0123456789abcdef";
+
+    /// Public links are served on the public listener only; the vault
+    /// routes for agents on both, behind a token.
+    #[tokio::test]
+    async fn public_links_never_reach_the_internal_listener() {
+        let dir = std::env::temp_dir().join(format!("lore-main-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir.join("lore.db")).unwrap();
+        let tokens = auth::load_tokens("", &format!("claude:{ENV_TOKEN}")).unwrap();
+        let events = Events::new();
+        let lore = Lore::new(
+            db.clone(),
+            Embedder::disabled(),
+            0.8,
+            events.clone(),
+            12,
+            None,
+            ops::Guard::default(),
+        );
+        let (public, agents) = app_and_agents(
+            McpAuth::new(tokens, db.clone(), false),
+            lore,
+            None,
+            events,
+            None,
+        );
+        let mut bases = Vec::new();
+        for router in [
+            public,
+            agents.layer(axum::Extension(auth::InternalListener)),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            bases.push(format!("http://{}", listener.local_addr().unwrap()));
+            tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .await
+                .unwrap();
+            });
+        }
+        let http = reqwest::Client::new();
+        let path = format!("/p/{}", "a".repeat(64));
+        let public = http
+            .get(format!("{}{path}", bases[0]))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(public.status(), StatusCode::NOT_FOUND);
+        assert!(public.headers().get("x-robots-tag").is_some());
+        let internal = http
+            .get(format!("{}{path}", bases[1]))
+            .send()
+            .await
+            .unwrap();
+        assert!(internal.headers().get("x-robots-tag").is_none());
+        // The agents' vault routes need a token on both.
+        for base in &bases {
+            let response = http
+                .get(format!("{base}/vault/files/{}", "0".repeat(32)))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            let response = http
+                .get(format!("{base}/vault/files/{}", "0".repeat(32)))
+                .bearer_auth(ENV_TOKEN)
+                .send()
+                .await
+                .unwrap();
+            // No vault key in this lore: the file vault is off.
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
     const ADMIN_PASSWORD: &str = "admin-password-long";
     const REDIRECT: &str = "http://127.0.0.1:47123/callback";
 

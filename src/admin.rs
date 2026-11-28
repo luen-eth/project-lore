@@ -476,6 +476,8 @@ const FRESH_ROUTES: &[(&str, &str)] = &[
     ("POST", "/admin/api/servers"),
     ("PUT", "/admin/api/servers/{id}/key"),
     ("PUT", "/admin/api/servers/{id}/access"),
+    // The file vault: handing a file outside lore.
+    ("POST", "/admin/api/vault/files/{id}/links"),
 ];
 
 /// Whether a passkey relying-party id may be used on `host`: equal to it,

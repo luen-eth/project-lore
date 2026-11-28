@@ -128,6 +128,10 @@ pub struct FileVault {
     /// Tests only: the free space the disk check sees.
     #[cfg(test)]
     pub free_space: Mutex<Option<u64>>,
+    /// Public link requests per client address (60 a minute).
+    pub link_requests: crate::auth::RateLimiter,
+    /// Public link misses per client address (20 in 5 minutes, then 429).
+    pub link_misses: crate::auth::RateLimiter,
     /// Upload tickets (see `vaulttools`), by token hash.
     pub tickets: Mutex<std::collections::HashMap<String, crate::filevault::Ticket>>,
     /// How the public origin of a URL is found: `LORE_TRUST_PROXY` and
@@ -170,7 +174,18 @@ impl FileVault {
             free_space: Mutex::new(None),
             tickets: Mutex::default(),
             origin_rules: Mutex::default(),
+            link_requests: crate::auth::RateLimiter::new(60, std::time::Duration::from_secs(60)),
+            link_misses: crate::auth::RateLimiter::new(20, std::time::Duration::from_secs(5 * 60)),
         }
+    }
+
+    /// Whether `X-Forwarded-For` is believed (from the trusted proxies), for
+    /// the public links' rate limits.
+    pub fn trust_proxy(&self) -> bool {
+        self.origin_rules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
     }
 
     /// Sets how URLs for the public listener are built.

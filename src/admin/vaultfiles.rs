@@ -39,6 +39,16 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
         "/admin/api/vault/files/{id}/download",
         Access::Needs(Perm::Write),
     ),
+    (
+        "POST",
+        "/admin/api/vault/files/{id}/links",
+        Access::Needs(Perm::Integrations),
+    ),
+    (
+        "DELETE",
+        "/admin/api/vault/links/{id}",
+        Access::Needs(Perm::Write),
+    ),
     ("GET", "/admin/api/vault/orphans", Access::SignedIn),
     (
         "POST",
@@ -81,6 +91,14 @@ pub(super) fn routes() -> Router<Arc<Admin>> {
             axum::routing::delete(remove_version),
         )
         .route("/admin/api/vault/files/{id}/download", get(download))
+        .route(
+            "/admin/api/vault/files/{id}/links",
+            post(create_link).layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
+        )
+        .route(
+            "/admin/api/vault/links/{id}",
+            axum::routing::delete(revoke_link),
+        )
         .route("/admin/api/vault/orphans", get(orphans))
         .route("/admin/api/vault/orphans/remove", post(remove_orphans))
         .route(
@@ -708,6 +726,144 @@ async fn download(
     response
 }
 
+#[derive(Deserialize, Debug, Default)]
+struct LinkForm {
+    #[serde(default)]
+    version: Option<i64>,
+    #[serde(default)]
+    expires_hours: Option<u64>,
+    #[serde(default)]
+    max_downloads: Option<i64>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    confirm_untrusted: bool,
+    #[serde(default)]
+    confirm_flagged: bool,
+}
+
+/// Creates a public link to one version: a 256-bit token, stored only as
+/// its hash; the URL is answered once.
+async fn create_link(
+    State(admin): State<Arc<Admin>>,
+    Extension(me): Extension<SignedIn>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    Json(form): Json<LinkForm>,
+) -> Response {
+    let hours = form.expires_hours.unwrap_or(24);
+    let max_hours = admin.file_vault.config.link_max_hours;
+    if !(1..=max_hours).contains(&hours) {
+        return bad_request(&format!(
+            "expires_hours must be from 1 to {max_hours} (LORE_VAULT_LINK_MAX_HOURS)"
+        ));
+    }
+    if form
+        .max_downloads
+        .is_some_and(|max| !(1..=10_000).contains(&max))
+    {
+        return bad_request("max_downloads must be from 1 to 10000");
+    }
+    let Some(origin) = admin.file_vault.base_url(&headers, false) else {
+        return bad_request("lore cannot tell its public address from this request");
+    };
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Result<serde_json::Value, Response>> {
+        let Some(file) = state.db.vault_file(id)? else {
+            return Ok(Err(StatusCode::NOT_FOUND.into_response()));
+        };
+        let Some(version) = state.db.vault_version(id, form.version)? else {
+            return Ok(Err(StatusCode::NOT_FOUND.into_response()));
+        };
+        if version.created_kind == "agent" && !form.confirm_untrusted {
+            return Ok(Err(fail(
+                StatusCode::CONFLICT,
+                "This file was written by an agent. Sharing it publicly passes on content you have not written: confirm it (confirm_untrusted).",
+            )));
+        }
+        if !version.secret_findings.is_empty() && !form.confirm_flagged {
+            return Ok(Err(fail(
+                StatusCode::CONFLICT,
+                &format!(
+                    "lore flagged this version as holding a secret ({}): confirm it (confirm_flagged).",
+                    version.secret_findings
+                ),
+            )));
+        }
+        let token = db::random_hex(32)?;
+        let link = state.db.add_vault_link(&db::NewVaultLink {
+            file_id: file.id,
+            version: version.version,
+            token_hash: crate::oauth::token_hash(&token),
+            hint: token[token.len() - 4..].to_string(),
+            note: form.note.unwrap_or_default().trim().chars().take(300).collect(),
+            created_by: me.username.clone(),
+            expires_at: db::unix_now() + hours as i64 * 3600,
+            max_downloads: form.max_downloads,
+        })?;
+        log(
+            &state,
+            Some(file.id),
+            Some(version.version),
+            "link_create",
+            &me.username,
+            0,
+            &format!("link #{} …{}, {hours} h", link.id, link.hint),
+        );
+        note(
+            &state,
+            &me,
+            &format!("created public link #{} to {} v{} for {hours} h", link.id, file.path(), version.version),
+        );
+        Ok(Ok(json!({
+            "link": link,
+            "url": format!("{origin}/p/{token}"),
+        })))
+    })
+    .await;
+    match result {
+        Ok(Ok(Ok(value))) => Json(value).into_response(),
+        Ok(Ok(Err(response))) => response,
+        Ok(Err(e)) => internal_error(e),
+        Err(e) => internal_error(e),
+    }
+}
+
+/// Revokes a link; it stays listed, greyed.
+async fn revoke_link(
+    State(admin): State<Arc<Admin>>,
+    Extension(me): Extension<SignedIn>,
+    Path(id): Path<i64>,
+) -> Response {
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
+        let Some(link) = state.db.vault_link(id)? else {
+            return Ok(false);
+        };
+        let revoked = state.db.revoke_vault_link(id, &me.username)?;
+        if revoked {
+            log(
+                &state,
+                Some(link.file_id),
+                Some(link.version),
+                "link_revoke",
+                &me.username,
+                0,
+                &format!("link #{id}"),
+            );
+            note(&state, &me, &format!("revoked public link #{id}"));
+        }
+        Ok(true)
+    })
+    .await;
+    match result {
+        Ok(Ok(true)) => Json(json!({ "ok": true })).into_response(),
+        Ok(Ok(false)) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(e)) => internal_error(e),
+        Err(e) => internal_error(e),
+    }
+}
+
 /// Orphaned and missing blobs: counted, never removed here.
 async fn orphans(State(admin): State<Arc<Admin>>) -> Response {
     let state = admin.clone();
@@ -1274,5 +1430,403 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(put(&base, "name=small", &[b'a'; 1000]).await.status(), 200);
+    }
+
+    /// The public link route on its own listener, sharing the admin's
+    /// database and file vault.
+    async fn serve_links(admin: &Arc<Admin>) -> String {
+        let lore = crate::server::Lore::new(
+            admin.db.clone(),
+            Embedder::disabled(),
+            0.5,
+            Events::new(),
+            12,
+            Some(key()),
+            ops::Guard::default(),
+        )
+        .with_file_vault(admin.file_vault.clone());
+        let app = lore.public_link_routes();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        base
+    }
+
+    async fn link(base: &str, id: i64, body: serde_json::Value, token: &str) -> reqwest::Response {
+        call(
+            base,
+            reqwest::Method::POST,
+            &format!("/admin/api/vault/files/{id}/links"),
+            token,
+        )
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn public_links_are_hashed_expiring_counted_revocable_and_cookieless() {
+        let (base, admin) = serve(Some(key())).await;
+        let links = serve_links(&admin).await;
+        let body = put(&base, "name=report.pdf", b"%PDF-1.4 the report").await;
+        let id = body.json::<serde_json::Value>().await.unwrap()["file"]["id"]
+            .as_i64()
+            .unwrap();
+        // `integrations` creates; `write` alone does not.
+        assert_eq!(
+            link(&base, id, json!({}), "writer-token").await.status(),
+            403
+        );
+        assert_eq!(
+            link(&base, id, json!({"expires_hours": 0}), "admin-token")
+                .await
+                .status(),
+            400
+        );
+        assert_eq!(
+            link(&base, id, json!({"expires_hours": 721}), "admin-token")
+                .await
+                .status(),
+            400
+        );
+        let response = link(
+            &base,
+            id,
+            json!({"note": "for the accountant"}),
+            "admin-token",
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        let created: serde_json::Value = response.json().await.unwrap();
+        let url = created["url"].as_str().unwrap().to_string();
+        let token = url.rsplit('/').next().unwrap().to_string();
+        assert_eq!(token.len(), 64);
+        // Only the hash and the hint are kept.
+        let dump = std::fs::read(admin.db.data_dir().join("lore.db")).unwrap();
+        assert!(!dump.windows(64).any(|w| w == token.as_bytes()));
+        let stored = admin.db.vault_links(Some(id)).unwrap();
+        assert_eq!(stored[0].hint, token[60..]);
+        let detail = call(
+            &base,
+            reqwest::Method::GET,
+            &format!("/admin/api/vault/files/{id}"),
+            "admin-token",
+        )
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+        assert!(!detail.contains(&token));
+        // Downloading needs no sign-in; the headers; no cookie even when
+        // one is sent.
+        let http = reqwest::Client::new();
+        let response = http
+            .get(format!("{links}/p/{token}"))
+            .header(header::COOKIE, format!("{COOKIE}=admin-token"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let h = response.headers().clone();
+        assert!(h.get("set-cookie").is_none());
+        assert_eq!(h["x-robots-tag"], "noindex, nofollow, noarchive");
+        assert_eq!(h["cache-control"], "private, no-store");
+        assert_eq!(h["referrer-policy"], "no-referrer");
+        assert_eq!(h["content-type"], "application/octet-stream");
+        assert_eq!(
+            h["content-security-policy"],
+            "default-src 'none'; sandbox; frame-ancestors 'none'"
+        );
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            b"%PDF-1.4 the report"
+        );
+        // HEAD does not count.
+        let head = http
+            .head(format!("{links}/p/{token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.status(), 200);
+        assert_eq!(admin.db.vault_links(Some(id)).unwrap()[0].downloads, 1);
+        let log = admin.db.vault_log(Some(id), 20).unwrap();
+        assert!(
+            log.iter()
+                .any(|row| row.action == "link_download" && row.client_ip == "127.0.0.1")
+        );
+
+        // The same 404 for unknown, revoked, expired, used up and deleted.
+        let missing = |t: String| {
+            let http = http.clone();
+            let links = links.clone();
+            async move {
+                let r = http.get(format!("{links}/p/{t}")).send().await.unwrap();
+                (
+                    r.status(),
+                    r.headers().get("x-robots-tag").is_some(),
+                    r.text().await.unwrap(),
+                )
+            }
+        };
+        let expected = missing("0".repeat(64)).await;
+        assert_eq!(expected.0, 404);
+        assert!(expected.1);
+        let revoke_id = created["link"]["id"].as_i64().unwrap();
+        assert_eq!(
+            call(
+                &base,
+                reqwest::Method::DELETE,
+                &format!("/admin/api/vault/links/{revoke_id}"),
+                "viewer-token"
+            )
+            .send()
+            .await
+            .unwrap()
+            .status(),
+            403
+        );
+        assert_eq!(
+            call(
+                &base,
+                reqwest::Method::DELETE,
+                &format!("/admin/api/vault/links/{revoke_id}"),
+                "writer-token"
+            )
+            .send()
+            .await
+            .unwrap()
+            .status(),
+            200
+        );
+        assert_eq!(missing(token.clone()).await, expected);
+        // Expired.
+        let short: serde_json::Value = link(&base, id, json!({"expires_hours": 1}), "admin-token")
+            .await
+            .json()
+            .await
+            .unwrap();
+        let short_token = short["url"]
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_string();
+        rusqlite::Connection::open(admin.db.data_dir().join("lore.db"))
+            .unwrap()
+            .execute(
+                "UPDATE vault_links SET expires_at = 1 WHERE id = ?1",
+                [short["link"]["id"].as_i64().unwrap()],
+            )
+            .unwrap();
+        assert_eq!(missing(short_token).await, expected);
+        // Exactly five downloads of twenty at once.
+        let limited: serde_json::Value =
+            link(&base, id, json!({"max_downloads": 5}), "admin-token")
+                .await
+                .json()
+                .await
+                .unwrap();
+        let limited_token = limited["url"]
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_string();
+        let mut tasks = Vec::new();
+        for _ in 0..20 {
+            let (http, url) = (http.clone(), format!("{links}/p/{limited_token}"));
+            tasks.push(tokio::spawn(async move {
+                http.get(url).send().await.unwrap().status().as_u16()
+            }));
+        }
+        let mut ok = 0;
+        for task in tasks {
+            if task.await.unwrap() == 200 {
+                ok += 1;
+            }
+        }
+        assert_eq!(ok, 5);
+        assert_eq!(
+            admin
+                .db
+                .vault_link(limited["link"]["id"].as_i64().unwrap())
+                .unwrap()
+                .unwrap()
+                .downloads,
+            5
+        );
+        assert_eq!(missing(limited_token).await, expected);
+        // A deleted file: its links answer the same.
+        let doomed: serde_json::Value = link(&base, id, json!({}), "admin-token")
+            .await
+            .json()
+            .await
+            .unwrap();
+        let doomed_token = doomed["url"]
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_string();
+        call(
+            &base,
+            reqwest::Method::DELETE,
+            &format!("/admin/api/vault/files/{id}"),
+            "admin-token",
+        )
+        .json(&json!({"confirm": "delete"}))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(missing(doomed_token).await, expected);
+        assert!(
+            admin
+                .db
+                .vault_links(Some(id))
+                .unwrap()
+                .iter()
+                .all(|l| l.revoked_at.is_some())
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_written_and_flagged_versions_need_a_confirmation_and_misses_are_limited() {
+        let (base, admin) = serve(Some(key())).await;
+        let links = serve_links(&admin).await;
+        // An agent's file and a flagged one.
+        let agent = crate::filevault::save_bytes(
+            &admin.db,
+            &key(),
+            &admin.file_vault,
+            &ops::Guard::default(),
+            &crate::filevault::Writer {
+                agent: true,
+                token_agent: "codex".into(),
+                run_id: None,
+            },
+            &VersionMeta {
+                folder: String::new(),
+                name: "a.txt".into(),
+                description: None,
+                tags: None,
+                provenance: Provenance {
+                    kind: "agent".into(),
+                    by: "codex".into(),
+                    token_agent: "codex".into(),
+                    via: "env".into(),
+                    source: "mcp".into(),
+                    ..Default::default()
+                },
+                content_type: None,
+            },
+            b"agent text",
+        )
+        .unwrap()
+        .file_id();
+        assert_eq!(
+            link(&base, agent, json!({}), "admin-token").await.status(),
+            409
+        );
+        assert_eq!(
+            link(
+                &base,
+                agent,
+                json!({"confirm_untrusted": true}),
+                "admin-token"
+            )
+            .await
+            .status(),
+            200
+        );
+        let flagged = put(&base, "name=id_ed25519", b"x")
+            .await
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()["file"]["id"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(
+            link(&base, flagged, json!({}), "admin-token")
+                .await
+                .status(),
+            409
+        );
+        assert_eq!(
+            link(
+                &base,
+                flagged,
+                json!({"confirm_flagged": true}),
+                "admin-token"
+            )
+            .await
+            .status(),
+            200
+        );
+        // Twenty misses from one address, then 429 for everything.
+        let http = reqwest::Client::new();
+        for _ in 0..20 {
+            assert_eq!(
+                http.get(format!("{links}/p/{}", "1".repeat(64)))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
+        }
+        assert_eq!(
+            http.get(format!("{links}/p/{}", "1".repeat(64)))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            429
+        );
+    }
+
+    #[test]
+    fn a_public_push_of_a_flagged_vault_file_is_refused() {
+        let flagged = [crate::db::FlaggedVersion {
+            file_id: 12,
+            version: 2,
+            size: 11,
+            sha256: {
+                use sha2::Digest;
+                sha2::Sha256::digest(b"opaque-data")
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect()
+            },
+        }];
+        let guard = ops::Guard::default().with_vault_flags(&flagged);
+        let scanner = crate::leakscan::Scanner::new(&guard);
+        let findings = scanner.scan_content(b"opaque-data", "`notes.txt`");
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].to_string(),
+            "this file is in lore's vault and was flagged as holding a secret (vault #12 v2) in `notes.txt`, line 1"
+        );
+        assert!(scanner.scan_content(b"opaque-datb", "x").is_empty());
+        // Other secrets in the guard are still known.
+        assert!(
+            ops::Guard::new(["an-own-secret-value"], Vec::new())
+                .with_vault_flags(&flagged)
+                .known_forms()
+                .iter()
+                .any(|f| f == "an-own-secret-value")
+        );
     }
 }

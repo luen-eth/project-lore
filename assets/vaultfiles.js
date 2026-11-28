@@ -370,7 +370,7 @@
     box.append(versions);
 
     if (may("write")) box.append(accessForm(detail), attachForm(file), renameForm(file));
-    if (typeof window.vaultLinks === "function") box.append(window.vaultLinks(detail, { el, button, input, field, send, say, reload: load, ui }));
+    box.append(linksSection(detail));
 
     const log = el("section", "vault-section");
     log.append(el("h4", "", "Log"));
@@ -392,6 +392,74 @@
       box.append(row);
     }
     return box;
+  }
+
+  /* Public links: created with `integrations`, revoked with `write`; the
+     URL is shown once. Expired and revoked links stay listed, greyed. */
+  function linksSection(detail) {
+    const file = detail.file;
+    const section = el("section", "vault-section");
+    section.append(el("h4", "", "Public links"));
+    section.append(el("p", "muted small-text", "A secret link works without signing in until it expires, reaches its download limit or is revoked. Chat apps that preview a pasted link use up a download, so a limit is best left off. Links are never indexed and set no cookie."));
+    if (ui.newLink && ui.newLink.file === file.id) {
+      const box = el("div", "server-notice");
+      box.append(el("p", "small-text", "lore cannot show this link again:"));
+      const url = el("p", "vault-link-url", ui.newLink.url);
+      box.append(url, button("Copy", "", () => { navigator.clipboard && navigator.clipboard.writeText(ui.newLink.url); }));
+      section.append(box);
+    }
+    const now = detail.now;
+    for (const link of detail.links) {
+      const dead = !!link.revoked_at || link.expires_at <= now || (link.max_downloads !== null && link.downloads >= link.max_downloads);
+      const row = el("div", "board-item vault-link" + (dead ? " dead" : ""));
+      const state = link.revoked_at ? `revoked ${link.revoked_at} by ${link.revoked_by}` : link.expires_at <= now ? "expired" : dead ? "used up" : "active";
+      row.append(el("p", "board-meta", `#${link.id} · v${link.version} · …${link.hint} · ${state} · expires ${new Date(link.expires_at * 1000).toISOString().slice(0, 16).replace("T", " ")} · ${link.downloads}${link.max_downloads ? "/" + link.max_downloads : ""} downloads${link.last_used_at ? " · last " + link.last_used_at : ""}${link.note ? " · " + link.note : ""}`));
+      if (!dead && may("write")) {
+        row.append(button("Revoke", "danger", async () => {
+          const response = await api(`/admin/api/vault/links/${link.id}`, { method: "DELETE" });
+          say(response.ok ? `Link #${link.id} revoked.` : `Revoking failed (${response.status}).`, response.ok ? "ok" : "bad");
+          load();
+        }));
+      }
+      section.append(row);
+    }
+    if (may("integrations")) {
+      const form = el("div", "board-form");
+      const version = document.createElement("select");
+      for (const v of detail.versions.slice().reverse()) { const o = el("option", "", `v${v.version}`); o.value = v.version; version.append(o); }
+      const hours = input("number", "24", 24);
+      hours.min = "1"; hours.max = String(ui.data.limits.link_max_hours);
+      const max = input("number", "no limit");
+      max.min = "1"; max.max = "10000";
+      const note = input("text", "note (who it is for)");
+      const chosen = () => detail.versions.find((v) => String(v.version) === version.value) || detail.versions[detail.versions.length - 1];
+      const untrusted = input("checkbox");
+      const untrustedRow = el("label", "server-agent");
+      untrustedRow.append(untrusted, el("span", "", "This version was written by an agent; I have checked it and share it anyway."));
+      const flagged = input("checkbox");
+      const flaggedRow = el("label", "server-agent");
+      flaggedRow.append(flagged, el("span", "", "lore flagged this version as holding a secret; share it anyway."));
+      const sync = () => {
+        const v = chosen();
+        untrustedRow.hidden = !(v && v.created_kind === "agent");
+        flaggedRow.hidden = !(v && v.secret_findings);
+      };
+      version.addEventListener("change", sync);
+      sync();
+      const row = el("div", "board-form-row three");
+      row.append(field("Version", version), field("Hours", hours), field("Downloads", max));
+      form.append(row, field("Note", note), untrustedRow, flaggedRow, button("Create link", "", async () => {
+        const payload = { version: Number(version.value), expires_hours: Number(hours.value) || 24, note: note.value, confirm_untrusted: untrusted.checked, confirm_flagged: flagged.checked };
+        if (max.value) payload.max_downloads = Number(max.value);
+        const { response, body } = await send(`/admin/api/vault/files/${file.id}/links`, payload, "POST");
+        if (!response.ok) { say(body.error || `Creating the link failed (${response.status}).`, "bad"); return; }
+        ui.newLink = { file: file.id, url: body.url };
+        say("Link created.", "ok");
+        load();
+      }));
+      section.append(form);
+    }
+    return section;
   }
 
   function accessForm(detail) {

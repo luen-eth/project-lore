@@ -1515,10 +1515,13 @@ fn scan_guard(
     if !db.leak_scan_settings()?.scan {
         return Ok(None);
     }
-    Ok(Some(match vault {
-        Some(key) => guard.with_secrets(&ops::stored_secrets(db, key)?),
-        None => guard,
-    }))
+    Ok(Some(
+        match vault {
+            Some(key) => guard.with_secrets(&ops::stored_secrets(db, key)?),
+            None => guard,
+        }
+        .with_vault_flags(&db.flagged_vault_versions()?),
+    ))
 }
 
 /// The pushes checked at once: one. Reading a pack holds up to 256 MiB in

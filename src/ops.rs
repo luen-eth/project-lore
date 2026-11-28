@@ -843,6 +843,9 @@ pub struct Guard {
     secret_forms: Arc<[String]>,
     /// `LORE_DOKPLOY_PROTECTED`: the ids of lore's own Dokploy deployment.
     dokploy_protected: Arc<[String]>,
+    /// Vault versions the secret scan flagged, as (size, SHA-256, the
+    /// sentence a refusal names): a public push carrying one is refused.
+    vault_flags: Arc<[(u64, String, &'static str)]>,
 }
 
 impl std::fmt::Debug for Guard {
@@ -870,6 +873,7 @@ impl Guard {
         Self {
             secret_forms: forms.into(),
             dokploy_protected: dokploy_protected.into(),
+            vault_flags: Arc::default(),
         }
     }
 
@@ -889,7 +893,50 @@ impl Guard {
         Self {
             secret_forms: forms.into(),
             dokploy_protected: self.dokploy_protected.clone(),
+            vault_flags: self.vault_flags.clone(),
         }
+    }
+
+    /// This guard plus the vault versions the secret scan flagged, for the
+    /// leak scan of a public write: content equal to one of them (size and
+    /// SHA-256) is refused even when no pattern knows the secret.
+    pub fn with_vault_flags(&self, flagged: &[crate::db::FlaggedVersion]) -> Self {
+        static SENTENCES: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<(i64, i64), &'static str>>,
+        > = std::sync::OnceLock::new();
+        let mut sentences = SENTENCES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let flags: Vec<(u64, String, &'static str)> = flagged
+            .iter()
+            .map(|version| {
+                // One sentence per version, kept for the life of the
+                // process (a handful of flagged files at most).
+                let sentence = *sentences
+                    .entry((version.file_id, version.version))
+                    .or_insert_with(|| {
+                        Box::leak(
+                            format!(
+                                "this file is in lore's vault and was flagged as holding a \
+                                 secret (vault #{} v{})",
+                                version.file_id, version.version
+                            )
+                            .into_boxed_str(),
+                        )
+                    });
+                (version.size as u64, version.sha256.clone(), sentence)
+            })
+            .collect();
+        Self {
+            vault_flags: flags.into(),
+            ..self.clone()
+        }
+    }
+
+    /// The flagged vault versions, for the leak scan.
+    pub fn vault_flags(&self) -> &[(u64, String, &'static str)] {
+        &self.vault_flags
     }
 
     /// Every form (see `secret_forms`) of every secret this guard knows:

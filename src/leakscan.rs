@@ -261,6 +261,8 @@ pub fn redact_formats(text: &str) -> String {
 #[derive(Clone, Default)]
 pub struct Scanner {
     known: Option<Arc<Regex>>,
+    /// Flagged vault versions (size, SHA-256, sentence), from the guard.
+    vault: Arc<[(u64, String, &'static str)]>,
 }
 
 impl std::fmt::Debug for Scanner {
@@ -275,8 +277,9 @@ impl Scanner {
     /// the redaction does, so every stored credential is in it.
     pub fn new(guard: &Guard) -> Self {
         let forms = guard.known_forms();
+        let vault: Arc<[(u64, String, &'static str)]> = guard.vault_flags().into();
         if forms.is_empty() {
-            return Self { known: None };
+            return Self { known: None, vault };
         }
         let pattern = forms
             .iter()
@@ -289,7 +292,7 @@ impl Scanner {
             .build()
             .ok()
             .map(Arc::new);
-        Self { known }
+        Self { known, vault }
     }
 
     /// Every rule that fires on `data`, with its line. The known secrets
@@ -297,6 +300,24 @@ impl Scanner {
     /// `ALLOW_MARKER`.
     pub fn hits(&self, data: &[u8]) -> Vec<Hit> {
         let mut out: Vec<Hit> = Vec::new();
+        // Content equal to a vault version the secret scan flagged: the
+        // size first, the hash only on a match.
+        if self
+            .vault
+            .iter()
+            .any(|(size, _, _)| *size == data.len() as u64)
+        {
+            use sha2::Digest;
+            let hash: String = sha2::Sha256::digest(data)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            for (size, sha, sentence) in self.vault.iter() {
+                if *size == data.len() as u64 && *sha == hash {
+                    push_hit(&mut out, sentence, 1);
+                }
+            }
+        }
         if let Some(known) = &self.known {
             let mut lines = LineCounter::default();
             for found in known.find_iter(data) {
