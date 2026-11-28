@@ -17,6 +17,7 @@ use std::convert::Infallible;
 
 mod agents;
 mod binding;
+mod browser;
 mod builtin;
 mod factors;
 mod notes;
@@ -529,6 +530,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
         .chain(stats::ROUTES)
         .chain(servers::ROUTES)
         .chain(vaultfiles::ROUTES)
+        .chain(browser::ROUTES)
         .find(|(m, path, _)| *m == method && *path == pattern)
         .map(|(_, _, access)| *access)
 }
@@ -622,6 +624,8 @@ pub struct Admin {
     server_vault: Arc<crate::servers::ServerVault>,
     /// The file vault's limits and blob directory.
     file_vault: Arc<crate::filevault::FileVault>,
+    /// The agent browser, shared with the MCP tools.
+    browser: Option<Arc<crate::browser::Browser>>,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -702,7 +706,14 @@ impl Admin {
             stats,
             server_vault: Arc::default(),
             file_vault: Arc::default(),
+            browser: None,
         }
+    }
+
+    /// Shares the agent browser with the MCP tools.
+    pub fn with_browser(mut self, browser: Arc<crate::browser::Browser>) -> Self {
+        self.browser = Some(browser);
+        self
     }
 
     /// The relying party of a request: its public origin (a host in
@@ -1168,6 +1179,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .merge(stats::routes())
         .merge(servers::routes())
         .merge(vaultfiles::routes())
+        .merge(browser::routes())
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(admin.clone(), guard))
         // Before the guard: a cross-site write is refused whoever sent it.
@@ -1197,6 +1209,7 @@ fn build_id() -> String {
         vaultfiles::SCRIPT,
     )
         .hash(&mut hasher);
+    (browser::SCRIPT, browser::FLOATWIN).hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
@@ -2663,7 +2676,20 @@ async fn events(
     // the graceful shutdown waiting for as long as it stays open.
     // The server's resource use, every few seconds while the page is open.
     let stats = stats::events(&admin);
-    let stream = crate::shutdown::until_stopping(activity.merge(runs).merge(stats));
+    // The agent browser opening and closing: for the live view's window,
+    // which only users with `agents` have.
+    let browser =
+        BroadcastStream::new(admin.events.subscribe_browser()).filter_map(move |message| {
+            let event = message.ok()?;
+            if !agents {
+                return None;
+            }
+            Some(Ok(Event::default()
+                .event("browser")
+                .json_data(&event)
+                .ok()?))
+        });
+    let stream = crate::shutdown::until_stopping(activity.merge(runs).merge(stats).merge(browser));
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
 }
 
@@ -3663,8 +3689,21 @@ async fn integrations(State(admin): State<Arc<Admin>>) -> Response {
             "levels": db::MAIL_LEVELS,
             "default_level": db::MAIL_DEFAULT_LEVEL,
         }));
+        // The browser column: off or full per agent, the default being
+        // full for built-in agents and off for the others.
+        let browser_levels: serde_json::Map<String, serde_json::Value> = agents
+            .iter()
+            .map(|agent| {
+                let level = state
+                    .db
+                    .ops_level(agent, db::BROWSER_PROVIDER)
+                    .unwrap_or_else(|_| "off".into());
+                (agent.clone(), serde_json::Value::String(level))
+            })
+            .collect();
         Ok(json!({
             "vault_enabled": state.vault.is_some(),
+            "browser_levels": browser_levels,
             "enabled": enabled,
             "leak_scan": leak.scan,
             "allow_public_repos": leak.allow_public,

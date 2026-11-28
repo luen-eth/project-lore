@@ -463,6 +463,49 @@ async fn run() -> Result<()> {
     )? {
         tracing::warn!("{warning}");
     }
+    // The agent browser: its proxy listens on lore's address on the
+    // browser network, which the public listener closes like an agent
+    // network's.
+    let browser_config = browser::BrowserConfig::from_env()?;
+    if let Some(bind) = browser_config
+        .proxy_bind
+        .filter(|_| browser_config.token.is_some())
+    {
+        agent_addresses.push(bind.ip());
+    }
+    let browser = {
+        let mut never = builtin::agent_networks(&agent_addresses);
+        never.extend(
+            agent_addresses
+                .iter()
+                .map(|ip| auth::Cidr::new(*ip, if ip.is_ipv4() { 32 } else { 128 })),
+        );
+        for (name, value) in std::env::vars() {
+            if name.starts_with("LORE_AGENT_SUBNET_")
+                && let Some(cidr) = auth::Cidr::parse(value.trim())
+            {
+                never.push(cidr);
+            }
+        }
+        let browser = browser::Browser::new(
+            db.clone(),
+            browser_config,
+            events.clone(),
+            never,
+            auth.allowed_hosts.clone(),
+        );
+        browser.start_background().await?;
+        if browser.configured() {
+            tracing::info!(url = %browser.config().url, "agent browser enabled (LORE_BROWSER_TOKEN set)");
+        } else {
+            tracing::info!(
+                "agent browser disabled: set LORE_BROWSER_TOKEN and run the browser service"
+            );
+        }
+        browser
+    };
+    let lore = lore.with_browser(browser.clone());
+    let admin = admin.map(|admin| admin.with_browser(browser.clone()));
     let (app, agents) = app_and_agents(auth, lore, vault, events, admin);
     shutdown::watch_signals();
     let internal = match runner_listener {
