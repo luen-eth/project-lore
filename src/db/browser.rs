@@ -475,6 +475,20 @@ impl Db {
         )
     }
 
+    /// Open-internet mode (`meta 'browser.open_internet'`): "1" on,
+    /// anything else (missing included) off. Never part of a JSON backup.
+    pub fn browser_open_internet(&self) -> Result<bool> {
+        Ok(meta_value(&self.lock(), "browser.open_internet")? == "1")
+    }
+
+    pub fn set_browser_open_internet(&self, on: bool) -> Result<()> {
+        set_meta(
+            &self.lock(),
+            "browser.open_internet",
+            if on { "1" } else { "0" },
+        )
+    }
+
     /// A page override of a browser time limit (`browser.idle_seconds`,
     /// `browser.max_minutes`); `None` when unset or damaged.
     pub fn browser_limit(&self, key: &str) -> Result<Option<u64>> {
@@ -605,6 +619,11 @@ mod tests {
         db.set_browser_limit("idle_seconds", None).unwrap();
         assert_eq!(db.browser_limit("idle_seconds").unwrap(), None);
         assert!(db.browser_limit("other").is_err());
+        assert!(!db.browser_open_internet().unwrap());
+        db.set_browser_open_internet(true).unwrap();
+        assert!(db.browser_open_internet().unwrap());
+        db.set_browser_open_internet(false).unwrap();
+        assert!(!db.browser_open_internet().unwrap());
     }
 
     /// Built-in agents get the browser by default, every other agent
@@ -676,5 +695,35 @@ mod tests {
         let old: crate::db::Backup = serde_json::from_value(old).unwrap();
         db.restore(&old).unwrap();
         assert_eq!(db.browser_allow().unwrap().len(), 2);
+    }
+
+    /// Open-internet mode never travels in a JSON backup: the export does
+    /// not name it, and neither a restore nor a merge into a lore with
+    /// the mode off turns it on (nor one with it on, off).
+    #[test]
+    fn the_json_backup_never_carries_open_internet() {
+        let source = db();
+        source.set_browser_open_internet(true).unwrap();
+        let backup = source.export().unwrap();
+        let text = serde_json::to_string(&backup).unwrap();
+        assert!(!text.contains("open_internet"), "the backup names the mode");
+        let target = db();
+        target.restore(&backup).unwrap();
+        assert!(!target.browser_open_internet().unwrap());
+        target.merge(&backup).unwrap();
+        assert!(!target.browser_open_internet().unwrap());
+        // A hand-made backup that tries to carry it is not read either.
+        let mut forged = serde_json::to_value(&backup).unwrap();
+        forged["browser_open_internet"] = serde_json::json!(true);
+        forged["meta"] = serde_json::json!({"browser.open_internet": "1"});
+        forged["profile"]["browser.open_internet"] = serde_json::json!("1");
+        if let Ok(forged) = serde_json::from_value::<crate::db::Backup>(forged) {
+            target.restore(&forged).unwrap();
+            target.merge(&forged).unwrap();
+        }
+        assert!(!target.browser_open_internet().unwrap());
+        // A restore leaves the target's own choice as it was.
+        source.restore(&backup).unwrap();
+        assert!(source.browser_open_internet().unwrap());
     }
 }

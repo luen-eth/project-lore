@@ -31,6 +31,7 @@ fn config(url: &str) -> BrowserConfig {
         max: Duration::from_secs(3600),
         extra_deny: vec!["admin.luen.casa".into()],
         log_days: 0,
+        open_internet_forbidden: false,
         watch_every: Duration::from_millis(100),
     }
 }

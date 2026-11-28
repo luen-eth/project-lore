@@ -81,6 +81,9 @@ pub struct BrowserConfig {
     /// `LORE_BROWSER_DENY`: extra never-allowed patterns.
     pub extra_deny: Vec<String>,
     pub log_days: u32,
+    /// `LORE_BROWSER_OPEN_INTERNET=never`: the server operator forbids
+    /// open-internet mode; the stored switch is then ignored.
+    pub open_internet_forbidden: bool,
     /// How often the holder's limits are checked.
     pub watch_every: Duration,
 }
@@ -142,6 +145,14 @@ impl BrowserConfig {
                 .filter(|host| !host.is_empty())
                 .collect(),
             log_days: number("LORE_BROWSER_LOG_DAYS", 90, 0..=36_500)? as u32,
+            open_internet_forbidden: match var("LORE_BROWSER_OPEN_INTERNET")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "" | "allow" => false,
+                "never" => true,
+                _ => anyhow::bail!("LORE_BROWSER_OPEN_INTERNET must be empty, `allow` or `never`"),
+            },
             watch_every: Duration::from_secs(5),
         })
     }
@@ -757,7 +768,22 @@ impl Browser {
         }
     }
 
-    /// Rebuilds the proxy's policy from the allowlist and the deny list.
+    /// Whether open-internet mode is in force: switched on on the Browser
+    /// panel, and not forbidden by `LORE_BROWSER_OPEN_INTERNET=never`.
+    pub fn open_internet(&self) -> bool {
+        self.policy.get().open_internet
+    }
+
+    /// Why the open-internet switch cannot be turned on, if it cannot.
+    pub fn open_internet_forbidden(&self) -> Option<&'static str> {
+        self.config.open_internet_forbidden.then_some(
+            "the server operator forbids open-internet mode (LORE_BROWSER_OPEN_INTERNET=never)",
+        )
+    }
+
+    /// Rebuilds the proxy's policy from the allowlist, the deny list and
+    /// the open-internet switch; the next connection and the next check
+    /// use it.
     pub fn refresh_policy(&self) {
         let allow = match self.db.browser_allow() {
             Ok(rows) => rows
@@ -780,17 +806,28 @@ impl Browser {
         if let Some(subnet) = self.config.subnet {
             never.push(subnet);
         }
+        let open_internet = !self.config.open_internet_forbidden
+            && self.db.browser_open_internet().unwrap_or_else(|error| {
+                tracing::warn!(%error, "reading the open-internet switch failed; it counts as off");
+                false
+            });
+        let was_open = self.policy.get().open_internet;
         self.policy.set(Policy {
             allow,
             deny: self.deny_list(),
             never,
             clients: self.config.subnet,
+            open_internet,
             allow_loopback: false,
         });
+        if was_open != open_internet {
+            self.publish_state();
+        }
     }
 
     /// The URL check for agents and the owner: http or https, and a host
-    /// the allowlist names and the deny list does not.
+    /// the allowlist names (or, in open-internet mode, any name on 80 or
+    /// 443) and the deny list does not.
     pub fn check_url(&self, url: &str) -> Result<reqwest::Url, String> {
         let parsed = reqwest::Url::parse(url.trim()).map_err(|_| {
             format!(
@@ -923,6 +960,7 @@ impl Browser {
             "memory": inner.memory.map(|(current, max)| json!({"current": current, "max": max})),
             "idle_limit": idle_limit.as_secs(),
             "max_minutes": max_limit.as_secs() / 60,
+            "open_internet": self.policy.get().open_internet,
         })
     }
 
@@ -2202,8 +2240,9 @@ async fn capture(
 }
 
 /// Whether a request the page makes is let through lore's own check
-/// (the proxy is the real gate for hosts): the scheme, and a host on the
-/// allowlist. Data URLs only for subresources.
+/// (the proxy is the real gate for hosts): the scheme, and a host the
+/// policy's name check lets through (the allowlist, or open-internet
+/// mode). Data URLs only for subresources.
 fn request_allowed(policy: &Policy, url: &str, document: bool) -> Result<(), String> {
     let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
     match scheme.as_str() {
