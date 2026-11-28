@@ -1097,28 +1097,50 @@ memories. Click a project, an agent or a kind (decision, bug, todo…) to isolat
 part of the graph, or type in the search box to highlight matches.
 
 **The graph is 3D.** The memories float as a cloud of neuron clusters, one per
-project around its hub, with the agents' diamonds among them; the whole cloud turns
-slowly about its vertical axis, and far nodes are smaller and dimmer (depth fog).
-Drag to turn it, shift-drag (or drag with the right mouse button) to move it, scroll
-to zoom; on a touch screen one finger turns and two pinch and move. Dragging a node
-moves it. Hovering a node, opening an entry or touching the controls stops the
-turning; it picks up again a moment later. The camera frames the whole cloud
-until you move it, and opening an entry flies to it. Project and memory labels are off by
-default (only the agents' names show); **Show labels** turns them on, for nearby,
-large nodes only, and the choice is remembered per browser.
+project around its hub. Each project has its own place: the largest in the middle,
+the others packed outwards by size with room for their cluster, so the cloud grows
+with the number and size of projects and a project of four entries still reads as
+its own small cluster. The agents' diamonds ring the cloud, each on the side of the
+projects it wrote in. The whole cloud turns slowly about its vertical axis, and far
+nodes are smaller and dimmer (depth fog). Drag to turn it, shift-drag (or drag with
+the right mouse button) to move it, scroll to zoom; on a touch screen one finger
+turns and two pinch and move. Dragging a node moves it. Hovering a node, opening an
+entry or touching the controls stops the turning; it picks up again a moment later.
+The camera frames the whole cloud, agents included, until you move it, and opening
+an entry flies to it. Hovering an agent lights the projects and memories it wrote and
+its links to them; hovering a memory shows its links into other projects.
+
+Nodes keep a readable size at any zoom, larger for better connected memories and for
+projects, with a bright core in a halo. Links stay dimmer than the nodes: links
+between memories of different projects fade out with their length and an agent's
+links are faint, so a few busy agents and near-identical entries across many
+projects do not turn the picture into a hairball.
+
+Project and memory labels are off by default (only the agents' names show); **Show
+labels** turns them on, and the choice is remembered per browser. Labels never
+cover each other: agents' names first, then the projects largest first (the one
+under the pointer or kept by a filter before the rest), then the nearest, largest
+memories; a label that would overlap one already placed is left out until the view
+turns or zooms.
+
+**Show 2D** beside it switches to the flat view and **Show 3D** back, in place:
+the data, labels, a filter, the open entry and agents at work carry over. The choice
+is remembered per browser; `/admin?graph=2d` (or `?graph=3d`) asks for a view
+directly.
 
 When the system asks for reduced motion the cloud does not turn, nothing pulses,
 breathes or streaks, and the graph is drawn only when something changes.
 
 How it is drawn: hand-written WebGL (WebGL 2, or WebGL 1 where that is all there is;
-no library) renders the nodes as glowing point sprites, the links as thin lines that
-fade with depth and length, and the outlines in shaders; labels are plain text over
-the canvas. The force layout runs in 3D in a Web Worker (`/admin/graph-worker.js`,
-allowed by the page's `worker-src 'self'`), stops once it settles and while the tab
-is hidden, and hands positions back without copying. Once settled the page draws
-about 30 frames a second while the cloud turns, and pauses when the tab is hidden.
-A browser without WebGL gets the earlier flat 2D graph (also available with
-`/admin?graph=2d`), so the page always works.
+no library) renders the nodes as glowing point sprites, the links as thin lines
+blended over each other, and the outlines in shaders; labels are plain text over
+the canvas. The force layout runs in a Web Worker (`/admin/graph-worker.js`,
+allowed by the page's `worker-src 'self'`), in 3D for the cloud and in 2D for the
+flat view, stops once it settles and while the tab is hidden, and hands positions
+back without copying. Once settled the page draws about 30 frames a second while the
+cloud turns (the display's full rate while you drag or zoom), and pauses when the
+tab is hidden. A browser without WebGL gets the flat 2D view, so the page always
+works.
 
 The **Profile** button opens the dialog where the form of address, the reply
 language, per-agent addresses and the rule list are edited; a signed-in viewer
