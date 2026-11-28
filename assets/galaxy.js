@@ -26,8 +26,11 @@
     sameProject: 0.34, crossProject: 0.28, gain: 0.3, // + similarity × gain
     agentFan: 0.085, // an agent to each memory it wrote
     lineWidth: 0.65, // CSS pixels, whatever the zoom
-    node: 1.6, nodeGrow: 0.16, nodeMax: 8, // radius in CSS pixels, + per link
-    glow: 2.5, // the glow around a node, × its radius
+    node: 1.5, nodeGrow: 0.15, nodeMax: 8, // a memory's dot radius in CSS pixels, + per link
+    hub: 2.8, hubGrow: 0.55, hubMax: 6, // a project's dot: radius + √members × grow (to max)
+    glow: 2.8, // the sprite's half-size, × the dot's radius
+    dotShare: 0.36, // of the sprite, the solid dot
+    glowAlpha: 0.4, // the soft glow around a dot
     core: 0.12, // the soft core under a cluster
     dim: 0.06, // what a hover or a filter leaves of the rest
   };
@@ -303,25 +306,28 @@
       requestAnimationFrame(step);
     }
 
-    /* A memory: a small bright ring with a faint glow, so the links
-       between memories stay visible through the cluster. */
+    /* A node: a solid dot in its colour, a small light core and a short
+       soft glow (no ring: the dot is filled). */
     sprite(color) {
       let sprite = this.sprites.get(color);
       if (!sprite) {
         const size = 32, c = document.createElement("canvas");
         c.width = c.height = size;
         const g = c.getContext("2d");
-        const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-        grad.addColorStop(0, rgba(color, 0.35));
-        grad.addColorStop(0.45, rgba(color, 0.14));
-        grad.addColorStop(1, rgba(color, 0));
-        g.fillStyle = grad;
+        const h = size / 2;
+        const glow = g.createRadialGradient(h, h, 0, h, h, h);
+        glow.addColorStop(0, rgba(color, LOOK.glowAlpha));
+        glow.addColorStop(0.4, rgba(color, LOOK.glowAlpha * 0.45));
+        glow.addColorStop(1, rgba(color, 0));
+        g.fillStyle = glow;
         g.fillRect(0, 0, size, size);
-        g.strokeStyle = rgba(color, 1);
-        g.lineWidth = 2.4;
-        g.beginPath(); g.arc(size / 2, size / 2, size * 0.2, 0, Math.PI * 2); g.stroke();
-        g.fillStyle = "rgba(255,255,255,0.9)";
-        g.beginPath(); g.arc(size / 2, size / 2, size * 0.06, 0, Math.PI * 2); g.fill();
+        const dot = g.createRadialGradient(h, h, 0, h, h, h * LOOK.dotShare);
+        dot.addColorStop(0, "rgba(255,255,255,0.95)");
+        dot.addColorStop(0.35, rgba(color, 1));
+        dot.addColorStop(0.85, rgba(color, 1));
+        dot.addColorStop(1, rgba(color, 0));
+        g.fillStyle = dot;
+        g.beginPath(); g.arc(h, h, h * LOOK.dotShare, 0, Math.PI * 2); g.fill();
         sprite = c;
         this.sprites.set(color, sprite);
       }
@@ -434,15 +440,13 @@
         if (node.kind === "neuron") {
           const radius = (LOOK.node + Math.min(node.degree || 0, LOOK.nodeMax) * LOOK.nodeGrow) * (node === this.hover || node === this._selected ? 1.8 : 1);
           const size = radius * LOOK.glow * px;
-          ctx.globalAlpha = bright ? (node.hollow ? 0.6 : 1) : 0.14;
+          ctx.globalAlpha = bright ? (node.hollow ? 0.7 : 1) : 0.14;
           ctx.drawImage(this.sprite(node.color), node.x - size, node.y - size, size * 2, size * 2);
         } else if (node.kind === "hub") {
-          if ((node.members || 0) < 4 && node !== this.hover) continue;
-          const radius = (2.5 + Math.min(Math.sqrt(node.members || 1) * 0.7, 6)) * px;
-          ctx.globalAlpha = bright ? 0.9 : 0.15;
-          ctx.strokeStyle = node.color;
-          ctx.lineWidth = 1.3 * px;
-          ctx.beginPath(); ctx.arc(node.x, node.y, radius, 0, Math.PI * 2); ctx.stroke();
+          const radius = LOOK.hub + Math.min(Math.sqrt(node.members || 1) * LOOK.hubGrow, LOOK.hubMax);
+          const size = radius * LOOK.glow * px * (node === this.hover ? 1.4 : 1);
+          ctx.globalAlpha = bright ? 1 : 0.15;
+          ctx.drawImage(this.sprite(node.color), node.x - size, node.y - size, size * 2, size * 2);
         } else {
           const s = 4.5 * px;
           ctx.globalAlpha = bright ? 0.95 : 0.25;
@@ -456,24 +460,26 @@
       // The selected entry and projects at work: rings.
       ctx.lineWidth = 1.4 * px;
       if (this._selected) {
-        ctx.globalAlpha = 0.9; ctx.strokeStyle = "#ffffff";
-        ctx.beginPath(); ctx.arc(this._selected.x, this._selected.y, 9 * px, 0, Math.PI * 2); ctx.stroke();
+        const size = 9 * LOOK.glow * px;
+        ctx.globalAlpha = 0.9;
+        ctx.drawImage(this.sprite("#ffffff"), this._selected.x - size, this._selected.y - size, size * 2, size * 2);
       }
       for (const work of this.working.values()) {
         const hub = this.byId.get(work.key);
         if (!hub) continue;
-        ctx.globalAlpha = 0.85; ctx.strokeStyle = work.color || "#ffd479";
-        ctx.setLineDash([3 * px, 3 * px]);
-        ctx.beginPath(); ctx.arc(hub.x, hub.y, 14 * px, 0, Math.PI * 2); ctx.stroke();
-        ctx.setLineDash([]);
+        // A project at work: a larger glow in the agent's colour.
+        const size = 10 * LOOK.glow * px;
+        ctx.globalAlpha = 0.7;
+        ctx.drawImage(this.sprite(work.color || "#ffd479"), hub.x - size, hub.y - size, size * 2, size * 2);
       }
       if (this.rings.length) {
         this.rings = this.rings.filter((ring) => now - ring.born < 1400);
         for (const ring of this.rings) {
           const t = (now - ring.born) / 1400;
-          ctx.globalAlpha = 0.8 * (1 - t);
-          ctx.strokeStyle = ring.color || ring.node.color;
-          ctx.beginPath(); ctx.arc(ring.node.x, ring.node.y, (6 + 22 * t) * px, 0, Math.PI * 2); ctx.stroke();
+          // A new memory or an agent at work: a glow that grows and fades.
+          const size = (4 + 14 * t) * LOOK.glow * px;
+          ctx.globalAlpha = 0.6 * (1 - t);
+          ctx.drawImage(this.sprite(ring.color || ring.node.color), ring.node.x - size, ring.node.y - size, size * 2, size * 2);
         }
       }
 
