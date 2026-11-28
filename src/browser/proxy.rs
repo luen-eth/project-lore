@@ -131,6 +131,7 @@ pub struct Policy {
 pub struct SharedPolicy(RwLock<Arc<Policy>>);
 
 impl SharedPolicy {
+    #[cfg(test)]
     pub fn new(policy: Policy) -> Self {
         Self(RwLock::new(Arc::new(policy)))
     }
