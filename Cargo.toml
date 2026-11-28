@@ -68,6 +68,8 @@ lto = "thin"
 strip = true
 
 [dev-dependencies]
+# Already built (through ssh-key); the SSH tests generate RSA keys with it.
+rand_core = "0.10"
 # The root-only test that prepares a terminal's home without
 # CAP_DAC_OVERRIDE drops that capability in its own thread.
 rustix = { version = "1", features = ["pty", "termios", "process", "fs", "thread"] }

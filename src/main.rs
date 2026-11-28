@@ -17,6 +17,7 @@ mod runner;
 mod runscope;
 mod server;
 mod shutdown;
+mod ssh;
 mod stats;
 mod taskrunner;
 mod toolui;
