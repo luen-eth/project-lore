@@ -131,7 +131,7 @@ pub(crate) struct VaultCaller {
 }
 
 impl VaultCaller {
-    fn writer(&self) -> Writer {
+    pub(crate) fn writer(&self) -> Writer {
         Writer {
             agent: true,
             token_agent: self.agent.clone(),
@@ -139,7 +139,7 @@ impl VaultCaller {
         }
     }
 
-    fn provenance(&self, source: &str) -> Provenance {
+    pub(crate) fn provenance(&self, source: &str) -> Provenance {
         Provenance {
             kind: "agent".into(),
             by: self.label.clone(),
@@ -216,7 +216,7 @@ fn access_allows(db: &Db, file: &VaultFile, agent: &str, actor: &str) -> anyhow:
 }
 
 /// A file named by id (`12`, `#12`) or `folder/name`.
-fn find_file(db: &Db, given: &str) -> anyhow::Result<Option<VaultFile>> {
+pub(crate) fn find_file(db: &Db, given: &str) -> anyhow::Result<Option<VaultFile>> {
     let given = given.trim();
     if let Ok(id) = given.trim_start_matches('#').parse::<i64>() {
         return db.vault_file(id);
@@ -355,7 +355,7 @@ impl Lore {
         })
     }
 
-    fn vault_log(
+    pub(super) fn vault_log(
         &self,
         file_id: Option<i64>,
         version: Option<i64>,
@@ -379,7 +379,7 @@ impl Lore {
     }
 
     /// The folder an agent saves to by default.
-    fn default_folder(&self, caller: &VaultCaller) -> Result<String, String> {
+    pub(super) fn default_folder(&self, caller: &VaultCaller) -> Result<String, String> {
         if let Some(scope) = &caller.scope
             && let Some(task) = scope.task_id
         {

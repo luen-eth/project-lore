@@ -292,6 +292,16 @@ pub const STATUS: &[Status] = &[
         en: ("Running a command on a server…", "Command run"),
     },
     Status {
+        tool: "server_upload",
+        tr: ("Dosya sunucuya kopyalanıyor…", "Dosya sunucuya kopyalandı"),
+        en: ("Copying a file to a server…", "File copied to the server"),
+    },
+    Status {
+        tool: "server_download",
+        tr: ("Dosya sunucudan alınıyor…", "Dosya kasaya alındı"),
+        en: ("Copying a file from a server…", "File saved to the vault"),
+    },
+    Status {
         tool: "vault_files",
         tr: ("Kasa dosyaları listeleniyor…", "Kasa dosyaları listelendi"),
         en: ("Listing vault files…", "Vault files listed"),

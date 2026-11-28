@@ -679,6 +679,573 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ServerUploadArgs {
+    /// Session id returned by `hello` for this chat.
+    pub session_id: String,
+    /// The server's name, as `servers` lists it.
+    pub server: String,
+    /// The vault file: its id or `folder/name` (see `vault_files`).
+    pub file: String,
+    /// A version number; omit for the latest.
+    pub version: Option<i64>,
+    /// Where to write it on the server (at most 4096 bytes).
+    pub path: String,
+    /// Optional octal mode, e.g. `0644`.
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ServerDownloadArgs {
+    /// Session id returned by `hello` for this chat.
+    pub session_id: String,
+    /// The server's name, as `servers` lists it.
+    pub server: String,
+    /// The file to copy from the server.
+    pub path: String,
+    /// The vault file name; default the path's last part.
+    pub name: Option<String>,
+    /// The vault folder; default `agents/<you>`.
+    pub folder: Option<String>,
+    /// What the file is.
+    pub description: Option<String>,
+}
+
+/// A remote path: 1 to 4096 bytes, no NUL.
+fn check_remote_path(path: &str) -> Result<String, String> {
+    if path.is_empty() || path.len() > 4096 {
+        return Err("the path must be 1 to 4096 bytes".into());
+    }
+    if path.contains('\0') {
+        return Err("the path contains a NUL byte".into());
+    }
+    Ok(path.to_string())
+}
+
+/// `0644`, `755`: three or four octal digits.
+fn check_mode(mode: &str) -> Result<String, String> {
+    let mode = mode.trim();
+    if (3..=4).contains(&mode.len()) && mode.chars().all(|c| ('0'..='7').contains(&c)) {
+        Ok(mode.to_string())
+    } else {
+        Err("mode must be three or four octal digits, e.g. 0644".into())
+    }
+}
+
+/// A stream of chunks as an `AsyncRead`, for stdin.
+struct ChunkReader {
+    receiver: tokio::sync::mpsc::Receiver<Result<axum::body::Bytes, std::io::Error>>,
+    pending: axum::body::Bytes,
+}
+
+impl tokio::io::AsyncRead for ChunkReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        loop {
+            if !self.pending.is_empty() {
+                let take = self.pending.len().min(buf.remaining());
+                let chunk = self.pending.split_to(take);
+                buf.put_slice(&chunk);
+                return std::task::Poll::Ready(Ok(()));
+            }
+            match self.receiver.poll_recv(cx) {
+                std::task::Poll::Ready(Some(Ok(chunk))) => self.pending = chunk,
+                std::task::Poll::Ready(Some(Err(error))) => {
+                    return std::task::Poll::Ready(Err(error));
+                }
+                std::task::Poll::Ready(None) => return std::task::Poll::Ready(Ok(())),
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+            }
+        }
+    }
+}
+
+/// The vault side of a server tool's caller.
+fn vault_caller(caller: &Caller) -> super::vaulttools::VaultCaller {
+    super::vaulttools::VaultCaller {
+        agent: caller.agent.clone(),
+        actor: caller.actor.clone(),
+        label: caller.label.clone(),
+        session_id: Some(caller.session_id.clone()),
+        via: caller.via.clone(),
+        scope: None,
+    }
+}
+
+impl Lore {
+    /// `server_upload`: a vault file streamed into `cat > <path>`.
+    pub(super) async fn server_upload_tool(
+        &self,
+        parts: &Parts,
+        args: ServerUploadArgs,
+    ) -> Result<String, String> {
+        let caller = {
+            let (this, parts, id) = (self.clone(), parts.clone(), args.session_id.clone());
+            blocking(move || this.server_caller(&parts, &id)).await?
+        };
+        let guard = {
+            let this = self.clone();
+            blocking(move || Ok(this.call_guard())).await?
+        };
+        let path = check_remote_path(&args.path);
+        let mode = args.mode.as_deref().map(check_mode).transpose();
+        let quoted = ssh::shell_quote(&args.path);
+        let mut command = format!("cat > {quoted}");
+        if let Ok(Some(mode)) = &mode {
+            command.push_str(&format!(" && chmod {mode} {quoted}"));
+        }
+        let config = self.server_vault.config.clone();
+        let record = Record {
+            server_name: clip(args.server.trim(), 64),
+            tool: "server_upload",
+            command: command.clone(),
+            timeout_s: config.max_timeout.as_secs() as i64,
+            ..Default::default()
+        };
+        if let Some(reason) = path.err().or(mode.err()) {
+            let (this, caller, record, guard, logged) = (
+                self.clone(),
+                caller.clone(),
+                record.clone(),
+                guard.clone(),
+                reason.clone(),
+            );
+            let _ = blocking(move || {
+                this.record_server_call(
+                    &caller,
+                    &record,
+                    "error",
+                    None,
+                    &logged,
+                    Duration::ZERO,
+                    &guard,
+                );
+                Ok(())
+            })
+            .await;
+            return Err(reason);
+        }
+        // The server's gates, then the file: the caller must read it.
+        let (server, file, version, record) = {
+            let (this, caller, guard, name, given, wanted) = (
+                self.clone(),
+                caller.clone(),
+                guard.clone(),
+                args.server.clone(),
+                args.file.clone(),
+                args.version,
+            );
+            let mut record = record.clone();
+            blocking(move || {
+                let server = this.server_gate(&caller, &name, &mut record, &guard)?;
+                let vault_caller = vault_caller(&caller);
+                let found = super::vaulttools::find_file(&this.db, &given).map_err(internal)?;
+                let readable = match &found {
+                    Some(file) => super::vaulttools::may_read(&this.db, file, &vault_caller)
+                        .map_err(internal)?,
+                    None => false,
+                };
+                let missing = format!("no vault file {} you may read", clip(given.trim(), 200));
+                let (Some(file), true) = (found, readable) else {
+                    this.record_server_call(
+                        &caller,
+                        &record,
+                        "denied",
+                        None,
+                        &missing,
+                        Duration::ZERO,
+                        &guard,
+                    );
+                    return Err(missing);
+                };
+                record.vault_file_id = Some(file.id);
+                let Some(version) = this.db.vault_version(file.id, wanted).map_err(internal)?
+                else {
+                    this.record_server_call(
+                        &caller,
+                        &record,
+                        "error",
+                        None,
+                        &missing,
+                        Duration::ZERO,
+                        &guard,
+                    );
+                    return Err(missing);
+                };
+                Ok((server, file, version, record))
+            })
+            .await?
+        };
+        let _permits = self.server_slots(&caller, &record, &guard).await?;
+        let Some(key) = self.vault.clone() else {
+            return Err("the vault is not enabled on this server".into());
+        };
+        let reader = {
+            let (this, key, file, version) =
+                (self.clone(), key.clone(), file.clone(), version.clone());
+            blocking(move || {
+                crate::filevault::BlobReader::open(
+                    &this.db,
+                    &key,
+                    &this.file_vault,
+                    &file,
+                    &version,
+                )
+                .map_err(|error| match error {
+                    crate::filevault::ReadError::Missing => {
+                        "content missing: the stored file is not on disk".to_string()
+                    }
+                    crate::filevault::ReadError::Damaged => {
+                        "the stored file is damaged".to_string()
+                    }
+                })
+            })
+            .await?
+        };
+        let (sender, receiver) = tokio::sync::mpsc::channel(4);
+        let mut stream = reader.into_stream();
+        tokio::spawn(async move {
+            use tokio_stream::StreamExt;
+            while let Some(chunk) = stream.next().await {
+                if sender.send(chunk).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let started = Instant::now();
+        let answer = servers::run(
+            &self.db,
+            &key,
+            &self.server_vault,
+            &server,
+            Command {
+                command,
+                stdin: Stdin::Reader(Box::new(ChunkReader {
+                    receiver,
+                    pending: axum::body::Bytes::new(),
+                })),
+                timeout: config.max_timeout,
+                output_cap: 64 * 1024,
+                stdout_sink: None,
+            },
+        )
+        .await;
+        let summary = self
+            .finish_transfer(&caller, &record, &answer, started, &guard)
+            .await;
+        let outcome = answer.map_err(|failure| failure.message)?;
+        let ok = outcome.exit_status == Some(0) && !outcome.timed_out;
+        if ok {
+            let (this, vault_caller, file_id, v, size, target) = (
+                self.clone(),
+                vault_caller(&caller),
+                file.id,
+                version.version,
+                version.size,
+                format!("{}:{}", server.info.name, args.path),
+            );
+            let _ = blocking(move || {
+                this.vault_log(
+                    Some(file_id),
+                    Some(v),
+                    "download",
+                    &vault_caller,
+                    size,
+                    &format!("to {target}"),
+                );
+                Ok(())
+            })
+            .await;
+            return Ok(format!(
+                "Copied {} v{} ({} bytes) to {}:{} ({}).",
+                file.path(),
+                version.version,
+                version.size,
+                server.info.name,
+                args.path,
+                summary
+            ));
+        }
+        let line = format!("{} ({})", server.info.name, servers::address(&server.info));
+        Err(format!(
+            "the copy did not complete:\n{}",
+            Self::clean(
+                &guard,
+                &ssh::render(&line, &outcome, config.max_timeout, 64 * 1024)
+            )
+        ))
+    }
+
+    /// The command-log row of a transfer; answers its status line.
+    async fn finish_transfer(
+        &self,
+        caller: &Caller,
+        record: &Record,
+        answer: &Result<ssh::ExecOutcome, servers::RunError>,
+        started: Instant,
+        guard: &ops::Guard,
+    ) -> String {
+        let copy = match answer {
+            Ok(outcome) => Ok(ssh::ExecOutcome {
+                exit_status: outcome.exit_status,
+                exit_signal: outcome.exit_signal.clone(),
+                stdout_bytes: outcome.stdout_bytes,
+                stderr_bytes: outcome.stderr_bytes,
+                timed_out: outcome.timed_out,
+                duration: outcome.duration,
+                sink_error: outcome.sink_error.clone(),
+                ..Default::default()
+            }),
+            Err(failure) => Err(servers::RunError {
+                message: failure.message.clone(),
+                mismatch: failure.mismatch,
+            }),
+        };
+        let summary = match &copy {
+            Ok(outcome) => match outcome.exit_status {
+                Some(code) => format!("exit {code}, {:.2} s", outcome.duration.as_secs_f64()),
+                None => "no exit status".into(),
+            },
+            Err(_) => String::new(),
+        };
+        let (this, caller, record, guard) =
+            (self.clone(), caller.clone(), record.clone(), guard.clone());
+        let _ = blocking(move || {
+            this.after_run(&caller, &record, &copy, started, &guard);
+            Ok(())
+        })
+        .await;
+        summary
+    }
+
+    /// `server_download`: `cat -- <path>` streamed into a new encrypted
+    /// vault version, kept only on exit 0 within the limits.
+    pub(super) async fn server_download_tool(
+        &self,
+        parts: &Parts,
+        args: ServerDownloadArgs,
+    ) -> Result<String, String> {
+        let caller = {
+            let (this, parts, id) = (self.clone(), parts.clone(), args.session_id.clone());
+            blocking(move || this.server_caller(&parts, &id)).await?
+        };
+        let guard = {
+            let this = self.clone();
+            blocking(move || Ok(this.call_guard())).await?
+        };
+        let config = self.server_vault.config.clone();
+        let command = format!("cat -- {}", ssh::shell_quote(&args.path));
+        let mut record = Record {
+            server_name: clip(args.server.trim(), 64),
+            tool: "server_download",
+            command: command.clone(),
+            timeout_s: config.max_timeout.as_secs() as i64,
+            ..Default::default()
+        };
+        let vault_side = vault_caller(&caller);
+        // The request: the path, the name and the folder.
+        let checked = check_remote_path(&args.path).and_then(|_| {
+            let base = args
+                .path
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let name = crate::filevault::check_name(args.name.as_deref().unwrap_or(&base))?;
+            Ok(name)
+        });
+        let name = match checked {
+            Ok(name) => name,
+            Err(reason) => {
+                let (this, caller, record, guard, logged) = (
+                    self.clone(),
+                    caller.clone(),
+                    record.clone(),
+                    guard.clone(),
+                    reason.clone(),
+                );
+                let _ = blocking(move || {
+                    this.record_server_call(
+                        &caller,
+                        &record,
+                        "error",
+                        None,
+                        &logged,
+                        Duration::ZERO,
+                        &guard,
+                    );
+                    Ok(())
+                })
+                .await;
+                return Err(reason);
+            }
+        };
+        let (server, folder, name, notice, record) = {
+            let (this, caller, guard, server_name, vault_side) = (
+                self.clone(),
+                caller.clone(),
+                guard.clone(),
+                args.server.clone(),
+                vault_side.clone(),
+            );
+            let folder_arg = args.folder.clone();
+            blocking(move || {
+                let server = this.server_gate(&caller, &server_name, &mut record, &guard)?;
+                let folder = match &folder_arg {
+                    Some(folder) => crate::filevault::check_folder(folder)?,
+                    None => this.default_folder(&vault_side)?,
+                };
+                crate::filevault::check_room(&this.db, &this.file_vault, &vault_side.writer(), 0)
+                    .map_err(|error| error.message())?;
+                let (name, notice) = super::vaulttools::place(
+                    &this.db,
+                    &this.file_vault,
+                    &vault_side,
+                    &folder,
+                    &name,
+                )
+                .map_err(internal)?;
+                Ok((server, folder, name, notice, record))
+            })
+            .await?
+        };
+        let _permits = self.server_slots(&caller, &record, &guard).await?;
+        let Some(key) = self.vault.clone() else {
+            return Err("the vault is not enabled on this server".into());
+        };
+        // The vault's limit for this agent: room left in its quota, the
+        // total and the per-file limit.
+        let max = {
+            let (this, writer) = (self.clone(), vault_side.writer());
+            blocking(move || {
+                let c = &this.file_vault.config;
+                let total = this.db.vault_usage_total().map_err(internal)? as u64;
+                let mine = this
+                    .db
+                    .vault_usage_agent(&writer.token_agent)
+                    .map_err(internal)? as u64;
+                Ok(c.agent_file_max
+                    .min(c.quota.saturating_sub(total))
+                    .min(c.agent_quota.saturating_sub(mine)))
+            })
+            .await?
+        };
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let writer_task = {
+            let (db, name) = (self.db.clone(), name.clone());
+            tokio::task::spawn_blocking(
+                move || -> Result<crate::filevault::BlobWriter, crate::filevault::SaveError> {
+                    let mut writer = crate::filevault::BlobWriter::new(&db, &name, max)?;
+                    while let Some(chunk) = receiver.blocking_recv() {
+                        writer.write(&chunk)?;
+                    }
+                    Ok(writer)
+                },
+            )
+        };
+        let counted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let sink_count = counted.clone();
+        let sink: ssh::StdoutSink = Box::new(move |data: &[u8]| {
+            let total = sink_count
+                .fetch_add(data.len() as u64, std::sync::atomic::Ordering::SeqCst)
+                + data.len() as u64;
+            if total > max {
+                return Err(format!(
+                    "the file is larger than the {} bytes the vault allows you here",
+                    max
+                ));
+            }
+            sender
+                .send(data.to_vec())
+                .map_err(|_| "storing failed".to_string())
+        });
+        let started = Instant::now();
+        let answer = servers::run(
+            &self.db,
+            &key,
+            &self.server_vault,
+            &server,
+            Command {
+                command,
+                stdin: Stdin::None,
+                timeout: config.max_timeout,
+                output_cap: 64 * 1024,
+                stdout_sink: Some(sink),
+            },
+        )
+        .await;
+        let summary = self
+            .finish_transfer(&caller, &record, &answer, started, &guard)
+            .await;
+        let writer = writer_task
+            .await
+            .map_err(|error| format!("internal error: {error}"))?;
+        let outcome = answer.map_err(|failure| failure.message)?;
+        let line = format!("{} ({})", server.info.name, servers::address(&server.info));
+        if outcome.exit_status != Some(0) || outcome.timed_out || outcome.sink_error.is_some() {
+            drop(writer);
+            let mut text = String::from("nothing was saved");
+            if let Some(reason) = &outcome.sink_error {
+                text.push_str(&format!(": {reason}"));
+            }
+            return Err(format!(
+                "{text}\n{}",
+                Self::clean(
+                    &guard,
+                    &ssh::render(&line, &outcome, config.max_timeout, 64 * 1024)
+                )
+            ));
+        }
+        let writer = writer.map_err(|error| error.message())?;
+        let meta = crate::filevault::VersionMeta {
+            folder: folder.clone(),
+            name: name.clone(),
+            description: args
+                .description
+                .as_deref()
+                .map(|d| d.trim().chars().take(2000).collect()),
+            tags: None,
+            provenance: vault_side
+                .provenance(&format!("server:{}:{}", server.info.name, args.path)),
+            content_type: None,
+        };
+        let size = counted.load(std::sync::atomic::Ordering::SeqCst) as i64;
+        let saved = {
+            let (this, key, guard, meta) = (self.clone(), key.clone(), guard.clone(), meta.clone());
+            blocking(move || {
+                let written = writer
+                    .finish(None, &guard)
+                    .map_err(|error| error.message())?;
+                crate::filevault::commit(&this.db, &key, &this.file_vault, written, &meta)
+                    .map_err(|error| error.message())
+            })
+            .await?
+        };
+        let this = self.clone();
+        let (vault_side2, folder2, name2) = (vault_side.clone(), folder.clone(), name.clone());
+        let text = blocking(move || {
+            Ok(this.saved_answer(
+                &vault_side2,
+                &saved,
+                &folder2,
+                &name2,
+                size,
+                notice,
+                "server",
+            ))
+        })
+        .await?;
+        Ok(format!(
+            "{text}\nCopied from {}:{} ({summary}).",
+            server.info.name, args.path
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1293,6 +1860,213 @@ mod tests {
                 .await
                 .unwrap_err(),
             "the vault is not enabled on this server"
+        );
+    }
+
+    /// The test lore with a file vault that has room.
+    fn with_files(lore: Lore, agent_file_max: Option<u64>) -> Lore {
+        let mut config = crate::filevault::FileConfig::default();
+        if let Some(max) = agent_file_max {
+            config.agent_file_max = max;
+        }
+        let files = crate::filevault::FileVault::new(config);
+        *files.free_space.lock().unwrap() = Some(u64::MAX / 2);
+        lore.with_file_vault(std::sync::Arc::new(files))
+    }
+
+    #[tokio::test]
+    async fn files_go_to_servers_and_come_back_into_the_vault() {
+        let lore = with_files(test_lore("transfer", Some(key())), Some(1000));
+        lore.db.set_ops_enabled(true).unwrap();
+        let client = ed25519(70);
+        let server = sshd(&client, 71).await;
+        let id = add_server(&lore, "web-1", &client, &server);
+        let session = hello(&lore, "codex").await;
+        // An owner's file.
+        let saved = crate::filevault::save_bytes(
+            &lore.db,
+            &key(),
+            &lore.file_vault,
+            &ops::Guard::default(),
+            &crate::filevault::Writer::default(),
+            &crate::filevault::VersionMeta {
+                folder: "deploy".into(),
+                name: "app.conf".into(),
+                description: None,
+                tags: None,
+                provenance: crate::db::Provenance {
+                    kind: "user".into(),
+                    by: "admin".into(),
+                    via: "admin".into(),
+                    source: "upload".into(),
+                    ..Default::default()
+                },
+                content_type: None,
+            },
+            b"listen 80;\n",
+        )
+        .unwrap();
+        let upload = |value: serde_json::Value| {
+            let (lore, session) = (lore.clone(), session.clone());
+            async move {
+                let mut value = value;
+                value["session_id"] = json!(session);
+                lore.server_upload_tool(&parts_of("codex"), serde_json::from_value(value).unwrap())
+                    .await
+            }
+        };
+        let path = "/etc/app dir/it's $(here).conf";
+        // No access to the server: refused like an unknown one.
+        let refused = upload(json!({"server": "web-1", "file": "deploy/app.conf", "path": path}))
+            .await
+            .unwrap_err();
+        assert_eq!(refused, "no server named web-1");
+        lore.db
+            .set_server_level(id, "codex", "full", "admin")
+            .unwrap();
+        assert_eq!(
+            upload(
+                json!({"server": "web-1", "file": "deploy/app.conf", "path": path, "mode": "9"})
+            )
+            .await
+            .unwrap_err(),
+            "mode must be three or four octal digits, e.g. 0644"
+        );
+        let done = upload(
+            json!({"server": "web-1", "file": "deploy/app.conf", "path": path, "mode": "0644"}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            done.starts_with("Copied deploy/app.conf v1 (11 bytes) to web-1:"),
+            "{done}"
+        );
+        // The path reached the server literally, quoted the POSIX way.
+        assert_eq!(
+            server.files.lock().unwrap().get(path).map(Vec::as_slice),
+            Some(b"listen 80;\n".as_slice())
+        );
+        assert!(server.seen().iter().any(|e| e
+            == &format!(
+                "exec cat > {q} && chmod 0644 {q}",
+                q = ssh::shell_quote(path)
+            )));
+        // A file the caller may not read.
+        lore.db
+            .update_vault_file(
+                saved.file_id(),
+                &crate::db::FileEdit {
+                    agent_access: Some("none".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let refused =
+            upload(json!({"server": "web-1", "file": saved.file_id().to_string(), "path": "/x"}))
+                .await
+                .unwrap_err();
+        assert!(refused.starts_with("no vault file"), "{refused}");
+
+        // Back from the server: kept on exit 0, with its provenance.
+        let download = |value: serde_json::Value| {
+            let (lore, session) = (lore.clone(), session.clone());
+            async move {
+                let mut value = value;
+                value["session_id"] = json!(session);
+                lore.server_download_tool(
+                    &parts_of("codex"),
+                    serde_json::from_value(value).unwrap(),
+                )
+                .await
+            }
+        };
+        let got = download(json!({"server": "web-1", "path": path}))
+            .await
+            .unwrap();
+        assert!(
+            got.starts_with("Saved agents/codex/it's $(here).conf v1"),
+            "{got}"
+        );
+        let file = lore
+            .db
+            .vault_file_at("agents/codex", "it's $(here).conf")
+            .unwrap()
+            .unwrap();
+        let version = lore.db.vault_version(file.id, None).unwrap().unwrap();
+        assert_eq!(version.source, format!("server:web-1:{path}"));
+        assert_eq!(
+            (version.created_kind.as_str(), version.token_agent.as_str()),
+            ("agent", "codex")
+        );
+        assert_eq!(
+            crate::filevault::provenance_line(&version),
+            format!("copied from web-1:{path} by codex")
+        );
+        // A missing file: exit 1, nothing saved.
+        let missing = download(json!({"server": "web-1", "path": "/nope", "name": "nope.txt"}))
+            .await
+            .unwrap_err();
+        assert!(
+            missing.starts_with("nothing was saved") && missing.contains("No such file"),
+            "{missing}"
+        );
+        assert!(
+            lore.db
+                .vault_file_at("agents/codex", "nope.txt")
+                .unwrap()
+                .is_none()
+        );
+        // Larger than the agent may save: aborted, no blob, no temporary file.
+        server
+            .files
+            .lock()
+            .unwrap()
+            .insert("/big".into(), vec![b'x'; 5000]);
+        let big = download(json!({"server": "web-1", "path": "/big"}))
+            .await
+            .unwrap_err();
+        assert!(big.contains("larger than the 1000 bytes"), "{big}");
+        assert!(
+            lore.db
+                .vault_file_at("agents/codex", "big")
+                .unwrap()
+                .is_none()
+        );
+        let leftovers = std::fs::read_dir(lore.db.data_dir())
+            .unwrap()
+            .flatten()
+            .filter(|i| i.file_name().to_string_lossy().contains("vaultput"))
+            .count();
+        assert_eq!(leftovers, 0);
+        assert!(
+            crate::filevault::orphans(&lore.db, &lore.file_vault)
+                .unwrap()
+                .orphans
+                .is_empty()
+        );
+        // Every call is in the command log, with the file id for uploads.
+        let log = lore
+            .db
+            .server_commands(&crate::db::CommandFilter {
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(log.iter().any(|r| r.tool == "server_upload"
+            && r.outcome == "ok"
+            && r.vault_file_id == Some(saved.file_id())));
+        assert!(
+            log.iter()
+                .any(|r| r.tool == "server_download" && r.outcome == "ok")
+        );
+        assert_eq!(
+            lore.db
+                .ops_log(50)
+                .unwrap()
+                .iter()
+                .filter(|r| r.method == "PUT")
+                .count(),
+            4
         );
     }
 }
