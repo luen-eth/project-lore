@@ -80,6 +80,18 @@ services:
       LORE_RUNNER_BIND: ${LORE_RUNNER_BIND:-${LORE_AGENT_IP_CLAUDE:-172.31.250.2}:8081,${LORE_AGENT_IP_CODEX:-172.31.250.18}:8081,${LORE_AGENT_IP_DEEPSEEK:-172.31.250.34}:8081,${LORE_AGENT_IP_OPENCODE:-172.31.250.50}:8081}
       # Where the agents' runs reach lore's MCP endpoint and git proxy.
       LORE_RUNNER_LORE_URL: ${LORE_RUNNER_LORE_URL:-http://lore:8081}
+      # The agent browser (off without LORE_BROWSER_TOKEN): browser-host's
+      # address, the shared secret, and lore's proxy for the browser at
+      # its fixed address on the browser network.
+      LORE_BROWSER_URL: ${LORE_BROWSER_URL:-ws://browser:9300/host}
+      LORE_BROWSER_TOKEN: ${LORE_BROWSER_TOKEN:-}
+      LORE_BROWSER_PROXY_BIND: ${LORE_BROWSER_IP_LORE:-172.31.250.66}:3128
+      LORE_BROWSER_SUBNET: ${LORE_BROWSER_SUBNET:-172.31.250.64/28}
+      LORE_BROWSER_DENY: ${LORE_BROWSER_DENY:-}
+      LORE_BROWSER_IDLE_SECONDS: ${LORE_BROWSER_IDLE_SECONDS:-300}
+      LORE_BROWSER_MAX_MINUTES: ${LORE_BROWSER_MAX_MINUTES:-60}
+      LORE_BROWSER_LOG_DAYS: ${LORE_BROWSER_LOG_DAYS:-90}
+      LORE_BROWSER_SERVER_IP: ${LORE_BROWSER_SERVER_IP:-}
     networks:
       default:
       agent-claude:
@@ -90,6 +102,8 @@ services:
         ipv4_address: ${LORE_AGENT_IP_DEEPSEEK:-172.31.250.34}
       agent-opencode:
         ipv4_address: ${LORE_AGENT_IP_OPENCODE:-172.31.250.50}
+      browser:
+        ipv4_address: ${LORE_BROWSER_IP_LORE:-172.31.250.66}
 
   # The agents' only way out: `lore proxy`, HTTPS (CONNECT) to the hosts on
   # its allowlist, never to a private, loopback or link-local address; at
@@ -214,6 +228,41 @@ services:
     networks:
       - agent-opencode
 
+  # The agent browser: headless Chrome, started by `lore browser-host` only
+  # while an agent (or the owner) holds it. Its one network is internal and
+  # shared with lore alone; every request leaves through lore's proxy for
+  # the browser (the owner's allowlist). Nothing is mounted. Chrome's own
+  # sandbox needs namespaces Docker's seccomp profile refuses, so it runs
+  # with --no-sandbox, as nobody, without capabilities, on a read-only root
+  # with a noexec /tmp, under memory and process caps.
+  browser:
+    build:
+      context: .
+      dockerfile: Dockerfile.browser
+    image: project-lore-browser:latest
+    restart: unless-stopped
+    init: true
+    depends_on:
+      - lore
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777,nosuid,nodev,noexec
+    cpus: ${LORE_BROWSER_CPUS:-1.5}
+    mem_limit: ${LORE_BROWSER_MEMORY:-1g}
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      # Empty: the container idles and logs one line.
+      LORE_BROWSER_TOKEN: ${LORE_BROWSER_TOKEN:-}
+      LORE_BROWSER_LORE_IP: ${LORE_BROWSER_IP_LORE:-172.31.250.66}
+      LORE_BROWSER_PROXY: http://${LORE_BROWSER_IP_LORE:-172.31.250.66}:3128
+      LORE_BROWSER_LOW_MEMORY: ${LORE_BROWSER_LOW_MEMORY:-}
+    networks:
+      - browser
+
 networks:
   default:
   egress:
@@ -244,6 +293,14 @@ networks:
       config:
         - subnet: ${LORE_AGENT_SUBNET_OPENCODE:-172.31.250.48/28}
           ip_range: ${LORE_AGENT_RANGE_OPENCODE:-172.31.250.56/29}
+
+  # The agent browser's network: lore and the browser only, no route out.
+  browser:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${LORE_BROWSER_SUBNET:-172.31.250.64/28}
+          ip_range: ${LORE_BROWSER_RANGE:-172.31.250.72/29}
 
 volumes:
   lore-data:
