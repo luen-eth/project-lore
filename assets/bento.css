@@ -575,7 +575,8 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   .recent-projects li { grid-template-columns: 10px minmax(0, 1fr) auto; }
   .recent-projects li .agent-chip { display: none; }
   .bento > .feed:not(.open) { position: relative; top: auto; bottom: auto; left: auto; right: auto; padding: 0; border: 1px solid var(--card-edge); border-radius: var(--radius); background: var(--panel-solid); }
-  #app.view-graph #card-graph { top: var(--top-h); bottom: var(--tab-h); left: 0; right: 0; border-radius: 0; }
+  #app.view-graph #card-graph { top: var(--top-h); bottom: var(--tab-h); left: 0; right: 0; height: auto; border-radius: 0; }
+  .bento > #feed.open { height: auto; contain: none; border-radius: 0; border: 0; z-index: 6; }
   #side.open, .view-sheet { top: var(--top-h); bottom: var(--tab-h); left: 0; right: 0; border-radius: 0; border: 0; }
   #side.open { display: flex; padding: 14px var(--gutter-r) 20px var(--gutter-l); }
   .view-sheet { padding: 14px var(--gutter-r) 20px var(--gutter-l); background: var(--bg); }
