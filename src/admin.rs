@@ -4237,6 +4237,12 @@ async fn save_permission(
     }
     let provider = if form.provider.trim().eq_ignore_ascii_case(mail::ID) {
         mail::ID
+    } else if form
+        .provider
+        .trim()
+        .eq_ignore_ascii_case(db::BROWSER_PROVIDER)
+    {
+        db::BROWSER_PROVIDER
     } else {
         match ops::Provider::find(&form.provider) {
             Some(provider) => provider.id,
@@ -4244,7 +4250,12 @@ async fn save_permission(
         }
     };
     let mut level = form.level.trim().to_lowercase();
-    if provider == mail::ID {
+    if provider == db::BROWSER_PROVIDER {
+        // The agent browser knows off and full.
+        if !["off", "full"].contains(&level.as_str()) {
+            return bad_request("the browser level must be one of: off, full");
+        }
+    } else if provider == mail::ID {
         // The mailbox is read-only: `full` means read.
         if level == "full" {
             level = "read".into();

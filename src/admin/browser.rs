@@ -97,14 +97,12 @@ pub(super) fn routes() -> Router<Arc<Admin>> {
         .route("/admin/api/browser/live", get(live))
 }
 
-fn browser_of(admin: &Admin) -> Result<Arc<Browser>, Response> {
-    admin.browser.clone().ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "the agent browser is not part of this lore" })),
-        )
-            .into_response()
-    })
+fn no_browser() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "the agent browser is not part of this lore" })),
+    )
+        .into_response()
 }
 
 fn owner(me: &SignedIn) -> String {
@@ -149,9 +147,8 @@ fn pattern_warnings(pattern: &str, resolve_cidr: Option<&str>) -> Vec<String> {
 
 /// `GET /admin/api/browser`: state, allowlist, deny list, last sessions.
 async fn state(State(admin): State<Arc<Admin>>, headers: HeaderMap) -> Response {
-    let browser = match browser_of(&admin) {
-        Ok(browser) => browser,
-        Err(response) => return response,
+    let Some(browser) = admin.browser.clone() else {
+        return no_browser();
     };
     // The host this page is served on is lore: never opened.
     if let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) {
@@ -239,9 +236,8 @@ async fn settings(
     Extension(me): Extension<SignedIn>,
     Json(form): Json<SettingsForm>,
 ) -> Response {
-    let browser = match browser_of(&admin) {
-        Ok(browser) => browser,
-        Err(response) => return response,
+    let Some(browser) = admin.browser.clone() else {
+        return no_browser();
     };
     if let Some(Some(idle)) = form.idle_seconds
         && idle != 0
@@ -312,9 +308,8 @@ async fn add_allow(
     Extension(me): Extension<SignedIn>,
     Json(form): Json<AllowForm>,
 ) -> Response {
-    let browser = match browser_of(&admin) {
-        Ok(browser) => browser,
-        Err(response) => return response,
+    let Some(browser) = admin.browser.clone() else {
+        return no_browser();
     };
     let pattern = match proxy::validate_pattern(&form.pattern) {
         Ok(pattern) => pattern,
@@ -393,9 +388,8 @@ async fn remove_allow(
     Extension(me): Extension<SignedIn>,
     Path(id): Path<i64>,
 ) -> Response {
-    let browser = match browser_of(&admin) {
-        Ok(browser) => browser,
-        Err(response) => return response,
+    let Some(browser) = admin.browser.clone() else {
+        return no_browser();
     };
     let db = admin.db.clone();
     match tokio::task::spawn_blocking(move || db.remove_browser_allow(id)).await {
@@ -417,27 +411,26 @@ async fn remove_allow(
 }
 
 async fn release(State(admin): State<Arc<Admin>>, Extension(me): Extension<SignedIn>) -> Response {
-    match browser_of(&admin) {
-        Ok(browser) => {
+    match admin.browser.clone() {
+        Some(browser) => {
             Json(json!({ "released": browser.owner_release(&me.username, false) })).into_response()
         }
-        Err(response) => response,
+        None => no_browser(),
     }
 }
 
 async fn stop(State(admin): State<Arc<Admin>>, Extension(me): Extension<SignedIn>) -> Response {
-    match browser_of(&admin) {
-        Ok(browser) => {
+    match admin.browser.clone() {
+        Some(browser) => {
             Json(json!({ "released": browser.owner_release(&me.username, true) })).into_response()
         }
-        Err(response) => response,
+        None => no_browser(),
     }
 }
 
 async fn open(State(admin): State<Arc<Admin>>, Extension(me): Extension<SignedIn>) -> Response {
-    let browser = match browser_of(&admin) {
-        Ok(browser) => browser,
-        Err(response) => return response,
+    let Some(browser) = admin.browser.clone() else {
+        return no_browser();
     };
     if !admin.db.browser_enabled().unwrap_or(false) {
         return bad_request("the browser is switched off (Browser panel)");
@@ -455,9 +448,8 @@ async fn live(
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    let browser = match browser_of(&admin) {
-        Ok(browser) => browser,
-        Err(response) => return response,
+    let Some(browser) = admin.browser.clone() else {
+        return no_browser();
     };
     if !builtin::same_origin(&headers) {
         return forbidden("the live view opens only from this lore's own admin page");
@@ -538,6 +530,317 @@ async fn live_relay(
                     let _ = send_within(&mut socket, WsMessage::text(json!({"type": "error", "message": why}).to_string())).await;
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::{BrowserConfig, Caller, cdp::fake};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+
+    async fn serve(name: &str) -> (String, Arc<Browser>, fake::Fake, Db) {
+        let dir =
+            std::env::temp_dir().join(format!("lore-admin-browser-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir.join("lore.db")).unwrap();
+        db.add_user(&crate::db::NewUser {
+            username: "writer".into(),
+            email: None,
+            password_hash: crate::users::hash_password("writer-password").unwrap(),
+            permissions: crate::users::Perms::parse(&["write"]).unwrap(),
+            created_by: "admin".into(),
+        })
+        .unwrap();
+        let fake = fake::start(crate::browser::tests::chrome()).await;
+        let browser = Browser::new(
+            db.clone(),
+            BrowserConfig {
+                url: fake.url.clone(),
+                token: Some("t".repeat(32)),
+                proxy_bind: None,
+                subnet: None,
+                idle: Duration::from_secs(300),
+                max: Duration::from_secs(3600),
+                extra_deny: Vec::new(),
+                log_days: 0,
+                watch_every: Duration::from_secs(60),
+            },
+            crate::events::Events::new(),
+            Vec::new(),
+            vec!["data.luen.casa".into()],
+        );
+        let admin = Admin::new(
+            db.clone(),
+            "admin-password-long".into(),
+            None,
+            None,
+            false,
+            Vec::new(),
+            None,
+            0.8,
+            crate::events::Events::new(),
+            crate::embed::Embedder::disabled(),
+            12,
+            None,
+            crate::ops::Guard::default(),
+        )
+        .with_browser(browser.clone());
+        let router = super::super::router(Arc::new(admin));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        (base, browser, fake, db)
+    }
+
+    async fn sign_in(http: &reqwest::Client, base: &str, user: &str, password: &str) -> String {
+        let response = http
+            .post(format!("{base}/admin/api/login"))
+            .json(&json!({ "username": user, "password": password }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        cookie.split(';').next().unwrap().to_string()
+    }
+
+    async fn live(
+        base: &str,
+        cookie: &str,
+        origin: Option<&str>,
+    ) -> Result<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        u16,
+    > {
+        let mut request = format!(
+            "{}/admin/api/browser/live",
+            base.replace("http://", "ws://")
+        )
+        .into_client_request()
+        .unwrap();
+        request
+            .headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert(header::ORIGIN, origin.parse().unwrap());
+        }
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((socket, _)) => Ok(socket),
+            Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    async fn next_state(
+        socket: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        want: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(Ok(tungstenite::Message::Text(text))) = socket.next().await {
+                    let value: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                    if want(&value) {
+                        return value;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the state came")
+    }
+
+    #[tokio::test]
+    async fn the_panel_s_api_and_the_live_view_need_agents() {
+        let (base, browser, fake, _db) = serve("api").await;
+        let http = reqwest::Client::new();
+        let admin = sign_in(&http, &base, "admin", "admin-password-long").await;
+        let writer = sign_in(&http, &base, "writer", "writer-password").await;
+        let state: serde_json::Value = http
+            .get(format!("{base}/admin/api/browser"))
+            .header(header::COOKIE, &writer)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(state["state"]["configured"], true);
+        assert!(
+            state["deny"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["pattern"] == "data.luen.casa")
+        );
+        let add = |cookie: &str, body: serde_json::Value| {
+            http.post(format!("{base}/admin/api/browser/allow"))
+                .header(header::COOKIE, cookie.to_string())
+                .json(&body)
+        };
+        assert_eq!(
+            add(&writer, json!({"pattern": "app.test"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        for bad in [
+            json!({"pattern": "*"}),
+            json!({"pattern": ".com"}),
+            json!({"pattern": "1.2.3.4"}),
+            json!({"pattern": "data.luen.casa"}),
+            json!({"pattern": "x.test", "private_cidr": "8.8.8.0/24"}),
+            json!({"pattern": "x.test", "private_cidr": "127.0.0.0/8"}),
+            json!({"pattern": "x.test", "resolve_cidr": "10.0.0.0/8"}),
+            json!({"pattern": "x.test", "ports": "0"}),
+        ] {
+            assert_eq!(
+                add(&admin, bad.clone()).send().await.unwrap().status(),
+                400,
+                "{bad}"
+            );
+        }
+        let added: serde_json::Value = add(&admin, json!({"pattern": "*-1-2-3-4.sslip.io"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            added["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("wildcard DNS"),
+            "{added}"
+        );
+        let added: serde_json::Value = add(&admin, json!({"pattern": "app.test", "ports": "443"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(added["entry"]["ports"], "443");
+        // The new entry applies at once.
+        assert!(browser.check_url("https://app.test/").is_ok());
+
+        // The live view: agents and the page's own origin.
+        assert_eq!(live(&base, &writer, Some(&base)).await.err(), Some(403));
+        assert_eq!(live(&base, &admin, None).await.err(), Some(403));
+        assert_eq!(
+            live(&base, &admin, Some("http://evil.test")).await.err(),
+            Some(403)
+        );
+        let mut socket = live(&base, &admin, Some(&base)).await.unwrap();
+        next_state(&mut socket, |s| s["running"] == false).await;
+        let agent = Caller {
+            token_agent: "claude-builtin".into(),
+            acting_as: "claude-builtin".into(),
+            session_id: Some("s_1".into()),
+            run_id: None,
+        };
+        browser
+            .open(&agent, "https://app.test/", 1280, 800)
+            .await
+            .unwrap();
+        next_state(&mut socket, |s| s["holder"] == "claude-builtin").await;
+        // The viewer started the screencast.
+        assert!(!fake.sent_of("Page.startScreencast").is_empty());
+        // Input before Take control is ignored.
+        let mouse = json!({"t": "mouse", "a": "down", "x": 5, "y": 6}).to_string();
+        socket
+            .send(tungstenite::Message::text(mouse.clone()))
+            .await
+            .unwrap();
+        socket
+            .send(tungstenite::Message::text(json!({"t": "take"}).to_string()))
+            .await
+            .unwrap();
+        next_state(&mut socket, |s| s["controller"] == "owner:admin").await;
+        socket
+            .send(tungstenite::Message::text(mouse))
+            .await
+            .unwrap();
+        for _ in 0..50 {
+            if !fake.sent_of("Input.dispatchMouseEvent").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let clicks = fake.sent_of("Input.dispatchMouseEvent");
+        assert_eq!(clicks.len(), 1, "{clicks:?}");
+        assert_eq!(clicks[0]["params"]["x"], 5.0);
+        // The agent waits meanwhile.
+        assert!(
+            browser
+                .click(&agent, crate::browser::ClickTarget::Point(1.0, 1.0))
+                .await
+                .is_err()
+        );
+        // At most 60 messages a second are taken.
+        for _ in 0..100 {
+            socket
+                .send(tungstenite::Message::text(
+                    json!({"t": "text", "s": "a"}).to_string(),
+                ))
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let typed = fake.sent_of("Input.insertText").len();
+        assert!((1..=60).contains(&typed), "{typed}");
+        // Release from the page's API.
+        let released: serde_json::Value = http
+            .post(format!("{base}/admin/api/browser/release"))
+            .header(header::COOKIE, &admin)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(released["released"], true);
+        next_state(&mut socket, |s| s["holder"].is_null()).await;
+        let events: serde_json::Value = http
+            .get(format!("{base}/admin/api/browser/events"))
+            .header(header::COOKIE, &writer)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let tools: Vec<&str> = events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["tool"].as_str())
+            .collect();
+        for tool in [
+            "allow_changed",
+            "browser_open",
+            "owner_take",
+            "owner_release",
+        ] {
+            assert!(tools.contains(&tool), "{tool}: {tools:?}");
         }
     }
 }

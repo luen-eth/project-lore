@@ -412,6 +412,10 @@ fn memory(cgroup: &Path) -> Option<(u64, Option<u64>)> {
     Some((current, max))
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "the handshake callback's signature is tungstenite's"
+)]
 async fn session(stream: TcpStream, host: &Host) -> Result<()> {
     let token = host.config.token.clone();
     let callback =

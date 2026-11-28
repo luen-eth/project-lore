@@ -9249,6 +9249,10 @@ mod tests {
             sorted(open_world),
             sorted(vec![
                 "ask",
+                // The browser's actions reach the owner's allowed sites.
+                "browser_click",
+                "browser_open",
+                "browser_type",
                 "cloudflare",
                 "delegate",
                 "dokploy",

@@ -1767,10 +1767,10 @@ impl Browser {
                 browser.watch().await;
                 rounds += 1;
                 // The deny list follows the stored integrations.
-                if rounds % 12 == 0 {
+                if rounds.is_multiple_of(12) {
                     browser.refresh_policy();
                 }
-                if rounds % (17_280) == 1 && browser.config.log_days > 0 {
+                if rounds % 17_280 == 1 && browser.config.log_days > 0 {
                     let db = browser.db.clone();
                     let days = browser.config.log_days;
                     let _ =
