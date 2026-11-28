@@ -23,6 +23,8 @@ mod signin;
 pub use signin::*;
 mod vaults;
 pub use vaults::*;
+mod databases;
+pub use databases::*;
 
 pub const KINDS: &[&str] = &["update", "decision", "bug", "note", "todo"];
 
@@ -395,8 +397,10 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// server vault (`servers`, `server_access`, `server_commands`) and the
 /// file vault (`vault_files`, `vault_file_versions`, `vault_file_agents`,
 /// `vault_links`, `vault_log`, `task_vault_files`); an older binary
-/// ignores them.
-pub const SCHEMA_VERSION: i64 = 11;
+/// ignores them. 12: reserved for the shared browser branch. 13: brokered
+/// database access (`db_connections`, `db_access`, `db_queries`, see
+/// `db/databases.rs`); an older binary ignores them.
+pub const SCHEMA_VERSION: i64 = DATABASES_SCHEMA_VERSION;
 
 /// Columns every database lore ever created has in `entries`: a full
 /// backup without them is not a lore database.
@@ -4976,6 +4980,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(builtin::SCHEMA)?;
     conn.execute_batch(signin::SCHEMA)?;
     conn.execute_batch(vaults::SCHEMA)?;
+    databases::migrate(conn)?;
     add_missing_columns(conn)?;
     migrate_fts(conn)?;
     // A database from before the registry: every agent it has seen gets a

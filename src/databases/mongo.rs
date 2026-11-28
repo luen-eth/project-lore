@@ -1,0 +1,766 @@
+//! MongoDB through lore's own small client: OP_MSG (MongoDB 3.6+) over a
+//! socket lore opened after the address rule, SCRAM-SHA-256 or SCRAM-SHA-1
+//! sign-in, the bson crate for documents and Extended JSON.
+//!
+//! lore builds every command itself, so an agent never sends a raw
+//! command. Read level allows `find`, `aggregate` (no `$out` or `$merge`
+//! stage at any depth), `count` and `distinct`, and the schema reads
+//! (`listDatabases`, `listCollections`, a small sample, `collStats`);
+//! write level adds `insert`, `update` and `delete`. Every read carries
+//! `maxTimeMS`, so the server stops it too.
+
+use bson::{Bson, Document, doc};
+use ring::{digest, hmac, pbkdf2};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use super::{Io, Level, Limits, MongoRequest, Output, Target};
+
+/// The largest reply lore reads (MongoDB's own maximum message is 48 MB).
+const MAX_REPLY: usize = 48 * 1024 * 1024;
+const OP_MSG: i32 = 2013;
+
+/// Stages that write.
+const WRITE_STAGES: &[&str] = &["$out", "$merge"];
+
+struct Client {
+    io: Box<dyn Io>,
+    next_id: i32,
+}
+
+impl Client {
+    async fn command(&mut self, mut command: Document, db: &str) -> Result<Document, String> {
+        command.insert("$db", db);
+        let mut body = Vec::new();
+        command
+            .to_writer(&mut body)
+            .map_err(|e| format!("encoding the command failed: {e}"))?;
+        self.next_id = self.next_id.wrapping_add(1);
+        let length = 16 + 4 + 1 + body.len();
+        let mut message = Vec::with_capacity(length);
+        message.extend_from_slice(&(length as i32).to_le_bytes());
+        message.extend_from_slice(&self.next_id.to_le_bytes());
+        message.extend_from_slice(&0i32.to_le_bytes());
+        message.extend_from_slice(&OP_MSG.to_le_bytes());
+        message.extend_from_slice(&0u32.to_le_bytes());
+        message.push(0);
+        message.extend_from_slice(&body);
+        self.io
+            .write_all(&message)
+            .await
+            .map_err(|e| format!("sending to MongoDB failed: {e}"))?;
+        let mut header = [0u8; 16];
+        self.io
+            .read_exact(&mut header)
+            .await
+            .map_err(|e| format!("reading from MongoDB failed: {e}"))?;
+        let length = i32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+        let op = i32::from_le_bytes([header[12], header[13], header[14], header[15]]);
+        let length = usize::try_from(length).map_err(|_| "a damaged reply".to_string())?;
+        if !(21..=MAX_REPLY).contains(&length) || op != OP_MSG {
+            return Err("MongoDB sent a reply lore does not understand".into());
+        }
+        let mut rest = vec![0u8; length - 16];
+        self.io
+            .read_exact(&mut rest)
+            .await
+            .map_err(|e| format!("reading from MongoDB failed: {e}"))?;
+        // flagBits (4), then the body section: kind 0 and one document.
+        if rest.get(4) != Some(&0) {
+            return Err("MongoDB sent a reply lore does not understand".into());
+        }
+        let reply = Document::from_reader(&rest[5..])
+            .map_err(|e| format!("a damaged reply: {e}"))?;
+        let ok = match reply.get("ok") {
+            Some(Bson::Double(n)) => *n == 1.0,
+            Some(Bson::Int32(n)) => *n == 1,
+            Some(Bson::Int64(n)) => *n == 1,
+            Some(Bson::Boolean(b)) => *b,
+            _ => false,
+        };
+        if !ok {
+            let message = reply.get_str("errmsg").unwrap_or("the command failed");
+            let code = reply
+                .get("codeName")
+                .and_then(Bson::as_str)
+                .unwrap_or_default();
+            return Err(if code.is_empty() {
+                message.to_string()
+            } else {
+                format!("{message} ({code})")
+            });
+        }
+        Ok(reply)
+    }
+}
+
+/// Connects, says hello and signs in.
+async fn connect(target: &Target) -> Result<Client, String> {
+    let io = super::open_stream(target).await?;
+    let mut client = Client { io, next_id: 0 };
+    let auth_db = if target.auth_database.is_empty() {
+        "admin".to_string()
+    } else {
+        target.auth_database.clone()
+    };
+    let mut hello = doc! {
+        "hello": 1,
+        "client": { "application": { "name": "lore" }, "driver": { "name": "lore", "version": env!("CARGO_PKG_VERSION") }, "os": { "type": std::env::consts::OS } },
+    };
+    if !target.username.is_empty() {
+        hello.insert("saslSupportedMechs", format!("{auth_db}.{}", target.username));
+    }
+    let signed_in = async {
+        let reply = client.command(hello, "admin").await?;
+        if let Some(Bson::Int32(version)) = reply.get("maxWireVersion")
+            && *version < 6
+        {
+            return Err("this MongoDB is older than 3.6; lore needs 3.6 or newer".to_string());
+        }
+        if !target.username.is_empty() {
+            let mechs: Vec<String> = reply
+                .get_array("saslSupportedMechs")
+                .map(|a| a.iter().filter_map(|m| m.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let sha256 = mechs.is_empty() || mechs.iter().any(|m| m == "SCRAM-SHA-256");
+            scram(
+                &mut client,
+                &auth_db,
+                &target.username,
+                target.password().unwrap_or(""),
+                sha256,
+            )
+            .await?;
+        }
+        Ok(())
+    };
+    match tokio::time::timeout(super::CONNECT_TIMEOUT, signed_in).await {
+        Ok(Ok(())) => Ok(client),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err("signing in to MongoDB timed out".into()),
+    }
+}
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn unb64(text: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(|_| "MongoDB sent a damaged sign-in message".to_string())
+}
+
+fn payload(reply: &Document) -> Result<String, String> {
+    match reply.get("payload") {
+        Some(Bson::Binary(binary)) => String::from_utf8(binary.bytes.clone())
+            .map_err(|_| "MongoDB sent a damaged sign-in message".to_string()),
+        _ => Err("MongoDB sent a damaged sign-in message".into()),
+    }
+}
+
+fn binary(bytes: Vec<u8>) -> Bson {
+    Bson::Binary(bson::Binary {
+        subtype: bson::spec::BinarySubtype::Generic,
+        bytes,
+    })
+}
+
+/// SCRAM sign-in (RFC 5802 as MongoDB uses it).
+async fn scram(
+    client: &mut Client,
+    auth_db: &str,
+    user: &str,
+    password: &str,
+    sha256: bool,
+) -> Result<(), String> {
+    let failed = || {
+        format!(
+            "signing in as {user} failed (wrong user or password, or the user is not in the \
+             `{auth_db}` database)"
+        )
+    };
+    let mut nonce = [0u8; 24];
+    getrandom::fill(&mut nonce).map_err(|_| "no randomness".to_string())?;
+    let nonce = b64(&nonce);
+    let escaped = user.replace('=', "=3D").replace(',', "=2C");
+    let first_bare = format!("n={escaped},r={nonce}");
+    let mechanism = if sha256 { "SCRAM-SHA-256" } else { "SCRAM-SHA-1" };
+    let reply = client
+        .command(
+            doc! {
+                "saslStart": 1,
+                "mechanism": mechanism,
+                "payload": binary(format!("n,,{first_bare}").into_bytes()),
+                "autoAuthorize": 1,
+                "options": { "skipEmptyExchange": true },
+            },
+            auth_db,
+        )
+        .await
+        .map_err(|_| failed())?;
+    let conversation = reply.get("conversationId").cloned().unwrap_or(Bson::Int32(1));
+    let server_first = payload(&reply)?;
+    let mut server_nonce = "";
+    let mut salt = "";
+    let mut iterations = 0u32;
+    for part in server_first.split(',') {
+        if let Some(v) = part.strip_prefix("r=") {
+            server_nonce = v;
+        } else if let Some(v) = part.strip_prefix("s=") {
+            salt = v;
+        } else if let Some(v) = part.strip_prefix("i=") {
+            iterations = v.parse().unwrap_or(0);
+        }
+    }
+    if !server_nonce.starts_with(&nonce) || iterations < 4096 || salt.is_empty() {
+        return Err("MongoDB sent an unexpected sign-in challenge".into());
+    }
+    let salt = unb64(salt)?;
+    let (algorithm, hmac_alg, digest_alg, len): (
+        pbkdf2::Algorithm,
+        hmac::Algorithm,
+        &'static digest::Algorithm,
+        usize,
+    ) = if sha256 {
+        (pbkdf2::PBKDF2_HMAC_SHA256, hmac::HMAC_SHA256, &digest::SHA256, 32)
+    } else {
+        (
+            pbkdf2::PBKDF2_HMAC_SHA1,
+            hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+            &digest::SHA1_FOR_LEGACY_USE_ONLY,
+            20,
+        )
+    };
+    // SCRAM-SHA-1 hashes MongoDB's legacy digest of the password; SHA-256
+    // the password itself (SASLprep is the identity for ASCII).
+    let secret = if sha256 {
+        zeroize::Zeroizing::new(password.to_string())
+    } else {
+        zeroize::Zeroizing::new(format!(
+            "{:x}",
+            md5::compute(format!("{user}:mongo:{password}"))
+        ))
+    };
+    let mut salted = zeroize::Zeroizing::new(vec![0u8; len]);
+    pbkdf2::derive(
+        algorithm,
+        std::num::NonZeroU32::new(iterations).expect("checked above"),
+        &salt,
+        secret.as_bytes(),
+        &mut salted,
+    );
+    let salted_key = hmac::Key::new(hmac_alg, &salted);
+    let client_key = hmac::sign(&salted_key, b"Client Key");
+    let stored_key = digest::digest(digest_alg, client_key.as_ref());
+    let without_proof = format!("c=biws,r={server_nonce}");
+    let auth_message = format!("{first_bare},{server_first},{without_proof}");
+    let signature = hmac::sign(&hmac::Key::new(hmac_alg, stored_key.as_ref()), auth_message.as_bytes());
+    let proof: Vec<u8> = client_key
+        .as_ref()
+        .iter()
+        .zip(signature.as_ref())
+        .map(|(a, b)| a ^ b)
+        .collect();
+    let server_key = hmac::sign(&salted_key, b"Server Key");
+    let expected = hmac::sign(&hmac::Key::new(hmac_alg, server_key.as_ref()), auth_message.as_bytes());
+    let reply = client
+        .command(
+            doc! {
+                "saslContinue": 1,
+                "conversationId": conversation.clone(),
+                "payload": binary(format!("{without_proof},p={}", b64(&proof)).into_bytes()),
+            },
+            auth_db,
+        )
+        .await
+        .map_err(|_| failed())?;
+    let server_final = payload(&reply)?;
+    let verifier = server_final
+        .strip_prefix("v=")
+        .ok_or_else(failed)
+        .and_then(unb64)?;
+    if verifier != expected.as_ref() {
+        return Err("MongoDB's sign-in answer did not prove it knows the password".into());
+    }
+    let mut done = reply.get_bool("done").unwrap_or(false);
+    let mut rounds = 0;
+    while !done && rounds < 2 {
+        let reply = client
+            .command(
+                doc! { "saslContinue": 1, "conversationId": conversation.clone(), "payload": binary(Vec::new()) },
+                auth_db,
+            )
+            .await
+            .map_err(|_| failed())?;
+        done = reply.get_bool("done").unwrap_or(false);
+        rounds += 1;
+    }
+    if !done {
+        return Err(failed());
+    }
+    Ok(())
+}
+
+/// JSON (Extended JSON allowed: `{"$oid": …}`, `{"$date": …}`) as a
+/// document.
+fn to_document(value: &Value, what: &str) -> Result<Document, String> {
+    match Bson::try_from(value.clone()) {
+        Ok(Bson::Document(document)) => Ok(document),
+        Ok(_) => Err(format!("`{what}` must be an object")),
+        Err(error) => Err(format!("`{what}` is not valid Extended JSON: {error}")),
+    }
+}
+
+fn to_documents(value: &Value, what: &str) -> Result<Vec<Document>, String> {
+    let Value::Array(items) = value else {
+        return Err(format!("`{what}` must be an array of objects"));
+    };
+    items.iter().map(|item| to_document(item, what)).collect()
+}
+
+fn to_json(value: Bson) -> Value {
+    value.into_relaxed_extjson()
+}
+
+/// Why this request may not run at this level, or `Ok`.
+pub fn check(request: &MongoRequest, level: Level) -> Result<(), String> {
+    let op = request.op.trim().to_ascii_lowercase();
+    let reads = ["find", "aggregate", "count", "distinct"];
+    let writes = ["insert", "update", "delete"];
+    if !reads.contains(&op.as_str()) && !writes.contains(&op.as_str()) {
+        return Err(format!(
+            "`op` must be one of {}",
+            reads.iter().chain(writes.iter()).copied().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if request.collection.trim().is_empty() {
+        return Err("name the `collection`".into());
+    }
+    if level == Level::Read {
+        if writes.contains(&op.as_str()) {
+            return Err(format!(
+                "read access allows find, aggregate, count and distinct; `{op}` writes. Ask the \
+                 owner for write access to this connection and send it with `mode: \"write\"`"
+            ));
+        }
+        if let Some(pipeline) = &request.pipeline
+            && let Some(stage) = super::has_key(pipeline, WRITE_STAGES)
+        {
+            return Err(format!("read access refuses the `{stage}` stage: it writes"));
+        }
+        for (name, value) in [("filter", &request.filter), ("options", &request.options)] {
+            if let Some(value) = value
+                && let Some(stage) = super::has_key(value, WRITE_STAGES)
+            {
+                return Err(format!("read access refuses `{stage}` in `{name}`: it writes"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn option<'a>(request: &'a MongoRequest, name: &str) -> Option<&'a Value> {
+    request.options.as_ref().and_then(|o| o.get(name))
+}
+
+/// Runs one request.
+pub async fn query(
+    target: &Target,
+    level: Level,
+    request: &MongoRequest,
+    limits: &Limits,
+) -> Result<Output, String> {
+    check(request, level)?;
+    let database = if request.database.trim().is_empty() {
+        target.database.clone()
+    } else {
+        request.database.trim().to_string()
+    };
+    if database.is_empty() {
+        return Err("name the `database` (the connection has no default one)".into());
+    }
+    let mut client = connect(target).await?;
+    let max_ms = limits.timeout.as_millis() as i64;
+    let collection = request.collection.trim().to_string();
+    let filter = match &request.filter {
+        Some(value) => to_document(value, "filter")?,
+        None => Document::new(),
+    };
+    let read_pref = doc! { "mode": "primaryPreferred" };
+    let mut output = Output::default();
+    match request.op.trim().to_ascii_lowercase().as_str() {
+        "find" => {
+            let mut command = doc! {
+                "find": &collection,
+                "filter": filter,
+                "limit": (limits.rows + 1) as i64,
+                "batchSize": (limits.rows + 1) as i64,
+                "maxTimeMS": max_ms,
+                "$readPreference": read_pref,
+            };
+            for name in ["projection", "sort", "hint", "collation"] {
+                if let Some(value) = option(request, name) {
+                    command.insert(name, Bson::try_from(value.clone()).map_err(|e| format!("`options.{name}`: {e}"))?);
+                }
+            }
+            if let Some(skip) = option(request, "skip").and_then(Value::as_i64) {
+                command.insert("skip", skip.max(0));
+            }
+            let reply = client.command(command, &database).await?;
+            drain(&mut client, reply, &database, &collection, limits, max_ms, &mut output).await?;
+        }
+        "aggregate" => {
+            let mut pipeline = match &request.pipeline {
+                Some(value) => to_documents(value, "pipeline")?,
+                None => Vec::new(),
+            };
+            let writes = pipeline
+                .last()
+                .is_some_and(|stage| WRITE_STAGES.iter().any(|s| stage.contains_key(s)));
+            if !writes {
+                pipeline.push(doc! { "$limit": (limits.rows + 1) as i64 });
+            }
+            let mut command = doc! {
+                "aggregate": &collection,
+                "pipeline": pipeline,
+                "cursor": { "batchSize": (limits.rows + 1) as i64 },
+                "maxTimeMS": max_ms,
+            };
+            if level == Level::Read {
+                command.insert("$readPreference", read_pref);
+            }
+            if let Some(value) = option(request, "allowDiskUse").and_then(Value::as_bool) {
+                command.insert("allowDiskUse", value);
+            }
+            let reply = client.command(command, &database).await?;
+            drain(&mut client, reply, &database, &collection, limits, max_ms, &mut output).await?;
+        }
+        "count" => {
+            let reply = client
+                .command(
+                    doc! { "count": &collection, "query": filter, "maxTimeMS": max_ms, "$readPreference": read_pref },
+                    &database,
+                )
+                .await?;
+            output.value = Some(to_json(reply.get("n").cloned().unwrap_or(Bson::Int32(0))));
+        }
+        "distinct" => {
+            let key = request
+                .key
+                .clone()
+                .or_else(|| option(request, "key").and_then(Value::as_str).map(str::to_string))
+                .ok_or("`distinct` needs `key`")?;
+            let reply = client
+                .command(
+                    doc! { "distinct": &collection, "key": key, "query": filter, "maxTimeMS": max_ms, "$readPreference": read_pref },
+                    &database,
+                )
+                .await?;
+            for value in reply.get_array("values").cloned().unwrap_or_default() {
+                if !output.push_document(to_json(value), limits) {
+                    break;
+                }
+            }
+        }
+        "insert" => {
+            let documents = match &request.documents {
+                Some(Value::Array(_)) => to_documents(request.documents.as_ref().unwrap(), "documents")?,
+                Some(value @ Value::Object(_)) => vec![to_document(value, "documents")?],
+                _ => return Err("`insert` needs `documents` (an object or an array of them)".into()),
+            };
+            if documents.is_empty() || documents.len() > 1000 {
+                return Err("`insert` takes 1 to 1000 documents".into());
+            }
+            let reply = client
+                .command(doc! { "insert": &collection, "documents": documents, "ordered": true }, &database)
+                .await?;
+            write_result(&reply, &mut output)?;
+        }
+        "update" => {
+            let update = request.update.as_ref().ok_or("`update` needs `update` (an update document or a pipeline)")?;
+            let update = match update {
+                Value::Array(_) => Bson::Array(to_documents(update, "update")?.into_iter().map(Bson::Document).collect()),
+                other => Bson::Document(to_document(other, "update")?),
+            };
+            let multi = option(request, "multi").and_then(Value::as_bool).unwrap_or(false);
+            let upsert = option(request, "upsert").and_then(Value::as_bool).unwrap_or(false);
+            let reply = client
+                .command(
+                    doc! { "update": &collection, "updates": [ { "q": filter, "u": update, "multi": multi, "upsert": upsert } ], "ordered": true },
+                    &database,
+                )
+                .await?;
+            write_result(&reply, &mut output)?;
+        }
+        "delete" => {
+            let multi = option(request, "multi").and_then(Value::as_bool).unwrap_or(false);
+            let reply = client
+                .command(
+                    doc! { "delete": &collection, "deletes": [ { "q": filter, "limit": if multi { 0 } else { 1 } } ], "ordered": true },
+                    &database,
+                )
+                .await?;
+            write_result(&reply, &mut output)?;
+        }
+        _ => unreachable!("checked"),
+    }
+    Ok(output)
+}
+
+fn write_result(reply: &Document, output: &mut Output) -> Result<(), String> {
+    if let Ok(errors) = reply.get_array("writeErrors")
+        && let Some(Bson::Document(first)) = errors.first()
+    {
+        return Err(format!(
+            "the write failed: {}",
+            first.get_str("errmsg").unwrap_or("a write error")
+        ));
+    }
+    let n = reply.get("n").cloned().unwrap_or(Bson::Int32(0));
+    output.affected = to_json(n).as_u64();
+    let mut result = serde_json::Map::new();
+    for key in ["n", "nModified", "upserted"] {
+        if let Some(value) = reply.get(key) {
+            result.insert(key.into(), to_json(value.clone()));
+        }
+    }
+    output.value = Some(Value::Object(result));
+    Ok(())
+}
+
+/// Reads a cursor's batches into the output, up to the limits, then
+/// closes the cursor.
+async fn drain(
+    client: &mut Client,
+    reply: Document,
+    database: &str,
+    collection: &str,
+    limits: &Limits,
+    max_ms: i64,
+    output: &mut Output,
+) -> Result<(), String> {
+    let mut cursor = reply.get_document("cursor").cloned().map_err(|_| "no cursor in the reply")?;
+    let mut batch = cursor.get_array("firstBatch").cloned().unwrap_or_default();
+    loop {
+        for document in batch.drain(..) {
+            if !output.push_document(to_json(document), limits) {
+                break;
+            }
+        }
+        let id = cursor.get_i64("id").unwrap_or(0);
+        if output.truncated || id == 0 {
+            if id != 0 {
+                let _ = client
+                    .command(doc! { "killCursors": collection, "cursors": [id] }, database)
+                    .await;
+            }
+            return Ok(());
+        }
+        let reply = client
+            .command(
+                doc! { "getMore": id, "collection": collection, "batchSize": (limits.rows + 1) as i64, "maxTimeMS": max_ms },
+                database,
+            )
+            .await?;
+        cursor = reply.get_document("cursor").cloned().map_err(|_| "no cursor in the reply")?;
+        batch = cursor.get_array("nextBatch").cloned().unwrap_or_default();
+    }
+}
+
+/// The schema: databases and collections, or a collection's sampled
+/// fields, indexes and size.
+pub async fn schema(
+    target: &Target,
+    database: Option<&str>,
+    object: Option<&str>,
+    limits: &Limits,
+) -> Result<Value, String> {
+    let mut client = connect(target).await?;
+    let database = database
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| target.database.clone());
+    let max_ms = limits.timeout.as_millis() as i64;
+    if let Some(collection) = object.map(str::trim).filter(|o| !o.is_empty()) {
+        if database.is_empty() {
+            return Err("name the `database`".into());
+        }
+        let sample = client
+            .command(
+                doc! { "aggregate": collection, "pipeline": [ { "$sample": { "size": 20 } } ], "cursor": {}, "maxTimeMS": max_ms, "$readPreference": { "mode": "primaryPreferred" } },
+                &database,
+            )
+            .await?;
+        let mut fields: std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>> =
+            Default::default();
+        let documents = sample
+            .get_document("cursor")
+            .ok()
+            .and_then(|c| c.get_array("firstBatch").ok())
+            .cloned()
+            .unwrap_or_default();
+        for document in &documents {
+            if let Bson::Document(document) = document {
+                collect_fields(document, "", &mut fields, 0);
+            }
+        }
+        let indexes = client
+            .command(doc! { "listIndexes": collection, "cursor": {} }, &database)
+            .await
+            .ok()
+            .and_then(|reply| reply.get_document("cursor").ok().and_then(|c| c.get_array("firstBatch").ok()).cloned())
+            .unwrap_or_default();
+        let count = client
+            .command(doc! { "count": collection, "maxTimeMS": max_ms }, &database)
+            .await
+            .ok()
+            .and_then(|reply| reply.get("n").cloned())
+            .map(to_json);
+        return Ok(json!({
+            "database": database,
+            "collection": collection,
+            "estimated_documents": count,
+            "sampled_documents": documents.len(),
+            "fields": fields.into_iter().map(|(name, types)| json!({ "name": name, "types": types.into_iter().collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "indexes": indexes.into_iter().map(to_json).collect::<Vec<_>>(),
+        }));
+    }
+    let databases = client
+        .command(doc! { "listDatabases": 1, "nameOnly": true }, "admin")
+        .await
+        .ok()
+        .and_then(|reply| reply.get_array("databases").ok().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|d| match d {
+            Bson::Document(d) => d.get_str("name").ok().map(str::to_string),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut answer = json!({ "databases": databases });
+    if !database.is_empty() {
+        let reply = client
+            .command(doc! { "listCollections": 1, "nameOnly": true, "authorizedCollections": true }, &database)
+            .await?;
+        let mut names: Vec<String> = reply
+            .get_document("cursor")
+            .ok()
+            .and_then(|c| c.get_array("firstBatch").ok())
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|c| match c {
+                Bson::Document(c) => c.get_str("name").ok().map(str::to_string),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        let cap = limits.rows.clamp(1, 1000);
+        answer["database"] = json!(database);
+        answer["truncated"] = json!(names.len() > cap);
+        names.truncate(cap);
+        answer["collections"] = json!(names);
+    }
+    answer["hint"] = json!("pass `database` for its collections, and `object` (a collection) for its sampled fields and indexes");
+    Ok(answer)
+}
+
+fn collect_fields(
+    document: &Document,
+    prefix: &str,
+    fields: &mut std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>>,
+    depth: usize,
+) {
+    for (key, value) in document {
+        if fields.len() >= 300 {
+            return;
+        }
+        let name = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        let kind = match value {
+            Bson::Double(_) => "double",
+            Bson::String(_) => "string",
+            Bson::Document(_) => "object",
+            Bson::Array(_) => "array",
+            Bson::Binary(_) => "binary",
+            Bson::ObjectId(_) => "objectId",
+            Bson::Boolean(_) => "bool",
+            Bson::DateTime(_) => "date",
+            Bson::Null => "null",
+            Bson::Int32(_) => "int",
+            Bson::Int64(_) => "long",
+            Bson::Decimal128(_) => "decimal",
+            Bson::Timestamp(_) => "timestamp",
+            _ => "other",
+        };
+        fields.entry(name.clone()).or_default().insert(kind);
+        if let Bson::Document(inner) = value
+            && depth < 3
+        {
+            collect_fields(inner, &name, fields, depth + 1);
+        }
+    }
+}
+
+/// The page's test: sign in, ping, read the version.
+pub async fn test(target: &Target) -> Result<String, String> {
+    let mut client = connect(target).await?;
+    client.command(doc! { "ping": 1 }, "admin").await?;
+    let info = client.command(doc! { "buildInfo": 1 }, "admin").await?;
+    Ok(format!(
+        "MongoDB {}",
+        info.get_str("version").unwrap_or("(version unknown)")
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(op: &str) -> MongoRequest {
+        MongoRequest {
+            database: "shop".into(),
+            collection: "orders".into(),
+            op: op.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn read_level_allows_only_reads_without_writing_stages() {
+        for op in ["find", "aggregate", "count", "distinct"] {
+            assert_eq!(check(&request(op), Level::Read), Ok(()), "{op}");
+        }
+        for op in ["insert", "update", "delete"] {
+            assert!(check(&request(op), Level::Read).is_err(), "{op}");
+            assert_eq!(check(&request(op), Level::Write), Ok(()), "{op}");
+        }
+        assert!(check(&request("drop"), Level::Write).is_err());
+        assert!(check(&request("runCommand"), Level::Write).is_err());
+        let mut out = request("aggregate");
+        out.pipeline = Some(json!([{ "$match": {} }, { "$out": "copy" }]));
+        assert!(check(&out, Level::Read).unwrap_err().contains("$out"));
+        let mut nested = request("aggregate");
+        nested.pipeline = Some(json!([{ "$facet": { "a": [ { "$lookup": { "from": "x", "pipeline": [ { "$merge": "y" } ], "as": "z" } } ] } }]));
+        assert!(check(&nested, Level::Read).unwrap_err().contains("$merge"));
+        assert_eq!(check(&out, Level::Write), Ok(()));
+        let mut empty = request("find");
+        empty.collection = " ".into();
+        assert!(check(&empty, Level::Read).is_err());
+    }
+
+    #[test]
+    fn extended_json_becomes_bson_and_back() {
+        let document = to_document(&json!({ "_id": { "$oid": "65a1b2c3d4e5f60718293a4b" }, "n": 5 }), "filter").unwrap();
+        assert!(matches!(document.get("_id"), Some(Bson::ObjectId(_))));
+        assert_eq!(to_json(Bson::Document(document))["_id"]["$oid"], json!("65a1b2c3d4e5f60718293a4b"));
+        assert!(to_document(&json!([1]), "filter").is_err());
+    }
+}

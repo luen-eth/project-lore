@@ -4,6 +4,7 @@ mod admin;
 mod auth;
 mod avatars;
 mod builtin;
+mod databases;
 mod db;
 mod embed;
 mod events;
