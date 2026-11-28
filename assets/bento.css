@@ -784,3 +784,25 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 @media (max-width: 760px) {
   .more { max-height: calc(100vh - var(--top-h) - var(--tab-h) - 20px); overflow-y: auto; }
 }
+
+/* The mockup's type scale and row density at 1181px and up */
+@media (min-width: 1181px) {
+  .agent-row { padding: 6px 2px; grid-template-columns: 40px 10px minmax(0, 1fr) auto auto; }
+  .agent-row .avatar { width: 38px; height: 38px; }
+  .agent-text strong { font-size: 13px; }
+  .agent-line { font-size: 12px; }
+  .state-pill { font-size: 9.5px; padding: 3px 10px; }
+  .lane-task { padding: 6px 2px; gap: 7px; }
+  .lane-title { font-size: 12.5px; -webkit-line-clamp: 1; }
+  .lane-tags .tag { font-size: 10.5px; padding: 1px 8px; }
+  .lane-head { padding: 7px 8px 7px 12px; }
+  .lane-add { width: 24px; height: 24px; }
+  .recent-files li { padding: 7px 4px; }
+  .recent-files .name { font-size: 13px; }
+  .recent-files .when { font-size: 12px; }
+  .recent-projects li { font-size: 13.5px; }
+  .feed-list .line { font-size: 13px; }
+  .feed-list .what { font-size: 12.5px; }
+  .clusters li { font-size: 13px; padding: 4px; }
+  .card-actions button { height: 40px; }
+}
