@@ -680,7 +680,7 @@ void main() {
   float size = 2.0 * aInfo.x * aInfo.w * breath * uPx / depth;
   gl_PointSize = clamp(size * (1.0 - 0.3 * fog), 1.5, uMaxSize);
   vColor = aColor;
-  vAlpha = view.z > -1.0 ? 0.0 : aInfo.z * (1.0 - 0.72 * fog) * uFade;
+  vAlpha = view.z > -1.0 ? 0.0 : aInfo.z * (1.0 - 0.8 * fog) * uFade;
 }`;
 
 const NODE_FS = `
@@ -1117,7 +1117,7 @@ class Graph3D {
         members: Float32Array.from(this.nodes, (n) => n.members || 0),
         group: Int32Array.from(this.nodes, (n) => (n.kind === "hub" ? n.i : n.hub && this.byId.has(n.hub) ? this.byId.get(n.hub).i : -1)),
         linkA: this.linkA.slice(), linkB: this.linkB.slice(), linkKind: this.linkKind.slice(), linkStrength: this.linkStrength.slice(),
-        alpha, warmup: hadNodes ? 0 : 140,
+        alpha, update: hadNodes, warmup: hadNodes ? 0 : 140,
       };
       this.worker.postMessage(message, [copy.buffer, message.kind.buffer, message.members.buffer, message.group.buffer, message.linkA.buffer,
         message.linkB.buffer, message.linkKind.buffer, message.linkStrength.buffer]);
@@ -1209,7 +1209,7 @@ class Graph3D {
       const on = !dimming || this.bright(node);
       lit[node.i] = on ? 1 : 0;
       const o = node.i * 4;
-      this.nodeInfo[o] = node.radius * (node.kind === "neuron" ? 3.2 : 2.5);
+      this.nodeInfo[o] = node.radius * (node.kind === "neuron" ? 2.9 : 2.5);
       this.nodeInfo[o + 1] = node.phase || 0;
       this.nodeInfo[o + 2] = on ? (node.hollow ? 0.55 : 1) : 0.1;
       this.nodeInfo[o + 3] = node === this.hover || node === this._selected ? 1.5 : 1;
@@ -1242,7 +1242,9 @@ class Graph3D {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, line);
   }
 
-  /* The cloud's bounding sphere. */
+  /* The cloud's centre and the radius that frames it: most of the
+     memories and projects (a few far ones may sit at the edge; agents
+     orbit around them). */
   bounds() {
     const pos = this.pos, n = this.count;
     if (!n) { this.center.fill(0); this.radius = 200; return; }
@@ -1254,14 +1256,16 @@ class Graph3D {
       if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
     }
     const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, cz = (minZ + maxZ) / 2;
-    let r2 = 0;
+    if (!this.distances || this.distances.length !== n) this.distances = new Float32Array(n);
+    let m = 0;
     for (let i = 0; i < n; i++) {
+      if (this.nodes[i].kind === "agent" && n > 12) continue;
       const dx = pos[i * 3] - cx, dy = pos[i * 3 + 1] - cy, dz = pos[i * 3 + 2] - cz;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 > r2) r2 = d2;
+      this.distances[m++] = Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
+    const sorted = this.distances.subarray(0, m).sort();
     this.center[0] = cx; this.center[1] = cy; this.center[2] = cz;
-    this.radius = Math.max(Math.sqrt(r2), 120);
+    this.radius = Math.max(sorted[Math.min(m - 1, Math.floor(m * 0.97))] * 1.08, 120);
   }
 
   /* The free part of the screen, between the side columns. */
@@ -1280,7 +1284,7 @@ class Graph3D {
     const area = this.freeArea();
     const t = Math.tan(FOV / 2);
     const tight = Math.min((t * area.h) / this.height, (t * area.w) / this.height);
-    const dist = (this.radius / Math.sin(Math.atan(tight))) * 0.94;
+    const dist = this.radius / Math.sin(Math.atan(tight));
     this.goal = {
       target: [this.center[0], this.center[1], this.center[2]], dist,
       shiftX: (area.x + area.w / 2 - this.width / 2) / (this.width / 2),

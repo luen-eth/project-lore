@@ -12,14 +12,14 @@ const CUTOFF = 240; // repulsion reach; a grid of this cell size finds the pairs
 const SETTLED = 0.02; // below this alpha the layout stops
 const DECAY = 0.986;
 const TICK_MS = 16;
-const AGENT_SHELL = 460;
+const AGENT_SHELL = 300;
 
 let count = 0;
 let pos = new Float32Array(0), vel = new Float32Array(0);
 let group = new Int32Array(0);
 let kind = new Uint8Array(0), fixed = new Uint8Array(0), members = new Float32Array(0);
 let linkA = new Int32Array(0), linkB = new Int32Array(0), linkKind = new Uint8Array(0), linkStrength = new Float32Array(0);
-let hubs = new Int32Array(0);
+let hubs = new Int32Array(0), agents = new Int32Array(0);
 let alpha = 0;
 let paused = false, timer = 0, generation = 0;
 // Buffers the page has handed back, ready to carry positions again.
@@ -68,7 +68,7 @@ function grid() {
 function repel(i, j) {
   const wi = kind[i] === NEURON ? 1 : 5, wj = kind[j] === NEURON ? 1 : 5;
   // Memories of different projects push harder: the clusters stay apart.
-  const apart = group[i] !== group[j] ? 3 : 1;
+  const apart = group[i] !== group[j] ? 5 : 1;
   let dx = pos[j * 3] - pos[i * 3], dy = pos[j * 3 + 1] - pos[i * 3 + 1], dz = pos[j * 3 + 2] - pos[i * 3 + 2];
   let d2 = dx * dx + dy * dy + dz * dz;
   if (d2 > CUTOFF * CUTOFF) return;
@@ -105,7 +105,19 @@ function tick() {
       const i = hubs[a], j = hubs[b];
       const dx = pos[j * 3] - pos[i * 3], dy = pos[j * 3 + 1] - pos[i * 3 + 1], dz = pos[j * 3 + 2] - pos[i * 3 + 2];
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01;
-      const force = 9000 / (d + 60);
+      const force = 2500 / (d + 60);
+      const fx = (dx / d) * force, fy = (dy / d) * force, fz = (dz / d) * force;
+      vel[i * 3] -= fx; vel[i * 3 + 1] -= fy; vel[i * 3 + 2] -= fz;
+      vel[j * 3] += fx; vel[j * 3 + 1] += fy; vel[j * 3 + 2] += fz;
+    }
+  }
+  // Agents spread over their shell the same way.
+  for (let a = 0; a < agents.length; a++) {
+    for (let b = a + 1; b < agents.length; b++) {
+      const i = agents[a], j = agents[b];
+      const dx = pos[j * 3] - pos[i * 3], dy = pos[j * 3 + 1] - pos[i * 3 + 1], dz = pos[j * 3 + 2] - pos[i * 3 + 2];
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01;
+      const force = 1500 / (d + 60);
       const fx = (dx / d) * force, fy = (dy / d) * force, fz = (dz / d) * force;
       vel[i * 3] -= fx; vel[i * 3 + 1] -= fy; vel[i * 3 + 2] -= fz;
       vel[j * 3] += fx; vel[j * 3 + 1] += fy; vel[j * 3 + 2] += fz;
@@ -126,13 +138,16 @@ function tick() {
   }
   // Gravity, damping, a speed cap so a crowded start cannot explode.
   // Agents keep to a shell around the cloud instead of its middle.
-  let shell = AGENT_SHELL;
-  for (let h = 0; h < hubs.length; h++) {
-    const o = hubs[h] * 3;
-    shell = Math.max(shell, Math.sqrt(pos[o] * pos[o] + pos[o + 1] * pos[o + 1] + pos[o + 2] * pos[o + 2]) * 1.15 + 120);
-  }
+  let spread = 0, memories = 0;
   for (let i = 0; i < count; i++) {
-    const g = kind[i] === HUB ? 0.01 : kind[i] === AGENT ? 0 : 0.003;
+    if (kind[i] !== NEURON) continue;
+    const o = i * 3;
+    spread += pos[o] * pos[o] + pos[o + 1] * pos[o + 1] + pos[o + 2] * pos[o + 2];
+    memories++;
+  }
+  const shell = Math.max(AGENT_SHELL, Math.sqrt(spread / Math.max(memories, 1)) * 1.15);
+  for (let i = 0; i < count; i++) {
+    const g = kind[i] === HUB ? 0.004 : kind[i] === AGENT ? 0 : 0.0025;
     const o = i * 3;
     if (kind[i] === AGENT) {
       const d = Math.sqrt(pos[o] * pos[o] + pos[o + 1] * pos[o + 1] + pos[o + 2] * pos[o + 2]) || 0.01;
@@ -182,13 +197,19 @@ self.onmessage = (event) => {
     kind = message.kind; members = message.members; group = message.group;
     fixed = new Uint8Array(count);
     linkA = message.linkA; linkB = message.linkB; linkKind = message.linkKind; linkStrength = message.linkStrength;
-    const hubList = [];
-    for (let i = 0; i < count; i++) if (kind[i] === HUB) hubList.push(i);
+    const hubList = [], agentList = [];
+    for (let i = 0; i < count; i++) {
+      if (kind[i] === HUB) hubList.push(i);
+      else if (kind[i] === AGENT) agentList.push(i);
+    }
     hubs = Int32Array.from(hubList);
+    agents = Int32Array.from(agentList);
     cellOf = new Int32Array(count); cellItems = new Int32Array(count);
     spare.length = 0;
     for (let k = 0; k < 2; k++) spare.push(new Float32Array(count * 3));
-    alpha = message.alpha;
+    // An update carries on from where the layout was: it does not stop
+    // one that is still settling.
+    alpha = message.update ? Math.max(alpha, message.alpha) : message.alpha;
     // Settle out of sight first, so the first picture is already organised.
     for (let k = 0; k < (message.warmup || 0) && alpha >= SETTLED; k++) tick();
     owed = true;
