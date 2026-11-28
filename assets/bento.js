@@ -188,6 +188,7 @@
     }
     $("graph-hint").textContent = galaxy ? "scroll to zoom · drag to move" : $("graph-hint").textContent;
     if (remember) store.set(STYLE_KEY, galaxy ? "galaxy" : "engine");
+    if ($("graph-cube")) syncDims();
   }
 
   for (const choice of document.querySelectorAll("#graph-mode-choice [data-mode]")) {
@@ -195,10 +196,36 @@
   }
   // The engine's own 3D/2D button makes a new engine: mount it too.
   $("graph-mode").addEventListener("click", () => mountEngine(graph));
+  /* The card's 2D and 3D buttons: 2D is the Galaxy, or the engine's flat
+     view when Settings says Engine; 3D is the engine in 3D (it switches
+     Settings to Engine). */
+  function syncDims() {
+    const cube = graph.mode !== "galaxy" && graph.mode !== "2d";
+    $("graph-cube").setAttribute("aria-pressed", String(cube));
+    $("graph-flat").setAttribute("aria-pressed", String(!cube));
+  }
+  $("graph-flat").addEventListener("click", () => {
+    if (graph.mode !== "galaxy" && graph.mode !== "2d") { switchGraph("2d", true); mountEngine(graph); }
+    syncDims();
+  });
+  $("graph-cube").addEventListener("click", () => {
+    if (graph.mode === "galaxy") useStyle("engine", true);
+    if (graph.mode === "2d") { switchGraph("3d", true); mountEngine(graph); }
+    syncDims();
+  });
+  $("graph-labels").addEventListener("click", () => $("labels-toggle").click());
+  const syncLabels = () => {
+    const on = $("labels-toggle").getAttribute("aria-pressed") === "true";
+    $("graph-labels").setAttribute("aria-pressed", String(on));
+    $("graph-labels").title = on ? "Hide labels" : "Show labels";
+  };
+  new MutationObserver(syncLabels).observe($("labels-toggle"), { attributes: true, attributeFilter: ["aria-pressed"] });
+  syncLabels();
   $("graph-center").addEventListener("click", fitGraph);
   $("graph-zoom-in").addEventListener("click", () => zoomEngine(1.25));
   $("graph-zoom-out").addEventListener("click", () => zoomEngine(0.8));
   useStyle(graphStyle(), false);
+  syncDims();
 
   /* ---------- Views ---------- */
 
@@ -520,7 +547,7 @@
   function renderGraphCard() {
     const brain = state.brain;
     if (!brain) return;
-    $("graph-counts").textContent = `${brain.neurons.length.toLocaleString()} nodes · ${brain.synapses.length.toLocaleString()} links`;
+    $("graph-counts").textContent = `${brain.neurons.length.toLocaleString()} nodes  •  ${brain.synapses.length.toLocaleString()} links`;
     $("graph-counts").title = brain.total_entries > brain.neurons.length
       ? `The graph shows the newest ${brain.neurons.length.toLocaleString()} of ${brain.total_entries.toLocaleString()} memories`
       : "";
@@ -608,7 +635,7 @@
     const ordered = agents.slice().sort((a, b) =>
       (a.seconds_since_seen ?? Infinity) - (b.seconds_since_seen ?? Infinity) || a.name.localeCompare(b.name));
     const active = agents.filter((agent) => agent.seconds_since_seen !== null && agent.seconds_since_seen < 300).length;
-    $("agents-summary").textContent = `${agents.length} total · ${active} active`;
+    $("agents-summary").textContent = `${agents.length} total  •  ${active} active`;
     if (!agents.length) list.append(el("li", "none", "No agent has connected yet."));
     for (const agent of ordered) {
       const [key, label] = agentState(agent);
@@ -625,7 +652,8 @@
       more.setAttribute("aria-haspopup", "menu");
       more.append(icon(ICONS.more, 18));
       more.addEventListener("click", (event) => { event.stopPropagation(); openAgentMenu(agent, more); });
-      item.append(avatar, text, pill, more);
+      const dot = el("span", "state-dot " + key);
+      item.append(avatar, dot, text, pill, more);
       list.append(item);
     }
   }
@@ -644,7 +672,7 @@
         .sort((a, b) => (b.done_at || b.updated_at || "").localeCompare(a.done_at || a.updated_at || "") || b.id - a.id),
     };
     const counts = { open: data.counts.open_tasks, claimed: data.counts.claimed_tasks, done: lanes.done.length };
-    $("board-summary").textContent = `${counts.open} open · ${counts.claimed} in progress · ${counts.done} done`;
+    $("board-summary").textContent = `${counts.open} open  •  ${counts.claimed} in progress  •  ${counts.done} done`;
     $("board-summary").title = "Done: among the newest 300 tasks";
     const writer = can("write");
     for (const lane of ["open", "claimed", "done"]) {
@@ -691,7 +719,7 @@
         list.append(more);
       }
     }
-    document.querySelector(".lane-add").hidden = !writer;
+    for (const add of document.querySelectorAll(".lane-add")) add.hidden = !writer;
     renderBell();
   }
 
@@ -700,11 +728,13 @@
     if (!DESTINATIONS.board.shown()) showDestination("board");
     renderBoard();
   }
-  document.querySelector(".lane-add").addEventListener("click", () => {
-    openBoard("tasks");
-    const field = $("task-title");
-    if (!$("task-form").hidden) { field.scrollIntoView({ block: "center" }); $("task-project").focus(); }
-  });
+  for (const add of document.querySelectorAll(".lane-add")) {
+    add.addEventListener("click", () => {
+      openBoard("tasks");
+      const field = $("task-title");
+      if (!$("task-form").hidden) { field.scrollIntoView({ block: "center" }); $("task-project").focus(); }
+    });
+  }
 
   /* ---------- The bell: board messages waiting ---------- */
 
@@ -716,7 +746,7 @@
     const waiting = waitingMessages();
     const dot = $("bell-dot");
     dot.hidden = !waiting.length;
-    dot.textContent = waiting.length > 9 ? "9+" : String(waiting.length);
+    $("bell").setAttribute("aria-label", waiting.length ? `Board messages: ${waiting.length} waiting` : "Board messages");
     $("bell").title = waiting.length
       ? `${plural(waiting.length, "board message", "board messages")} not read yet (handoff notes waiting for a session included)`
       : "Board messages: none waiting";
@@ -755,13 +785,14 @@
       const item = el("li");
       if (row.kind === "file") {
         const code = /\.(js|ts|rs|py|go|json|toml|ya?ml|sh|css|html)$/i.test(row.file.path);
-        item.append(icon(code ? ICONS.code : ICONS.file, 17), el("span", "name", row.file.path),
-          el("span", "tag", row.file.project), el("span", "when", (row.file.version > 1 ? "updated " : "saved ") + since(row.at)));
-        item.title = row.file.description || row.file.path;
+        item.append(icon(code ? ICONS.code : ICONS.file, 18), el("span", "name", row.file.path),
+          el("span", "when", (row.file.version > 1 ? "Updated " : "Saved ") + since(row.at)));
+        item.title = `${row.file.project}: ${row.file.description || row.file.path}`;
         clickable(item, () => { showDestination("files"); openFile(row.file.id); });
       } else {
-        item.append(icon(ICONS.note, 17), el("span", "name", row.neuron.title),
-          el("span", "tag", row.neuron.project), el("span", "when", "noted " + since(row.at)));
+        item.append(icon(ICONS.note, 18), el("span", "name", row.neuron.title + " — notes"),
+          el("span", "when", "Noted " + since(row.at)));
+        item.title = row.neuron.project;
         clickable(item, () => {
           const node = graph.byId.get("n:" + row.neuron.id);
           if (node) openDetail(node);
@@ -786,9 +817,21 @@
 
   /* ---------- Live activity: the clock time on each row ---------- */
 
+  const BADGE = {
+    log: ICONS.write, amend: ICONS.note, forget: ICONS.remove, recall: ICONS.read, get: ICONS.read, recent: ICONS.read,
+    hello: ICONS.session, checkin: ICONS.session, bye: ICONS.session, task_add: ICONS.task, task_update: ICONS.task,
+    tasks: ICONS.task, file_save: ICONS.file, file_get: ICONS.file, files: ICONS.file, file_delete: ICONS.remove,
+    send: ICONS.link, handoff: ICONS.link, inbox: ICONS.link,
+  };
   function stampFeed() {
     for (const item of $("feed-list").children) {
       if (item.querySelector(".clock") || !item.dataset.at) continue;
+      const tool = (item.querySelector(".tag.tool") || {}).textContent || "";
+      const tone = (TOOLS[tool] || { tone: "read" }).tone;
+      const badge = el("span", "badge-kind " + tone);
+      badge.append(icon(BADGE[tool] || ICONS.code, 15));
+      item.classList.add("tone-" + tone);
+      item.prepend(badge);
       const at = new Date(item.dataset.at);
       if (isNaN(at)) continue;
       const clock = el("span", "clock", at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }));

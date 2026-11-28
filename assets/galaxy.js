@@ -31,7 +31,7 @@
     glow: 2.8, // the sprite's half-size, × the dot's radius
     dotShare: 0.36, // of the sprite, the solid dot
     glowAlpha: 0.4, // the soft glow around a dot
-    core: 0.12, // the soft core under a cluster
+    core: 0.3, // the bright soft core under a cluster
     dim: 0.06, // what a hover or a filter leaves of the rest
   };
   const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;

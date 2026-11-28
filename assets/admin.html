@@ -175,7 +175,8 @@
         <h2 id="card-graph-title"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.2"/><circle cx="18" cy="6" r="1.8"/><circle cx="12" cy="17.5" r="2.6"/><path d="M8 8.3l2.7 6.6M16.5 7.4l-3.3 7.6M8.2 6.8l7.9-.6"/></svg><span>Memory graph<small>A shared, linked memory for your AI coding agents</small></span></h2>
         <span id="graph-counts" class="card-count"></span>
         <span class="pill-live live-mirror"><i></i>Live</span>
-        <button id="graph-full" class="ghost tool small-tool" type="button" title="Open the graph full size" aria-label="Open the graph full size"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+        <button id="graph-labels" class="ghost tool small-tool" type="button" aria-pressed="false" title="Show labels" aria-label="Show labels"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></svg></button>
+        <button id="graph-full" class="ghost tool small-tool" type="button" title="Open the graph full size" aria-label="Open the graph full size"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
       </div>
       <div class="graph-body">
         <div id="graph-stage" class="graph-stage">
@@ -197,14 +198,14 @@
           <ul id="clusters" class="clusters"></ul>
           <h3 class="card-sub">Graph controls</h3>
           <div class="graph-controls">
-            <button id="graph-center" class="ghost tool" type="button" title="Fit the whole graph" aria-label="Fit the whole graph"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg></button>
-            <div class="graph-tools">
-              <button id="labels-toggle" class="ghost small labels-toggle" type="button" aria-pressed="false">Show labels</button>
-              <button id="graph-mode" class="ghost small graph-mode" type="button" aria-pressed="false">Show 2D</button>
-            </div>
+            <button id="graph-center" class="ghost tool" type="button" title="Fit the whole graph" aria-label="Fit the whole graph"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg></button>
+            <button id="graph-flat" class="ghost tool" type="button" title="Flat (2D)" aria-label="Flat graph (2D)" aria-pressed="true"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><circle cx="12" cy="12" r="2"/><path d="M7.5 7.5l3 3M16.5 7.5l-3 3M7.5 16.5l3-3M16.5 16.5l-3-3"/></svg></button>
+            <button id="graph-cube" class="ghost tool" type="button" title="3D (the engine)" aria-label="3D graph" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l7.5 4.2v8.6L12 20.5l-7.5-4.2V7.7z"/><path d="M4.5 7.7L12 12l7.5-4.3M12 12v8.5"/></svg></button>
+            <button id="graph-mode" class="graph-mode" type="button" aria-pressed="false" hidden>Show 2D</button>
+            <button id="labels-toggle" class="labels-toggle" type="button" aria-pressed="false" hidden>Show labels</button>
             <span class="zoom">
-              <button id="graph-zoom-out" class="ghost tool" type="button" aria-label="Zoom out"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg></button>
-              <button id="graph-zoom-in" class="ghost tool" type="button" aria-label="Zoom in"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
+              <button id="graph-zoom-out" class="ghost tool" type="button" aria-label="Zoom out"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg></button>
+              <button id="graph-zoom-in" class="ghost tool" type="button" aria-label="Zoom in"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
             </span>
           </div>
         </aside>
@@ -233,8 +234,8 @@
       <div class="card-head"><h2 id="card-board-title"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M15 4.5v15"/></svg>Board</h2><span id="board-summary" class="card-count"></span></div>
       <div class="kanban">
         <section class="lane lane-open" aria-label="Open"><div class="lane-head"><span>Open</span><b id="lane-open-count">–</b><button class="ghost tool lane-add" type="button" data-add="open" aria-label="Add a task" title="Add a task"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button></div><ul id="lane-open" class="lane-list"></ul></section>
-        <section class="lane lane-claimed" aria-label="In progress"><div class="lane-head"><span>In progress</span><b id="lane-claimed-count">–</b></div><ul id="lane-claimed" class="lane-list"></ul></section>
-        <section class="lane lane-done" aria-label="Done"><div class="lane-head"><span>Done</span><b id="lane-done-count">–</b></div><ul id="lane-done" class="lane-list"></ul></section>
+        <section class="lane lane-claimed" aria-label="In progress"><div class="lane-head"><span>In progress</span><b id="lane-claimed-count">–</b><button class="ghost tool lane-add" type="button" aria-label="Add a task" title="Add a task"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button></div><ul id="lane-claimed" class="lane-list"></ul></section>
+        <section class="lane lane-done" aria-label="Done"><div class="lane-head"><span>Done</span><b id="lane-done-count">–</b><button class="ghost tool lane-add" type="button" aria-label="Add a task" title="Add a task"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button></div><ul id="lane-done" class="lane-list"></ul></section>
       </div>
     </section>
 
