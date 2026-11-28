@@ -381,10 +381,38 @@ async fn devtools_version(port: u16) -> Result<(String, String)> {
     stream
         .write_all(b"GET /json/version HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
         .await?;
+    // Chrome keeps the connection open after its answer: read the head,
+    // then exactly Content-Length bytes.
     let mut reply = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut reply)).await??;
-    let text = String::from_utf8_lossy(&reply);
-    let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let body = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut buffer = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut buffer).await?;
+            if n == 0 {
+                break;
+            }
+            reply.extend_from_slice(&buffer[..n]);
+            if reply.len() > 1024 * 1024 {
+                anyhow::bail!("an answer too large");
+            }
+            if let Some(end) = reply.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&reply[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok());
+                if length.is_some_and(|length| reply.len() >= end + 4 + length) {
+                    break;
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&reply).into_owned();
+        Ok(text
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default())
+    })
+    .await??;
     let value: serde_json::Value = serde_json::from_str(body.trim())?;
     let url = value["webSocketDebuggerUrl"]
         .as_str()
@@ -592,6 +620,8 @@ mod tests {
                                 .as_bytes(),
                             )
                             .await;
+                        // Like Chrome: the connection stays open.
+                        tokio::time::sleep(Duration::from_secs(30)).await;
                         return;
                     }
                     let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
