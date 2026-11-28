@@ -1235,11 +1235,16 @@ More (with Memories, the graph full size, the Agents menu and the graph mode).
 
 **Graph mode** (settings gear → Memory graph, remembered per browser as
 `lore.graph.style`): **Galaxy**, the default, is a calm flat map (`galaxy.js`, a 2D
-canvas): small glowing rings coloured by project, a soft core under every larger
-cluster, every link as a thin coloured line, the agents on the rim with their names
-and a fan of lines to the memories they wrote; hovering shows the memory, a click
-opens it. Its layout is the engine's own 2D layout (`graph-worker.js`), and it draws
-only when something changes. **Engine** is the WebGL view described below, drawn in
+canvas) with a layout of its own (`layoutGalaxies()`): each of the largest projects
+(up to 16, from 8 memories) is a spiral galaxy, a hot core and a soft haze of its
+colour with its memories as filled glowing dots on two or three logarithmic arms;
+the small projects are dim star dust in a few loose clouds; the agents sit on a rim
+around them with their names (on hover only in a small card) and a fan of lines to
+the memories they wrote. Links inside a galaxy are thin coloured lines, links between
+galaxies faint arcs. The layout is deterministic: the same memories give the same
+picture, and a new memory takes the next place on its galaxy's arm. Hovering shows
+the memory, a click opens it, and it draws only when something changes. The WebGL
+engine is not even built while Galaxy is the chosen mode. **Engine** is the WebGL view described below, drawn in
 the card. In both, links are drawn with normal alpha blending, never additive, so a
 dense web stays a web of distinct lines; the engine's link alphas are in
 `LINK_VISIBILITY` at the top of `assets/admin.js`, the galaxy's in `LOOK` at the top

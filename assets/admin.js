@@ -2378,7 +2378,20 @@ function wantedGraphMode() {
   try { stored = localStorage.getItem(GRAPH_MODE_KEY); } catch { /* private mode */ }
   return stored === "2d" ? "2d" : "3d";
 }
-let graph = createGraph($("graph"), wantedGraphMode());
+// The Galaxy (galaxy.js, the default under Settings → Memory graph) is
+// built instead when it is the chosen style, so the WebGL engine is made
+// only when it is used (bento.js switches between the two).
+function galaxyChosen() {
+  if (!window.LoreGalaxy || !$("galaxy")) return false;
+  const asked = new URLSearchParams(location.search).get("graph");
+  if (asked === "2d" || asked === "3d") return false;
+  let stored = null;
+  try { stored = localStorage.getItem("lore.graph.style"); } catch { /* private mode */ }
+  return stored !== "engine";
+}
+let graph = galaxyChosen()
+  ? new window.LoreGalaxy($("galaxy"), $("graph-stage"))
+  : createGraph($("graph"), wantedGraphMode());
 
 function showGraphMode() {
   const flat = graph.mode === "2d";

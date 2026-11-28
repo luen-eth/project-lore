@@ -259,12 +259,27 @@
 
     resize() {
       const box = this.host.getBoundingClientRect();
+      const before = { w: this.width, h: this.height };
       this.ratio = Math.min(window.devicePixelRatio || 1, 2);
       this.width = Math.max(1, Math.round(box.width));
       this.height = Math.max(1, Math.round(box.height));
       this.canvas.width = Math.round(this.width * this.ratio);
       this.canvas.height = Math.round(this.height * this.ratio);
-      if (!this.touched) this.fit();
+      const shown = this.width > 1 && this.height > 1;
+      if (shown && this.pendingCenter) {
+        // An entry opened while the card was hidden: centre on it now.
+        const node = this.pendingCenter;
+        this.pendingCenter = null;
+        this.centerOn(this.byId.get(node.key) || node, true);
+      } else if (!this.touched) {
+        this.fit();
+      } else if (shown && before.w > 1 && before.h > 1) {
+        // The view keeps its centre when the card changes size.
+        this.view.x += (this.width - before.w) / 2;
+        this.view.y += (this.height - before.h) / 2;
+      } else if (shown) {
+        this.fit();
+      }
       this.draw();
     }
 
@@ -339,6 +354,7 @@
       const padX = Math.min(70, this.width * 0.12), padY = Math.min(36, this.height * 0.08);
       const w = Math.max(this.width - 2 * padX, 60), h = Math.max(this.height - 2 * padY, 60);
       const k = Math.min(w / Math.max(maxX - minX, 120), h / Math.max(maxY - minY, 120), 2.5);
+      this.fitK = k;
       this.view = { k, x: this.width / 2 - ((minX + maxX) / 2) * k, y: this.height / 2 - ((minY + maxY) / 2) * k };
       this.onCamera(this.view.x, this.view.y, this.view.k);
     }
@@ -356,12 +372,15 @@
       this.draw();
     }
 
-    centerOn(node) {
+    centerOn(node, instant) {
       if (!node) return;
+      // A hidden card has no size to centre in: do it when it shows.
+      if (this.width <= 1 || this.height <= 1) { this.pendingCenter = node; return; }
       this.touched = true;
-      const k = Math.max(this.view.k, 1.4);
+      // Close enough to see the entry's galaxy around it, not one lone dot.
+      const k = Math.max(this.view.k, Math.min(1.4, (this.fitK || this.view.k) * 2.2));
       const to = { k, x: this.width / 2 - node.x * k, y: this.height / 2 - node.y * k };
-      if (REDUCED) { this.view = to; this.draw(); return; }
+      if (REDUCED || instant) { this.view = to; this.draw(); return; }
       const from = { ...this.view }, started = performance.now();
       const step = (now) => {
         if (this.destroyed) return;

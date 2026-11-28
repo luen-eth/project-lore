@@ -181,6 +181,9 @@
       $("tooltip").hidden = true;
       showGraphMode();
     }
+    // The canvas in use shows, the other one does not.
+    $("galaxy").hidden = !galaxy;
+    $("graph").hidden = galaxy;
     app.classList.toggle("graph-galaxy", galaxy);
     app.classList.toggle("graph-engine", !galaxy);
     for (const choice of document.querySelectorAll("#graph-mode-choice [data-mode]")) {
@@ -428,6 +431,9 @@
   $("search-key").textContent = mac ? "⌘K" : "Ctrl K";
   window.addEventListener("keydown", (event) => {
     if (event.key.toLowerCase() !== "k" || !(event.ctrlKey || event.metaKey) || event.altKey || app.hidden) return;
+    // In a field (a note, a to-do, a form) the keys belong to the field.
+    const target = event.target;
+    if (target && target !== search && (target.closest("input, textarea, select, [contenteditable]") || target.isContentEditable)) return;
     // The terminal's frame keeps its keys; this is the page's.
     event.preventDefault();
     if (isPhone()) openSearch(); else { search.focus(); search.select(); }
@@ -690,17 +696,7 @@
         check.setAttribute("aria-label", done ? `#${task.id} is done` : `Mark #${task.id} done`);
         check.disabled = done || !writer;
         if (!writer && !done) check.title = "Marking a task done needs the write permission";
-        check.addEventListener("click", async () => {
-          check.disabled = true;
-          try {
-            const response = await api("/admin/api/tasks/" + task.id, {
-              method: "PUT", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "done", note: "" }),
-            });
-            if (!response.ok) check.disabled = false;
-          } catch (_) { check.disabled = false; }
-          loadBoard();
-        });
+        check.addEventListener("click", () => markDone(task, check));
         const body = el("div", "lane-body");
         const title = el("span", "lane-title", task.title);
         title.title = `#${task.id} ${task.title}`;
@@ -721,6 +717,59 @@
     }
     for (const add of document.querySelectorAll(".lane-add")) add.hidden = !writer;
     renderBell();
+  }
+
+  /* Ticking a task done: the board's own call. A failure says why and
+     the box comes back; a success offers Undo (reopen) for a few seconds. */
+  const toast = el("div", "board-toast");
+  toast.setAttribute("role", "status");
+  toast.hidden = true;
+  $("card-board").append(toast);
+  let toastTimer = 0;
+  function say(text, tone, undo) {
+    clearTimeout(toastTimer);
+    toast.replaceChildren(el("span", "", text));
+    toast.className = "board-toast " + (tone || "");
+    if (undo) {
+      const button = el("button", "ghost small", "Undo");
+      button.type = "button";
+      button.addEventListener("click", undo);
+      toast.append(button);
+    }
+    toast.hidden = false;
+    toastTimer = setTimeout(() => { toast.hidden = true; }, undo ? 6000 : 5000);
+  }
+  async function taskAction(task, action) {
+    try {
+      const response = await api("/admin/api/tasks/" + task.id, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, note: "" }),
+      });
+      if (response.ok) return null;
+      const body = await response.json().catch(() => ({}));
+      return body.error || `the server answered ${response.status}`;
+    } catch (_) {
+      return "the server could not be reached";
+    }
+  }
+  async function markDone(task, check) {
+    check.disabled = true;
+    check.classList.add("done");
+    const error = await taskAction(task, "done");
+    if (error) {
+      check.disabled = false;
+      check.classList.remove("done");
+      say(`#${task.id} could not be marked done: ${error}`, "bad");
+      return;
+    }
+    say(`#${task.id} marked done.`, "ok", async () => {
+      toast.hidden = true;
+      const again = await taskAction(task, "reopen");
+      if (again) say(`#${task.id} could not be reopened: ${again}`, "bad");
+      else say(`#${task.id} reopened.`, "ok");
+      loadBoard();
+    });
+    loadBoard();
   }
 
   function openBoard(tab) {

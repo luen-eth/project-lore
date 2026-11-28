@@ -184,7 +184,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .menu-item strong { font-weight: 600; }
 .menu-item small { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-avatar { width: 26px; height: 26px; flex: none; }
-#settings-menu.actions { display: grid; overflow: visible; padding: 8px; }
+#settings-menu.actions { display: grid; overflow-x: hidden; overflow-y: auto; padding: 8px; }
 #settings-menu.actions > #side-toggle, #settings-menu.actions > #feed-toggle,
 #settings-menu.actions > #board-toggle, #settings-menu.actions > #agents-toggle,
 #settings-menu.actions > button.bento-moved { display: none !important; }
@@ -828,3 +828,26 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   #card-server .srv-body { margin-top: 6px; gap: 6px; }
   #bento-left { gap: 12px; }
 }
+
+/* Phones: the menus scroll inside the space between the bars, clear of the
+   tab bar and the home indicator. */
+@media (max-width: 760px) {
+  .menu, #settings-menu.actions {
+    bottom: calc(var(--tab-h) + 10px);
+    max-height: calc(100dvh - var(--top-h) - var(--tab-h) - 20px);
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
+  }
+}
+
+/* The board card's notice (a task ticked done, Undo, or why it failed) */
+.card-board { position: relative; }
+.board-toast {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 2;
+  display: flex; align-items: center; gap: 12px; max-width: calc(100% - 28px);
+  padding: 8px 10px 8px 14px; border-radius: 12px; font-size: 13px;
+  border: 1px solid var(--card-edge); background: #0d1220; box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+}
+.board-toast.ok { border-color: rgba(95, 211, 154, 0.45); }
+.board-toast.bad { border-color: rgba(240, 122, 140, 0.55); color: #ffc7d0; }
+.board-toast[hidden] { display: none; }
