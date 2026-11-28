@@ -1201,6 +1201,12 @@ function connectStream() {
     }
     window.dispatchEvent(new CustomEvent("lore-run", { detail: run }));
   });
+  // The server's resource use, for the widget in stats.js.
+  source.addEventListener("stats", (event) => {
+    let sample;
+    try { sample = JSON.parse(event.data); } catch (_) { return; }
+    window.dispatchEvent(new CustomEvent("lore-stats", { detail: sample }));
+  });
 }
 
 /* The runs going on when the page loads (and after a dropped stream). */

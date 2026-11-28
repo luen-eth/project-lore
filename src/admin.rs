@@ -21,6 +21,7 @@ mod builtin;
 mod factors;
 mod notes;
 mod security;
+mod stats;
 
 pub use binding::IpBind;
 
@@ -498,6 +499,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
     ROUTES
         .iter()
         .chain(builtin::ROUTES)
+        .chain(stats::ROUTES)
         .find(|(m, path, _)| *m == method && *path == pattern)
         .map(|(_, _, access)| *access)
 }
@@ -585,6 +587,8 @@ pub struct Admin {
     /// again.
     terminal_recheck: Duration,
     sign_in: SignInOptions,
+    /// The server-stats sampler, running while a page listens.
+    stats: crate::stats::Stats,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -620,6 +624,7 @@ impl Admin {
         vault: Option<VaultKey>,
         guard: ops::Guard,
     ) -> Self {
+        let stats = crate::stats::Stats::new(db.data_dir());
         Self {
             db,
             password,
@@ -661,6 +666,7 @@ impl Admin {
             task_runner: None,
             terminal_recheck: TERMINAL_RECHECK,
             sign_in: SignInOptions::default(),
+            stats,
         }
     }
 
@@ -1107,6 +1113,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
                 .delete(delete_user),
         )
         .merge(builtin::routes())
+        .merge(stats::routes())
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(admin.clone(), guard))
         // Before the guard: a cross-site write is refused whoever sent it.
@@ -1128,6 +1135,8 @@ fn build_id() -> String {
         SIGNIN_SCRIPT,
         builtin::SCRIPT,
         builtin::STYLE,
+        stats::SCRIPT,
+        stats::STYLE,
     )
         .hash(&mut hasher);
     format!("{:016x}", hasher.finish())
@@ -2560,7 +2569,8 @@ async fn pulse(State(admin): State<Arc<Admin>>) -> Response {
     respond(result)
 }
 
-/// Server-sent events: one `activity` event per agent action, as it happens.
+/// Server-sent events: one `activity` event per agent action, as it happens;
+/// `run` events of the built-in agents; `stats` samples of the server.
 async fn events(
     State(admin): State<Arc<Admin>>,
     Extension(me): Extension<SignedIn>,
@@ -2593,7 +2603,9 @@ async fn events(
     });
     // Ends when lore shuts down: an open admin page would otherwise keep
     // the graceful shutdown waiting for as long as it stays open.
-    let stream = crate::shutdown::until_stopping(activity.merge(runs));
+    // The server's resource use, every few seconds while the page is open.
+    let stats = stats::events(&admin);
+    let stream = crate::shutdown::until_stopping(activity.merge(runs).merge(stats));
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
 }
 
@@ -4795,6 +4807,55 @@ mod tests {
 
     async fn serve() -> (String, Arc<Admin>) {
         serve_with(Some(test_vault_key())).await
+    }
+
+    #[tokio::test]
+    async fn server_stats_need_a_session_and_reach_the_viewer() {
+        let (base, _admin) = serve().await;
+        let client = reqwest::Client::new();
+        let response = client
+            .get(format!("{base}/admin/api/events"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401);
+        for asset in ["/admin/stats.js", "/admin/stats.css"] {
+            let response = client.get(format!("{base}{asset}")).send().await.unwrap();
+            assert_eq!(response.status(), 200, "{asset}");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+
+        // The viewer, the least of the roles, gets the samples.
+        let mut response = client
+            .get(format!("{base}/admin/api/events"))
+            .header(header::COOKIE, format!("{COOKIE}=viewer-token"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let mut text = String::new();
+        let data = loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(10), response.chunk())
+                .await
+                .expect("a stats event within ten seconds")
+                .unwrap()
+                .unwrap();
+            text.push_str(&String::from_utf8_lossy(&chunk));
+            if let Some(start) = text.find("event: stats\ndata: ") {
+                let rest = &text[start + "event: stats\ndata: ".len()..];
+                if let Some(end) = rest.find('\n') {
+                    break rest[..end].to_string();
+                }
+            }
+        };
+        let sample: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert!(sample["interval_ms"].as_u64().unwrap() >= 1000);
+        let memory = sample["memory"]["percent"].as_f64().unwrap();
+        assert!((0.0..=100.0).contains(&memory), "{sample}");
+        let disk = &sample["disk"];
+        assert!(disk["used"].as_u64().unwrap() <= disk["total"].as_u64().unwrap());
+        // Figures only: no path of the data directory.
+        assert!(!data.contains("lore-admin-test"), "{data}");
     }
 
     #[tokio::test]

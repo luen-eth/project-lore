@@ -17,6 +17,7 @@ mod runner;
 mod runscope;
 mod server;
 mod shutdown;
+mod stats;
 mod taskrunner;
 mod toolui;
 mod totp;
