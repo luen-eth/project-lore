@@ -137,6 +137,7 @@
     const s = data.state;
     const intro = el("p", "muted small-text", "One headless Chrome tab the agents share, one at a time, for previews. Its only way out is lore's proxy: the hosts below and nothing else. It holds no credentials; its profile is deleted when it is released.");
     scroll.append(intro);
+    if (data.open_internet) scroll.append(el("p", "integrations-banner browser-open-warning", "Open internet is ON: agents can open any public website, and pages can try to mislead them. Lore, the panels, private networks and the never-allowed list stay blocked."));
     if (!s.configured) scroll.append(el("p", "integrations-banner", "Not set up: set LORE_BROWSER_TOKEN on lore and on the browser service (docker-compose.agents.yml)."));
     if (!data.ops_enabled) scroll.append(el("p", "integrations-banner", "\"Agents may operate services\" is off (Integrations): agents cannot use the browser."));
 
@@ -177,12 +178,13 @@
       auto.addEventListener("change", () => { try { localStorage.setItem(AUTO_KEY, auto.checked ? "1" : "0"); } catch { /* private */ } });
       const autoLabel = el("label", "switch-line");
       autoLabel.append(auto, el("span", "", " Open automatically when an agent uses the browser (this browser)"));
-      scroll.append(label, autoLabel);
+      scroll.append(label, autoLabel, openInternetSwitch(data));
     }
 
     scroll.append(el("h3", "", "Allowlist"));
+    if (data.open_internet) scroll.append(el("p", "muted small-text", "Bypassed while open internet is on: every public host opens on ports 80 and 443. The entries below still add what they add (other ports, a private range)."));
     const list = el("ul", "board-list");
-    if (!data.allow.length) list.append(el("li", "none", "Nothing is allowed yet: the browser opens no page."));
+    if (!data.allow.length) list.append(el("li", "none", data.open_internet ? "No entries." : "Nothing is allowed yet: the browser opens no page."));
     for (const entry of data.allow) {
       const item = el("li", "board-item");
       const extra = [entry.ports && `ports ${entry.ports}`, entry.resolve_cidr && `resolves in ${entry.resolve_cidr}`, entry.private_cidr && `private ${entry.private_cidr}`].filter(Boolean).join(" · ");
@@ -211,6 +213,38 @@
       sessions.append(el("li", "board-meta", `${row.started_at} ${row.holder} · ${row.ended_at ? "ended " + row.ended_at + " (" + row.end_reason + ")" : "running"} · ${row.pages} pages, ${row.actions} actions`));
     }
     scroll.append(sessions);
+  }
+
+  const OPEN_WARNING = "Allow any public website?\n\n" +
+    "This turns the allowlist off. Agents using the browser can then open any public site, read it and be influenced by what it says (prompt injection), and a page can send anything an agent types into it to anywhere on the internet.\n\n" +
+    "Lore itself, the control panels, private networks and the never-allowed list stay blocked.\n\n" +
+    "You will be asked to confirm your sign-in.";
+
+  /* The open-internet switch: on asks for a warning and a fresh sign-in,
+     off is one click. Disabled with the reason when the server forbids it. */
+  function openInternetSwitch(data) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = Boolean(data.open_internet);
+    box.disabled = Boolean(data.open_internet_forbidden) && !data.open_internet;
+    box.addEventListener("change", async () => {
+      const on = box.checked;
+      if (on && !window.confirm(OPEN_WARNING)) { box.checked = false; return; }
+      const sender = typeof sendFresh === "function" ? sendFresh : send;
+      const result = await sender("/admin/api/browser/open-internet", { on }, "PUT");
+      const ok = result.response.ok;
+      say(ok ? (on ? "Open internet is on: any public website opens." : "Open internet is off: only the allowlist opens.") : (result.body.error || "Not saved."), ok && !on ? "ok" : "bad");
+      load();
+    });
+    const label = el("label", "switch-line");
+    label.append(box, el("span", "", " Allow any public website (turn off the allowlist)"));
+    if (data.open_internet) label.append(el("span", "browser-open-badge", "OPEN INTERNET"));
+    if (data.open_internet_forbidden) {
+      const wrap = el("div", "");
+      wrap.append(label, el("p", "muted small-text", `Unavailable: ${data.open_internet_forbidden}.`));
+      return wrap;
+    }
+    return label;
   }
 
   function allowForm(data) {
@@ -274,6 +308,9 @@
   title.append(who, where);
   const badge = el("span", "term-state", "");
   badge.setAttribute("role", "status");
+  const openBadge = el("span", "browser-open-badge", "OPEN INTERNET");
+  openBadge.title = "Open-internet mode: the browser opens any public website (Browser panel)";
+  openBadge.hidden = true;
   const buttons = el("div", "term-buttons");
   const take = button("Take control", "", () => liveSend({ t: ui.state && controlledByMe(ui.state) ? "give" : "take" }));
   const releaseButton = button("Release", "", () => owner("release"));
@@ -282,9 +319,10 @@
   const hide = button("Hide", "", () => hideWindow());
   hide.title = "Close the window; the browser goes on and the Browser chip brings it back";
   buttons.append(take, releaseButton, stopButton, expand, hide);
-  bar.append(title, badge, buttons);
+  bar.append(title, openBadge, badge, buttons);
   const nav = el("form", "browser-nav");
   const navInput = input("https://… (an allowed host)");
+  const navHint = () => { navInput.placeholder = ui.state && ui.state.open_internet ? "https://… (any public website)" : "https://… (an allowed host)"; };
   nav.append(navInput, button("Go", "", () => submitNav()));
   nav.addEventListener("submit", (event) => { event.preventDefault(); submitNav(); });
   const body = el("div", "term-body browser-body");
@@ -350,11 +388,13 @@
     const mine = controlledByMe(state);
     badge.textContent = mine ? "controlled by you" : state.controller && state.controller !== "agent" ? `controlled by ${state.controller.replace("owner:", "")}` : held ? "agent" : "closed";
     badge.className = "term-state " + (mine ? "open" : held ? "connecting" : "ended");
+    openBadge.hidden = !state.open_internet;
     take.textContent = mine ? "Give back" : "Take control";
     take.hidden = !held;
     releaseButton.hidden = !held;
     stopButton.hidden = !held;
     nav.hidden = !mine;
+    navHint();
     win.classList.toggle("controlling", mine);
     if (!held) {
       empty.hidden = false;
