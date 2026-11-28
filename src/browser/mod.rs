@@ -392,6 +392,26 @@ impl Page {
                 .await;
         }
         self.wait_idle(Duration::from_secs(2)).await;
+        if navigating {
+            self.refresh_title().await;
+        }
+    }
+
+    /// The title as Chrome has it now (its change event may come later).
+    async fn refresh_title(&self) {
+        if let Ok(info) = self
+            .cdp
+            .call(
+                None,
+                "Target.getTargetInfo",
+                json!({"targetId": self.target}),
+            )
+            .await
+            && let Some(title) = info["targetInfo"]["title"].as_str()
+        {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).title =
+                title.chars().take(500).collect();
+        }
     }
 
     fn seqs(&self) -> (u64, u64) {
@@ -1886,20 +1906,7 @@ async fn navigate(page: &Page, url: &str) -> Result<Option<String>, String> {
         .await;
     let left = Duration::from_secs(30).saturating_sub(started.elapsed());
     let idle = page.wait_idle(left).await;
-    // The title as Chrome has it now (its change event may come later).
-    if let Ok(info) = page
-        .cdp
-        .call(
-            None,
-            "Target.getTargetInfo",
-            json!({"targetId": page.target}),
-        )
-        .await
-        && let Some(title) = info["targetInfo"]["title"].as_str()
-    {
-        page.state.lock().unwrap_or_else(|e| e.into_inner()).title =
-            title.chars().take(500).collect();
-    }
+    page.refresh_title().await;
     if page.cdp.is_closed() {
         return Err("the browser crashed or ran out of memory; open it again".into());
     }
@@ -2169,6 +2176,8 @@ fn handle_event(browser: &Browser, page: &Page, method: &str, ours: bool, params
                     state.url = url.chars().take(4000).collect();
                 }
                 state.navigations += 1;
+                // Errors are counted per page.
+                state.errors = 0;
                 drop(state);
                 changed();
                 browser.publish_state();
