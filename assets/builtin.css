@@ -233,6 +233,8 @@
 .browser-nav { display: flex; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line, rgba(255,255,255,0.08)); }
 .browser-nav[hidden] { display: none; }
 .browser-nav input { flex: 1; min-width: 0; }
+.browser-notice { padding: 6px 10px; font-size: 12px; color: var(--danger, #ff6b6b); border-bottom: 1px solid var(--line, rgba(255,255,255,0.08)); overflow-wrap: anywhere; }
+.browser-notice[hidden] { display: none; }
 .browser-chip[hidden] { display: none; }
 .browser-chip { color: var(--accent); }
 .browser-panel .switch-line { display: block; margin: 6px 0; }

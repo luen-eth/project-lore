@@ -5539,6 +5539,29 @@ function renderEmbeddingStatus(status) {
     bar.max = status.total; bar.value = status.done;
     box.append(bar);
   }
+  renderSwitchProgress(status);
+}
+
+/* The chosen model's own row says how far its switch is, so the progress is
+   where the owner just clicked, not only in the line above the list. */
+function renderSwitchProgress(status) {
+  const slot = $("embedding-switch-progress");
+  if (!slot || !status) return;
+  slot.replaceChildren();
+  let text = "";
+  if (status.phase === "loading") text = status.target ? `Loading ${status.target}… (the first time it is downloaded)` : "Loading the model…";
+  else if (status.phase === "switching" && status.total) {
+    const percent = Math.floor((status.done / status.total) * 100);
+    text = `Embedding again: ${status.done} of ${status.total} (${percent}%). Search uses ${status.active} until then.`;
+  } else if (status.phase === "embedding" && status.total) text = `Finishing ${status.active} first: ${status.done} of ${status.total}.`;
+  else if (status.phase === "failed") text = `Failed: ${status.error || "unknown error"}.`;
+  if (!text) return;
+  slot.append(el("span", "", text));
+  if ((status.phase === "switching" || status.phase === "embedding") && status.total) {
+    const bar = document.createElement("progress");
+    bar.max = status.total; bar.value = status.done;
+    slot.append(bar);
+  }
 }
 
 async function loadEmbeddings() {
@@ -5581,8 +5604,14 @@ async function loadEmbeddings() {
       actions.append(remove);
     }
     item.append(head, actions, hints);
+    if (model.chosen && !model.active) {
+      const progress = el("span", "model-progress");
+      progress.id = "embedding-switch-progress";
+      item.append(progress);
+    }
     list.append(item);
   }
+  renderSwitchProgress(data.status);
 }
 
 async function chooseEmbeddingModel(model, data) {

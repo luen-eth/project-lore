@@ -1872,7 +1872,20 @@ impl Browser {
                 page.send("Input.insertText", json!({"text": s}));
             }
             OwnerInput::Nav { url } => {
-                let parsed = self.check_url(&url)?;
+                let parsed = match self.check_url(&url) {
+                    Ok(parsed) => parsed,
+                    Err(why) => {
+                        let shown: String = url.chars().take(200).collect();
+                        self.event(
+                            &format!("owner:{user}"),
+                            "owner_input",
+                            &shown,
+                            "refused",
+                            &why,
+                        );
+                        return Err(why);
+                    }
+                };
                 self.event(
                     &format!("owner:{user}"),
                     "owner_input",
