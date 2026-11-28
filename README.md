@@ -390,8 +390,9 @@ PY
 node -e 'const fs=require("fs");fetch("<url>",{method:"PUT",headers:{authorization:"Bearer "+process.env.LORE_AGENT_TOKEN},body:fs.readFileSync("dist/app.tar.gz")}).then(r=>r.text()).then(console.log)'
 ```
 
-(`$LORE_AGENT_TOKEN` in built-in terminals and runs, which reach lore at
-`LORE_RUNNER_LORE_URL`; elsewhere the agent's own lore token.) The body must be exactly
+(`$LORE_AGENT_TOKEN` for the CLI in a built-in agent's terminal and for a run, which
+reach lore at `LORE_RUNNER_LORE_URL`; a terminal's plain shell gets no lore token;
+elsewhere the agent's own lore token.) The body must be exactly
 the size given (413 when longer, 400 when shorter, 409 for another `sha256`, 507 when a
 quota or the disk is full, 403 for another agent's token, 404 for an unknown or used
 URL).
