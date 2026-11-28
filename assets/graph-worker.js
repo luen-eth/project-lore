@@ -1,25 +1,42 @@
 "use strict";
 
-/* project-lore admin view: the memory graph's force layout, in 3D, off the
-   page's main thread. The page sends the nodes and links once per data
-   change; this worker moves them until the layout settles and sends the
-   positions back in transferable Float32Arrays (two of them circulate, so
-   nothing is allocated per tick). No dependencies. */
+/* project-lore admin view: the memory graph's force layout, off the page's
+   main thread, in 3D (the WebGL view) or 2D (the flat view: z stays 0).
+   The page sends the nodes and links once per data change; this worker
+   moves them until the layout settles and sends the positions back in
+   transferable Float32Arrays (two of them circulate, so nothing is
+   allocated per tick). No dependencies.
+
+   The shape: every project hub has a home ("anchor"). The biggest project
+   sits in the middle and the others are packed outwards by size, each
+   given room for its own cluster, along a low-discrepancy spiral, so the
+   cloud grows with the number and size of projects instead of piling up
+   in the centre. Memories ring their hub; links between memories of
+   different projects barely pull, so they cannot drag the clusters
+   together. Agents sit on a shell around the cloud, on the side of the
+   projects they wrote in; their links pull nothing. */
 
 const NEURON = 0, HUB = 1, AGENT = 2;
 const LINK_HUB = 0, LINK_SYNAPSE = 1, LINK_AGENT = 2;
-const CUTOFF = 240; // repulsion reach; a grid of this cell size finds the pairs
+const CUTOFF = 150; // repulsion reach; a grid of this cell size finds the pairs
 const SETTLED = 0.02; // below this alpha the layout stops
 const DECAY = 0.986;
 const TICK_MS = 16;
-const AGENT_SHELL = 300;
+const GAP3 = 40, GAP2 = 14; // between neighbouring clusters
+const PACK3 = 0.16, PACK2 = 0.5; // how much of the ball (disc) the clusters fill
+// Plastic-number steps: any run of consecutive hubs spreads over the sphere.
+const STEP1 = 0.7548776662466927, STEP2 = 0.5698402909980532;
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
-let count = 0;
+let count = 0, dims = 3;
 let pos = new Float32Array(0), vel = new Float32Array(0);
 let group = new Int32Array(0);
 let kind = new Uint8Array(0), fixed = new Uint8Array(0), members = new Float32Array(0);
 let linkA = new Int32Array(0), linkB = new Int32Array(0), linkKind = new Uint8Array(0), linkStrength = new Float32Array(0);
 let hubs = new Int32Array(0), agents = new Int32Array(0);
+let anchor = new Float32Array(0); // hubs' homes, agents' places on the shell
+let reach = new Float32Array(0); // per hub: the radius its cluster needs
+let cloud = 200; // radius of the packed clusters
 let alpha = 0;
 let paused = false, timer = 0, generation = 0;
 // Buffers the page has handed back, ready to carry positions again.
@@ -28,6 +45,94 @@ let owed = false; // the latest positions still have to reach the page
 
 // The spatial grid, reused between ticks.
 let cellOf = new Int32Array(0), cellStart = new Int32Array(0), cellItems = new Int32Array(0);
+
+/* How far a hub's memories sit from it, for a project of m memories. */
+function ringRadius(m) {
+  m = Math.max(m, 1);
+  return dims === 3 ? 14 + 12 * Math.cbrt(m) : 8 + 6 * Math.sqrt(m);
+}
+
+/* Homes for the hubs (largest first, from the middle outwards), the
+   cloud's radius, and the agents' places on the shell around it. */
+function placeAnchors() {
+  anchor = new Float32Array(count * 3);
+  reach = new Float32Array(count);
+  const order = Array.from(hubs).sort((a, b) => members[b] - members[a] || a - b);
+  let filled = 0;
+  cloud = 0;
+  order.forEach((h, k) => {
+    const f = ringRadius(members[h]) * 1.3 + (dims === 3 ? GAP3 : GAP2);
+    reach[h] = f;
+    const o = h * 3;
+    if (dims === 3) {
+      const r = k === 0 ? 0 : Math.cbrt((filled + (f * f * f) / 2) / PACK3);
+      filled += f * f * f;
+      const u = (0.5 + k * STEP1) % 1, v = (0.5 + k * STEP2) % 1;
+      const z = 1 - 2 * u, s = Math.sqrt(Math.max(1 - z * z, 0)), t = 2 * Math.PI * v;
+      anchor[o] = r * s * Math.cos(t); anchor[o + 1] = r * z; anchor[o + 2] = r * s * Math.sin(t);
+      cloud = Math.max(cloud, r + f);
+    } else {
+      const r = k === 0 ? 0 : Math.sqrt((filled + (f * f) / 2) / PACK2);
+      filled += f * f;
+      const t = k * GOLDEN_ANGLE;
+      anchor[o] = r * Math.cos(t); anchor[o + 1] = r * Math.sin(t);
+      cloud = Math.max(cloud, r + f);
+    }
+  });
+  if (!order.length) cloud = 200;
+  // Agents: towards the projects they wrote in, on a shell outside.
+  const sum = new Float32Array(count * 3), seen = new Float32Array(count);
+  for (let l = 0; l < linkA.length; l++) {
+    if (linkKind[l] !== LINK_AGENT) continue;
+    let a = linkA[l], h = linkB[l];
+    if (kind[a] !== AGENT) { const t = a; a = h; h = t; }
+    if (kind[a] !== AGENT || kind[h] !== HUB) continue;
+    const ho = h * 3, d = Math.hypot(anchor[ho], anchor[ho + 1], anchor[ho + 2]);
+    if (d < 1) continue;
+    // Big projects count more.
+    const w = Math.sqrt(members[h] || 1);
+    for (let k = 0; k < 3; k++) sum[a * 3 + k] += (anchor[ho + k] / d) * w;
+    seen[a] += w;
+  }
+  const shell = cloud * 1.03 + 40;
+  agents.forEach((a, k) => {
+    const o = a * 3;
+    let x = seen[a] ? sum[o] / seen[a] : 0, y = seen[a] ? sum[o + 1] / seen[a] : 0, z = seen[a] ? sum[o + 2] / seen[a] : 0;
+    // A spread of their own keeps agents who wrote everywhere apart.
+    if (dims === 3) {
+      const u = (0.5 + k * STEP1 + 0.25) % 1, v = (0.5 + k * STEP2) % 1;
+      const zz = 1 - 2 * u, s = Math.sqrt(Math.max(1 - zz * zz, 0)), t = 2 * Math.PI * v;
+      x += 0.45 * s * Math.cos(t); y += 0.45 * zz; z += 0.45 * s * Math.sin(t);
+    } else {
+      const t = (k / Math.max(agents.length, 1)) * Math.PI * 2 + 0.4;
+      x += 0.45 * Math.cos(t); y += 0.45 * Math.sin(t); z = 0;
+    }
+    const d = Math.hypot(x, y, z) || 1;
+    anchor[o] = (x / d) * shell; anchor[o + 1] = (y / d) * shell; anchor[o + 2] = (z / d) * shell;
+  });
+}
+
+/* Positions for nodes the page had no place for: hubs at home, memories
+   around their hub, agents on the shell. */
+function seed(known) {
+  const random = Math.random;
+  for (let i = 0; i < count; i++) {
+    if (known && known[i]) continue;
+    const o = i * 3;
+    if (kind[i] === HUB || kind[i] === AGENT) {
+      pos[o] = anchor[o] + (random() - 0.5) * 4; pos[o + 1] = anchor[o + 1] + (random() - 0.5) * 4; pos[o + 2] = dims === 3 ? anchor[o + 2] + (random() - 0.5) * 4 : 0;
+    }
+  }
+  for (let i = 0; i < count; i++) {
+    if ((known && known[i]) || kind[i] !== NEURON) continue;
+    const o = i * 3, h = group[i];
+    let x = random() * 2 - 1, y = random() * 2 - 1, z = dims === 3 ? random() * 2 - 1 : 0;
+    const d = Math.hypot(x, y, z) || 1;
+    const r = h >= 0 ? ringRadius(members[h]) * (0.7 + random() * 0.4) : 40;
+    const cx = h >= 0 ? pos[h * 3] : 0, cy = h >= 0 ? pos[h * 3 + 1] : 0, cz = h >= 0 ? pos[h * 3 + 2] : 0;
+    pos[o] = cx + (x / d) * r; pos[o + 1] = cy + (y / d) * r; pos[o + 2] = dims === 3 ? cz + (z / d) * r : 0;
+  }
+}
 
 function grid() {
   let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
@@ -62,18 +167,20 @@ function grid() {
   // Shift the starts back into place.
   for (let c = cells; c > 0; c--) cellStart[c] = cellStart[c - 1];
   cellStart[0] = 0;
-  return { gx, gy, gz };
+  return { gx, gy, gz, size };
 }
 
 function repel(i, j) {
-  const wi = kind[i] === NEURON ? 1 : 5, wj = kind[j] === NEURON ? 1 : 5;
+  // Agents keep to their shell; the memories and hubs push each other.
+  if (kind[i] === AGENT || kind[j] === AGENT) return;
+  const wi = kind[i] === NEURON ? 1 : 3, wj = kind[j] === NEURON ? 1 : 3;
   // Memories of different projects push harder: the clusters stay apart.
-  const apart = group[i] !== group[j] ? 5 : 1;
+  const apart = group[i] !== group[j] ? 3 : 1;
   let dx = pos[j * 3] - pos[i * 3], dy = pos[j * 3 + 1] - pos[i * 3 + 1], dz = pos[j * 3 + 2] - pos[i * 3 + 2];
   let d2 = dx * dx + dy * dy + dz * dz;
   if (d2 > CUTOFF * CUTOFF) return;
-  if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; dz = Math.random() - 0.5; d2 = 0.25; }
-  const force = (wi * wj * apart * 520) / (d2 + 40);
+  if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; dz = dims === 3 ? Math.random() - 0.5 : 0; d2 = dx * dx + dy * dy + dz * dz || 0.25; }
+  const force = (wi * wj * apart * 420) / (d2 + 40);
   const d = Math.sqrt(d2);
   const fx = (dx / d) * force, fy = (dy / d) * force, fz = (dz / d) * force;
   vel[i * 3] -= fx; vel[i * 3 + 1] -= fy; vel[i * 3 + 2] -= fz;
@@ -98,64 +205,66 @@ function tick() {
       }
     }
   }
-  // Projects keep their distance at any range, so the clusters spread
-  // over a ball instead of piling up.
+  // Hubs: drawn home, and two clusters never overlap.
   for (let a = 0; a < hubs.length; a++) {
+    const i = hubs[a], o = i * 3;
+    vel[o] += (anchor[o] - pos[o]) * 0.05; vel[o + 1] += (anchor[o + 1] - pos[o + 1]) * 0.05; vel[o + 2] += (anchor[o + 2] - pos[o + 2]) * 0.05;
     for (let b = a + 1; b < hubs.length; b++) {
-      const i = hubs[a], j = hubs[b];
-      const dx = pos[j * 3] - pos[i * 3], dy = pos[j * 3 + 1] - pos[i * 3 + 1], dz = pos[j * 3 + 2] - pos[i * 3 + 2];
-      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01;
-      const force = 2500 / (d + 60);
-      const fx = (dx / d) * force, fy = (dy / d) * force, fz = (dz / d) * force;
-      vel[i * 3] -= fx; vel[i * 3 + 1] -= fy; vel[i * 3 + 2] -= fz;
+      const j = hubs[b];
+      const dx = pos[j * 3] - pos[o], dy = pos[j * 3 + 1] - pos[o + 1], dz = pos[j * 3 + 2] - pos[o + 2];
+      const need = (reach[i] + reach[j]) * 0.92;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 >= need * need) continue;
+      const d = Math.sqrt(d2) || 0.01;
+      const push = (need - d) * 0.06;
+      const fx = (dx / d) * push, fy = (dy / d) * push, fz = (dz / d) * push;
+      vel[o] -= fx; vel[o + 1] -= fy; vel[o + 2] -= fz;
       vel[j * 3] += fx; vel[j * 3 + 1] += fy; vel[j * 3 + 2] += fz;
     }
   }
-  // Agents spread over their shell the same way.
+  // Agents: to their place on the shell, and apart from each other.
   for (let a = 0; a < agents.length; a++) {
+    const i = agents[a], o = i * 3;
+    vel[o] += (anchor[o] - pos[o]) * 0.06; vel[o + 1] += (anchor[o + 1] - pos[o + 1]) * 0.06; vel[o + 2] += (anchor[o + 2] - pos[o + 2]) * 0.06;
     for (let b = a + 1; b < agents.length; b++) {
-      const i = agents[a], j = agents[b];
-      const dx = pos[j * 3] - pos[i * 3], dy = pos[j * 3 + 1] - pos[i * 3 + 1], dz = pos[j * 3 + 2] - pos[i * 3 + 2];
+      const j = agents[b];
+      const dx = pos[j * 3] - pos[o], dy = pos[j * 3 + 1] - pos[o + 1], dz = pos[j * 3 + 2] - pos[o + 2];
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01;
-      const force = 1500 / (d + 60);
+      const force = 900 / (d + 40);
       const fx = (dx / d) * force, fy = (dy / d) * force, fz = (dz / d) * force;
-      vel[i * 3] -= fx; vel[i * 3 + 1] -= fy; vel[i * 3 + 2] -= fz;
+      vel[o] -= fx; vel[o + 1] -= fy; vel[o + 2] -= fz;
       vel[j * 3] += fx; vel[j * 3 + 1] += fy; vel[j * 3 + 2] += fz;
     }
   }
-  // Springs.
+  // Springs. Agent links pull nothing (the agents have their places);
+  // links across projects pull only a little.
   for (let l = 0; l < linkA.length; l++) {
+    const kindOf = linkKind[l];
+    if (kindOf === LINK_AGENT) continue;
     const a = linkA[l], b = linkB[l];
     const dx = pos[b * 3] - pos[a * 3], dy = pos[b * 3 + 1] - pos[a * 3 + 1], dz = pos[b * 3 + 2] - pos[a * 3 + 2];
     const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01;
-    let rest = 58, stiffness = 0.02 + linkStrength[l] * 0.05;
-    if (linkKind[l] === LINK_HUB) { rest = 46 + Math.sqrt(members[a] || members[b] || 1) * 11; stiffness = 0.05; }
-    else if (linkKind[l] === LINK_AGENT) { rest = 230; stiffness = 0.008; }
+    let rest, stiffness;
+    if (kindOf === LINK_HUB) {
+      rest = ringRadius(members[a] || members[b] || 1);
+      stiffness = 0.06;
+    } else if (group[a] === group[b]) {
+      rest = 22; stiffness = 0.012 + linkStrength[l] * 0.03;
+    } else {
+      rest = 0; stiffness = 0.0006;
+    }
     const pull = (d - rest) * stiffness;
     const fx = (dx / d) * pull, fy = (dy / d) * pull, fz = (dz / d) * pull;
     vel[a * 3] += fx; vel[a * 3 + 1] += fy; vel[a * 3 + 2] += fz;
     vel[b * 3] -= fx; vel[b * 3 + 1] -= fy; vel[b * 3 + 2] -= fz;
   }
-  // Gravity, damping, a speed cap so a crowded start cannot explode.
-  // Agents keep to a shell around the cloud instead of its middle.
-  let spread = 0, memories = 0;
+  // Damping and a speed cap so a crowded start cannot explode. Memories
+  // without a project drift to the middle.
   for (let i = 0; i < count; i++) {
-    if (kind[i] !== NEURON) continue;
     const o = i * 3;
-    spread += pos[o] * pos[o] + pos[o + 1] * pos[o + 1] + pos[o + 2] * pos[o + 2];
-    memories++;
-  }
-  const shell = Math.max(AGENT_SHELL, Math.sqrt(spread / Math.max(memories, 1)) * 1.15);
-  for (let i = 0; i < count; i++) {
-    const g = kind[i] === HUB ? 0.004 : kind[i] === AGENT ? 0 : 0.0025;
-    const o = i * 3;
-    if (kind[i] === AGENT) {
-      const d = Math.sqrt(pos[o] * pos[o] + pos[o + 1] * pos[o + 1] + pos[o + 2] * pos[o + 2]) || 0.01;
-      const pull = ((d - shell) * 0.2) / d;
-      vel[o] -= pos[o] * pull; vel[o + 1] -= pos[o + 1] * pull; vel[o + 2] -= pos[o + 2] * pull;
-    }
     if (fixed[i]) { vel[o] = 0; vel[o + 1] = 0; vel[o + 2] = 0; continue; }
-    let vx = (vel[o] - pos[o] * g) * 0.82, vy = (vel[o + 1] - pos[o + 1] * g) * 0.82, vz = (vel[o + 2] - pos[o + 2] * g) * 0.82;
+    const g = kind[i] === NEURON && group[i] < 0 ? 0.003 : 0;
+    let vx = (vel[o] - pos[o] * g) * 0.8, vy = (vel[o + 1] - pos[o + 1] * g) * 0.8, vz = dims === 3 ? (vel[o + 2] - pos[o + 2] * g) * 0.8 : 0;
     const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
     if (speed > 60) { const s = 60 / speed; vx *= s; vy *= s; vz *= s; }
     vel[o] = vx; vel[o + 1] = vy; vel[o + 2] = vz;
@@ -171,7 +280,7 @@ function post() {
   spare.splice(spare.indexOf(buffer), 1);
   buffer.set(pos.subarray(0, count * 3));
   owed = false;
-  self.postMessage({ type: "positions", positions: buffer, alpha, settled: alpha < SETTLED, generation }, [buffer.buffer]);
+  self.postMessage({ type: "positions", positions: buffer, alpha, settled: alpha < SETTLED, generation, cloud }, [buffer.buffer]);
 }
 
 function loop() {
@@ -191,6 +300,7 @@ self.onmessage = (event) => {
   const message = event.data;
   if (message.type === "data") {
     generation = message.generation;
+    dims = message.dims === 2 ? 2 : 3;
     count = message.kind.length;
     pos = message.positions;
     vel = new Float32Array(count * 3);
@@ -207,6 +317,10 @@ self.onmessage = (event) => {
     cellOf = new Int32Array(count); cellItems = new Int32Array(count);
     spare.length = 0;
     for (let k = 0; k < 2; k++) spare.push(new Float32Array(count * 3));
+    placeAnchors();
+    // A first layout starts from scratch; an update keeps what the page
+    // already placed and only seeds the newcomers.
+    seed(message.update ? message.known : null);
     // An update carries on from where the layout was: it does not stop
     // one that is still settling.
     alpha = message.update ? Math.max(alpha, message.alpha) : message.alpha;
@@ -222,7 +336,7 @@ self.onmessage = (event) => {
     const i = message.index;
     if (i < 0 || i >= count) return;
     fixed[i] = 1;
-    pos[i * 3] = message.x; pos[i * 3 + 1] = message.y; pos[i * 3 + 2] = message.z;
+    pos[i * 3] = message.x; pos[i * 3 + 1] = message.y; pos[i * 3 + 2] = dims === 3 ? message.z : 0;
     alpha = Math.max(alpha, 0.3);
     owed = true;
     wake();
