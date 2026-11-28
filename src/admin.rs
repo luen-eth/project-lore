@@ -18,7 +18,9 @@ use std::convert::Infallible;
 mod agents;
 mod bento;
 mod binding;
+mod browser;
 mod builtin;
+mod databases;
 mod factors;
 mod notes;
 mod security;
@@ -39,7 +41,7 @@ use axum::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -418,6 +420,16 @@ const ROUTES: &[(&str, &str, Access)] = &[
         Access::Needs(Perm::Users),
     ),
     ("GET", "/admin/api/auth-events", Access::Needs(Perm::Users)),
+    // The embedding model: everyone signed in sees which one and how far a
+    // switch is; choosing one re-embeds every entry, so it is the
+    // administrator's.
+    ("GET", "/admin/api/embeddings", Access::SignedIn),
+    ("PUT", "/admin/api/embeddings/model", Access::Everything),
+    (
+        "DELETE",
+        "/admin/api/embeddings/cache/{model}",
+        Access::Everything,
+    ),
     // Profile → Security: the signed-in user's own sign-in settings.
     ("GET", "/admin/api/security", Access::SignedIn),
     (
@@ -488,6 +500,11 @@ const FRESH_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/admin/api/vault/files/{id}"),
     ("DELETE", "/admin/api/vault/files/{id}/versions/{version}"),
     ("POST", "/admin/api/vault/orphans/remove"),
+    // The agent browser: widening what it reaches (a browser level of
+    // `full` on the permissions route is checked by its handler).
+    ("POST", "/admin/api/browser/allow"),
+    // Re-embeds every entry and changes what search finds.
+    ("PUT", "/admin/api/embeddings/model"),
 ];
 
 /// Whether a passkey relying-party id may be used on `host`: equal to it,
@@ -513,6 +530,7 @@ fn needs_fresh(method: &axum::http::Method, pattern: &str) -> bool {
     };
     FRESH_ROUTES
         .iter()
+        .chain(databases::FRESH_ROUTES)
         .any(|(m, path)| *m == method && *path == pattern)
 }
 
@@ -531,6 +549,8 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
         .chain(stats::ROUTES)
         .chain(servers::ROUTES)
         .chain(vaultfiles::ROUTES)
+        .chain(browser::ROUTES)
+        .chain(databases::ROUTES)
         .find(|(m, path, _)| *m == method && *path == pattern)
         .map(|(_, _, access)| *access)
 }
@@ -561,8 +581,6 @@ pub struct Admin {
     pub trust_proxy: bool,
     /// Agent names that hold a token, so idle ones are listed too.
     pub configured_agents: Vec<String>,
-    pub embedding_model: Option<&'static str>,
-    pub link_similarity: f32,
     /// Hours after which an open session is closed as inactive.
     pub idle_hours: u32,
     pub events: Events,
@@ -624,6 +642,10 @@ pub struct Admin {
     server_vault: Arc<crate::servers::ServerVault>,
     /// The file vault's limits and blob directory.
     file_vault: Arc<crate::filevault::FileVault>,
+    /// The agent browser, shared with the MCP tools.
+    browser: Option<Arc<crate::browser::Browser>>,
+    /// Brokered database access: limits, address rule and slots.
+    db_vault: Arc<crate::databases::DatabaseVault>,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -651,8 +673,6 @@ impl Admin {
         recaptcha: Option<Recaptcha>,
         trust_proxy: bool,
         configured_agents: Vec<String>,
-        embedding_model: Option<&'static str>,
-        link_similarity: f32,
         events: Events,
         embedder: Embedder,
         idle_hours: u32,
@@ -667,8 +687,6 @@ impl Admin {
             recaptcha,
             trust_proxy,
             configured_agents,
-            embedding_model,
-            link_similarity,
             idle_hours,
             events,
             embedder,
@@ -704,7 +722,15 @@ impl Admin {
             stats,
             server_vault: Arc::default(),
             file_vault: Arc::default(),
+            browser: None,
+            db_vault: Arc::default(),
         }
+    }
+
+    /// Shares the agent browser with the MCP tools.
+    pub fn with_browser(mut self, browser: Arc<crate::browser::Browser>) -> Self {
+        self.browser = Some(browser);
+        self
     }
 
     /// The relying party of a request: its public origin (a host in
@@ -733,6 +759,11 @@ impl Admin {
 
     /// Shares the server vault's limits, address rule and slots with the
     /// MCP tools.
+    pub fn with_db_vault(mut self, vault: Arc<crate::databases::DatabaseVault>) -> Self {
+        self.db_vault = vault;
+        self
+    }
+
     pub fn with_server_vault(mut self, vault: Arc<crate::servers::ServerVault>) -> Self {
         self.server_vault = vault;
         self
@@ -1033,6 +1064,15 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
             axum::routing::delete(factors::reset_user_factors),
         )
         .route("/admin/api/auth-events", get(factors::auth_events))
+        .route("/admin/api/embeddings", get(embeddings))
+        .route(
+            "/admin/api/embeddings/model",
+            put(select_embedding_model).layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
+        )
+        .route(
+            "/admin/api/embeddings/cache/{model}",
+            delete(delete_cached_model),
+        )
         .route("/admin/api/security", get(factors::security))
         .route(
             "/admin/api/security/reauth/options",
@@ -1171,6 +1211,8 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .merge(stats::routes())
         .merge(servers::routes())
         .merge(vaultfiles::routes())
+        .merge(browser::routes())
+        .merge(databases::routes())
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(admin.clone(), guard))
         // Before the guard: a cross-site write is refused whoever sent it.
@@ -1205,6 +1247,8 @@ fn build_id() -> String {
         ),
     )
         .hash(&mut hasher);
+    (browser::SCRIPT, browser::FLOATWIN).hash(&mut hasher);
+    databases::SCRIPT.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
@@ -1924,6 +1968,126 @@ async fn logout(State(admin): State<Arc<Admin>>, headers: HeaderMap) -> Response
     ([(header::SET_COOKIE, expired)], Json(json!({ "ok": true }))).into_response()
 }
 
+/// The embedding models: the one in use, the one chosen, a switch's
+/// progress, and per model its size, memory and quality as measured.
+async fn embeddings(State(admin): State<Arc<Admin>>) -> Response {
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let embedder = &state.embedder;
+        let cached: HashMap<&str, u64> = embedder
+            .cached_models()
+            .into_iter()
+            .map(|(model, bytes)| (model.name(), bytes))
+            .collect();
+        let target = embedder.target(&state.db);
+        let models: Vec<serde_json::Value> = crate::embed::Model::ALL
+            .iter()
+            .map(|model| {
+                json!({
+                    "name": model.name(),
+                    "repo": model.repo(),
+                    "dimensions": model.dimensions(),
+                    "hints": model.hints(),
+                    "cached_bytes": cached.get(model.name()),
+                    "active": embedder.active_model() == Some(*model),
+                    "chosen": target == *model,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "enabled": embedder.is_enabled(),
+            "status": embedder.status(),
+            "default": embedder.default_model().name(),
+            "selected": state.db.selected_embedding_model()?,
+            "chosen": target.name(),
+            "missing": state.db.missing_embedding_count(false)?,
+            "models": models,
+        }))
+    })
+    .await;
+    respond(result)
+}
+
+#[derive(Deserialize)]
+struct ModelForm {
+    model: String,
+}
+
+/// Chooses the embedding model. The switch runs in the background: the
+/// old model serves search until every entry has a new vector.
+async fn select_embedding_model(
+    State(admin): State<Arc<Admin>>,
+    Json(form): Json<ModelForm>,
+) -> Response {
+    let Some(model) = crate::embed::Model::parse(&form.model) else {
+        return bad_request(&format!(
+            "the model must be one of: {}",
+            crate::embed::Model::names()
+        ));
+    };
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let before = state.embedder.target(&state.db);
+        state.embedder.select(&state.db, model)?;
+        if before != model {
+            note_activity(
+                &state,
+                "embeddings",
+                &format!(
+                    "embedding model {} → {}; every entry is embedded again",
+                    before.name(),
+                    model.name()
+                ),
+            );
+        }
+        Ok(json!({ "ok": true, "chosen": model.name() }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => bad_request(&error.to_string()),
+        Err(error) => {
+            tracing::error!(%error, "choosing the embedding model failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// Deletes the downloaded files of a model that is not in use.
+async fn delete_cached_model(
+    State(admin): State<Arc<Admin>>,
+    Path(name): Path<String>,
+) -> Response {
+    let Some(model) = crate::embed::Model::parse(&name) else {
+        return bad_request("unknown model");
+    };
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let freed = state.embedder.delete_cached(&state.db, model)?;
+        if freed > 0 {
+            note_activity(
+                &state,
+                "embeddings",
+                &format!(
+                    "deleted the downloaded {} model ({} MiB)",
+                    model.name(),
+                    freed / (1024 * 1024)
+                ),
+            );
+        }
+        Ok(json!({ "ok": true, "freed_bytes": freed }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => bad_request(&error.to_string()),
+        Err(error) => {
+            tracing::error!(%error, "deleting a cached model failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
 /// Notes a change made from the page in the activity feed.
 fn note_activity(admin: &Admin, tool: &str, summary: &str) {
     if let Ok(activity) = admin
@@ -2429,6 +2593,11 @@ async fn full_restore(
                 restore_prepared(&state, &me, &temp.0)
             })
             .await;
+            // A full database brings its own browser allowlist (a full
+            // restore needs every permission).
+            if let Some(browser) = &admin.browser {
+                browser.refresh_policy();
+            }
             match outcome {
                 Ok(Ok(value)) => Json(value).into_response(),
                 Ok(Err(refusal)) if refusal.check == "after-load" => (
@@ -2540,17 +2709,14 @@ fn restore_prepared(
     })?;
     // Derived state: vectors from another model are dropped and computed
     // again in the background, like after a JSON restore.
-    if let Some(model) = admin.embedding_model
-        && let Err(error) = admin.db.use_embedding_model(model)
+    // The worker also takes up the restored choice of model, and a switch
+    // the backup was in the middle of.
+    if let Some(model) = admin.embedder.active_model()
+        && let Err(error) = admin.db.use_embedding_model(model.name())
     {
         tracing::warn!(%error, "checking the embedding model after a restore failed");
     }
-    let (db, embedder) = (admin.db.clone(), admin.embedder.clone());
-    std::thread::spawn(move || {
-        if let Err(error) = embedder.backfill(&db) {
-            tracing::warn!(%error, "embedding restored entries failed");
-        }
-    });
+    admin.embedder.wake();
     keep_sessions_of_existing_users(admin);
     // Pending sign-ins and challenges were made for the replaced
     // credentials.
@@ -2600,12 +2766,12 @@ async fn brain(State(admin): State<Arc<Admin>>) -> Response {
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let brain = state
             .db
-            .brain(MAX_NEURONS, NEIGHBOURS, state.link_similarity)?;
+            .brain(MAX_NEURONS, NEIGHBOURS, state.embedder.link_similarity())?;
         // Stale sessions never show as open.
         state.db.close_idle_sessions(state.idle_hours)?;
         Ok(json!({
             "version": state.db.version()?,
-            "embedding_model": state.embedding_model,
+            "embedding_model": state.embedder.model_name(),
             "agents": state.db.agents(&state.configured_agents)?,
             "activity": state.db.activity(FEED_LENGTH)?,
             "open_sessions": state.db.open_session_count()?,
@@ -2671,7 +2837,35 @@ async fn events(
     // the graceful shutdown waiting for as long as it stays open.
     // The server's resource use, every few seconds while the page is open.
     let stats = stats::events(&admin);
-    let stream = crate::shutdown::until_stopping(activity.merge(runs).merge(stats));
+    // The agent browser opening and closing: for the live view's window,
+    // which only users with `agents` have.
+    let browser =
+        BroadcastStream::new(admin.events.subscribe_browser()).filter_map(move |message| {
+            let event = message.ok()?;
+            if !agents {
+                return None;
+            }
+            Some(Ok(Event::default()
+                .event("browser")
+                .json_data(&event)
+                .ok()?))
+        });
+    // The embedding worker: loading, re-embedding (n of total), ready.
+    let embedding = BroadcastStream::new(admin.embedder.subscribe()).filter_map(|message| {
+        let status = message.ok()?;
+        let event = Event::default()
+            .event("embedding")
+            .json_data(&status)
+            .ok()?;
+        Some(Ok(event))
+    });
+    let stream = crate::shutdown::until_stopping(
+        activity
+            .merge(runs)
+            .merge(stats)
+            .merge(browser)
+            .merge(embedding),
+    );
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
 }
 
@@ -2730,9 +2924,13 @@ struct ImportOptions {
 /// Loads a backup: either merged into what is here or replacing it.
 async fn import(
     State(admin): State<Arc<Admin>>,
+    Extension(me): Extension<SignedIn>,
     Query(options): Query<ImportOptions>,
-    Json(backup): Json<Backup>,
+    Json(mut backup): Json<Backup>,
 ) -> Response {
+    // The browser allowlist widens what the agent browser reaches: only a
+    // user who may change it on the page (`agents`) imports it.
+    backup.keep_browser_allow = !me.perms.contains(Perm::Agents);
     let replace = match options.mode.as_str() {
         "replace" => true,
         "merge" => false,
@@ -2791,6 +2989,9 @@ async fn import(
         Ok(json!({ "added": added, "present": present, "replaced": replace }))
     })
     .await;
+    if let Some(browser) = &admin.browser {
+        browser.refresh_policy();
+    }
     match result {
         Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(error)) => (
@@ -3481,7 +3682,7 @@ async fn upload_file(State(admin): State<Arc<Admin>>, Json(form): Json<FileForm>
         if saved.needs_embedding {
             match state.embedder.embed_passage(&file.embedding_text()) {
                 Ok(Some(vector)) => {
-                    if let Err(error) = state.db.set_file_embedding(file.id, &vector) {
+                    if let Err(error) = state.db.store_file_embedding(file.id, &vector) {
                         tracing::warn!(%error, id = file.id, "storing file embedding failed");
                     }
                 }
@@ -3671,8 +3872,21 @@ async fn integrations(State(admin): State<Arc<Admin>>) -> Response {
             "levels": db::MAIL_LEVELS,
             "default_level": db::MAIL_DEFAULT_LEVEL,
         }));
+        // The browser column: off or full per agent, the default being
+        // full for built-in agents and off for the others.
+        let browser_levels: serde_json::Map<String, serde_json::Value> = agents
+            .iter()
+            .map(|agent| {
+                let level = state
+                    .db
+                    .ops_level(agent, db::BROWSER_PROVIDER)
+                    .unwrap_or_else(|_| "off".into());
+                (agent.clone(), serde_json::Value::String(level))
+            })
+            .collect();
         Ok(json!({
             "vault_enabled": state.vault.is_some(),
+            "browser_levels": browser_levels,
             "enabled": enabled,
             "leak_scan": leak.scan,
             "allow_public_repos": leak.allow_public,
@@ -4198,6 +4412,7 @@ struct PermissionForm {
 /// Sets one agent's level on one provider.
 async fn save_permission(
     State(admin): State<Arc<Admin>>,
+    headers: HeaderMap,
     Json(form): Json<PermissionForm>,
 ) -> Response {
     let agent = form.agent.trim().to_lowercase();
@@ -4206,6 +4421,12 @@ async fn save_permission(
     }
     let provider = if form.provider.trim().eq_ignore_ascii_case(mail::ID) {
         mail::ID
+    } else if form
+        .provider
+        .trim()
+        .eq_ignore_ascii_case(db::BROWSER_PROVIDER)
+    {
+        db::BROWSER_PROVIDER
     } else {
         match ops::Provider::find(&form.provider) {
             Some(provider) => provider.id,
@@ -4213,7 +4434,19 @@ async fn save_permission(
         }
     };
     let mut level = form.level.trim().to_lowercase();
-    if provider == mail::ID {
+    if provider == db::BROWSER_PROVIDER {
+        // The agent browser knows off and full.
+        if !["off", "full"].contains(&level.as_str()) {
+            return bad_request("the browser level must be one of: off, full");
+        }
+        // Giving an agent the browser needs a recent sign-in, like the
+        // allowlist (FRESH_ROUTES).
+        if level == "full"
+            && let Err(refusal) = admin.require_fresh(&headers)
+        {
+            return refusal.into_response();
+        }
+    } else if provider == mail::ID {
         // The mailbox is read-only: `full` means read.
         if level == "full" {
             level = "read".into();
@@ -4531,7 +4764,7 @@ async fn rename_project(
         })?;
         if let Ok(outcome) = &outcome {
             if let Ok(Some(vector)) = state.embedder.embed_passage(&outcome.note.embedding_text())
-                && let Err(error) = state.db.set_embedding(outcome.note.id, &vector)
+                && let Err(error) = state.db.store_embedding(outcome.note.id, &vector)
             {
                 tracing::warn!(%error, "storing the rename note's embedding failed");
             }
@@ -4833,8 +5066,6 @@ mod tests {
             None,
             proxy.is_some(),
             vec!["claude".into()],
-            None,
-            0.8,
             Events::new(),
             Embedder::disabled(),
             12,
@@ -7607,8 +7838,6 @@ mod tests {
             None,
             false,
             Vec::new(),
-            None,
-            0.8,
             Events::new(),
             Embedder::disabled(),
             12,
@@ -9446,6 +9675,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stored_database_password_never_follows_a_new_address() {
+        let (base, admin) = serve().await;
+        sign_in(&admin, "admin-db", SignedIn::builtin_admin());
+        let response = send_as(
+            reqwest::Method::POST,
+            &base,
+            "/admin/api/databases",
+            "admin-db",
+            json!({ "name": "shop", "kind": "postgres", "host": "10.0.1.5", "username": "app",
+                    "password": "stored-db-password-1", "database": "shop" }),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert!(!body.to_string().contains("stored-db-password-1"));
+        let id = body["connection"]["id"].as_i64().unwrap();
+        let path = format!("/admin/api/databases/{id}");
+        let edit = |host: &str, port: u16, extra: serde_json::Value| {
+            let mut form = json!({ "name": "shop", "kind": "postgres", "host": host, "port": port,
+                                   "username": "app", "database": "shop" });
+            for (k, v) in extra.as_object().unwrap() {
+                form[k] = v.clone();
+            }
+            form
+        };
+        // Notes or user may change without the password.
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            &path,
+            "admin-db",
+            edit("10.0.1.5", 5432, json!({"notes": "n"})),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        // A new host or port without the password is refused…
+        for (host, port, extra) in [
+            ("203.0.113.9", 5432, json!({})),
+            ("10.0.1.5", 6543, json!({})),
+            ("10.0.1.5", 5432, json!({"tls": true})),
+        ] {
+            let response = send_as(
+                reqwest::Method::PUT,
+                &base,
+                &path,
+                "admin-db",
+                edit(host, port, extra),
+            )
+            .await;
+            assert_eq!(response.status(), 400, "{host}:{port}");
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert!(
+                body["error"].as_str().unwrap().contains("password again"),
+                "{body}"
+            );
+        }
+        // …and allowed with it, or with the password removed.
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            &path,
+            "admin-db",
+            edit(
+                "203.0.113.9",
+                5432,
+                json!({"password": "another-password-1"}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            &path,
+            "admin-db",
+            edit("203.0.113.10", 5432, json!({"clear_password": true})),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["connection"]["has_password"], false);
+    }
+
+    #[tokio::test]
     async fn every_fresh_route_asks_to_confirm_and_reauth_makes_it_fresh() {
         let (base, admin) = serve().await;
         let user = stored_user(&admin, "luis", &Perm::ALL.map(Perm::id), "luis-token");
@@ -9454,7 +9767,7 @@ mod tests {
         let (codes, hashes) = crate::totp::new_recovery_codes(&account).unwrap();
         admin.db.replace_recovery_codes(&account, &hashes).unwrap();
         make_stale(&admin, "luis-token");
-        for (method, path) in FRESH_ROUTES {
+        for (method, path) in FRESH_ROUTES.iter().chain(databases::FRESH_ROUTES) {
             let path = path.replace("{id}", "1").replace("{name}", "viewer");
             let response = send_as(
                 reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
@@ -9468,6 +9781,39 @@ mod tests {
             let body: serde_json::Value = response.json().await.unwrap_or_default();
             assert_eq!(body["reauth"], true, "{method} {path}");
         }
+        // A read or write grant on a database needs a fresh sign-in; off
+        // does not.
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            "/admin/api/databases/1/access",
+            "luis-token",
+            json!({ "agent": "codex", "level": "write" }),
+        )
+        .await;
+        assert_eq!(response.status(), 403);
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            "/admin/api/databases/1/access",
+            "luis-token",
+            json!({ "agent": "codex", "level": "read" }),
+        )
+        .await;
+        assert_eq!(response.status(), 403);
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            "/admin/api/databases/1/access",
+            "luis-token",
+            json!({ "agent": "codex", "level": "off" }),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            404,
+            "no connection 1, but no reauth either"
+        );
         // The password alone does not confirm an account with a second step.
         let response = send_as(
             reqwest::Method::POST,
@@ -9791,8 +10137,6 @@ mod tests {
                 }),
                 false,
                 vec![],
-                None,
-                0.8,
                 Events::new(),
                 Embedder::disabled(),
                 12,
@@ -10302,8 +10646,6 @@ mod tests {
             None,
             false,
             vec![],
-            None,
-            0.8,
             Events::new(),
             Embedder::disabled(),
             12,

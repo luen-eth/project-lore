@@ -3,7 +3,10 @@
 mod admin;
 mod auth;
 mod avatars;
+mod browser;
+mod browserhost;
 mod builtin;
+mod databases;
 mod db;
 mod embed;
 mod events;
@@ -82,6 +85,11 @@ async fn run() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("runner") {
         return runner::main_from_env().await;
     }
+    // `lore browser-host`: the supervisor inside the agent browser's
+    // container.
+    if std::env::args().nth(1).as_deref() == Some("browser-host") {
+        return browserhost::main_from_env().await;
+    }
     // `lore proxy`: the built-in agents' allowlisted way out.
     if std::env::args().nth(1).as_deref() == Some("proxy") {
         return runner::proxy::main_from_env().await;
@@ -111,13 +119,16 @@ async fn run() -> Result<()> {
     let trust_proxy = flag("LORE_TRUST_PROXY", false);
     let model_name = env_or("LORE_EMBEDDING_MODEL", Model::default().name());
     let Some(model) = Model::parse(&model_name) else {
-        bail!("LORE_EMBEDDING_MODEL must be one of: e5-small, e5-base, e5-large, bge-m3");
+        bail!("LORE_EMBEDDING_MODEL must be one of: {}", Model::names());
     };
-    let min_similarity: f32 = match env_or("LORE_MIN_SIMILARITY", "").as_str() {
-        "" => model.min_similarity(),
-        value => value
-            .parse()
-            .context("LORE_MIN_SIMILARITY must be a number between 0 and 1")?,
+    // Replaces every model's own threshold when set.
+    let min_similarity: Option<f32> = match env_or("LORE_MIN_SIMILARITY", "").as_str() {
+        "" => None,
+        value => Some(
+            value
+                .parse()
+                .context("LORE_MIN_SIMILARITY must be a number between 0 and 1")?,
+        ),
     };
     let idle_hours: u32 = match env_or("LORE_SESSION_IDLE_HOURS", "12").parse() {
         Ok(hours) if (1..=720).contains(&hours) => hours,
@@ -190,8 +201,9 @@ async fn run() -> Result<()> {
     toolui::set_lang(status_lang);
     let semantic = flag("LORE_EMBEDDINGS", true);
     let embedder = if semantic {
-        db.use_embedding_model(model.name())?;
-        Embedder::spawn(model, data_dir.join("models"), db.clone())
+        // The model chosen on the admin page wins over LORE_EMBEDDING_MODEL;
+        // the worker keeps the stored vectors until a switch replaces them.
+        Embedder::spawn(model, data_dir.join("models"), db.clone(), min_similarity)
     } else {
         tracing::info!("semantic search disabled (LORE_EMBEDDINGS=off)");
         Embedder::disabled()
@@ -235,7 +247,6 @@ async fn run() -> Result<()> {
     let lore = Lore::new(
         db.clone(),
         embedder.clone(),
-        min_similarity,
         events.clone(),
         idle_hours,
         vault.clone(),
@@ -263,9 +274,21 @@ async fn run() -> Result<()> {
             _ => tracing::warn!("reading the file vault's usage failed"),
         }
     }
+    // Brokered database access: its limits (LORE_DB_*), the address rule
+    // and the slots, shared by the page and the tools. Rows a stopped lore
+    // left `running` are marked `interrupted`.
+    let db_vault = Arc::new(databases::DatabaseVault::new(
+        databases::DbConfig::from_env()?,
+    ));
+    match db.interrupt_running_db_queries() {
+        Ok(0) => {}
+        Ok(count) => tracing::warn!(count, "database queries were interrupted by the last stop"),
+        Err(error) => tracing::warn!(%error, "marking interrupted database queries failed"),
+    }
     let lore = lore
         .with_server_vault(server_vault.clone())
-        .with_file_vault(file_vault.clone());
+        .with_file_vault(file_vault.clone())
+        .with_db_vault(db_vault.clone());
     let admin = match admin_password()? {
         Some(password) => {
             let viewer_password = viewer_password(&password)?;
@@ -285,8 +308,6 @@ async fn run() -> Result<()> {
                     recaptcha,
                     trust_proxy,
                     configured_agents,
-                    semantic.then(|| model.name()),
-                    model.link_similarity(),
                     events.clone(),
                     embedder.clone(),
                     idle_hours,
@@ -295,7 +316,8 @@ async fn run() -> Result<()> {
                 )
                 .with_sign_in(sign_in)
                 .with_server_vault(server_vault.clone())
-                .with_file_vault(file_vault.clone()),
+                .with_file_vault(file_vault.clone())
+                .with_db_vault(db_vault.clone()),
             )
         }
         None => {
@@ -384,6 +406,25 @@ async fn run() -> Result<()> {
             }
         }
         server_vault.deny_also(&ranges);
+        db_vault.deny_also(&ranges);
+    }
+    // The database query log, pruned like the command log
+    // (LORE_DB_LOG_DAYS; 0, the default, keeps every row).
+    if db_vault.config.log_days > 0 {
+        let db = db.clone();
+        let days = db_vault.config.log_days;
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+            loop {
+                every.tick().await;
+                let db = db.clone();
+                match tokio::task::spawn_blocking(move || db.prune_db_queries(days)).await {
+                    Ok(Ok(0)) => {}
+                    Ok(Ok(removed)) => tracing::info!(removed, "pruned the database query log"),
+                    other => tracing::warn!(?other, "pruning the database query log failed"),
+                }
+            }
+        });
     }
     // The command log: pruned at start-up and once a day when
     // LORE_SSH_LOG_DAYS is set (0, the default, keeps every row).
@@ -456,6 +497,49 @@ async fn run() -> Result<()> {
     )? {
         tracing::warn!("{warning}");
     }
+    // The agent browser: its proxy listens on lore's address on the
+    // browser network, which the public listener closes like an agent
+    // network's.
+    let browser_config = browser::BrowserConfig::from_env()?;
+    if let Some(bind) = browser_config
+        .proxy_bind
+        .filter(|_| browser_config.token.is_some())
+    {
+        agent_addresses.push(bind.ip());
+    }
+    let browser = {
+        let mut never = builtin::agent_networks(&agent_addresses);
+        never.extend(
+            agent_addresses
+                .iter()
+                .map(|ip| auth::Cidr::new(*ip, if ip.is_ipv4() { 32 } else { 128 })),
+        );
+        for (name, value) in std::env::vars() {
+            if name.starts_with("LORE_AGENT_SUBNET_")
+                && let Some(cidr) = auth::Cidr::parse(value.trim())
+            {
+                never.push(cidr);
+            }
+        }
+        let browser = browser::Browser::new(
+            db.clone(),
+            browser_config,
+            events.clone(),
+            never,
+            auth.allowed_hosts.clone(),
+        );
+        browser.start_background().await?;
+        if browser.configured() {
+            tracing::info!(url = %browser.config().url, "agent browser enabled (LORE_BROWSER_TOKEN set)");
+        } else {
+            tracing::info!(
+                "agent browser disabled: set LORE_BROWSER_TOKEN and run the browser service"
+            );
+        }
+        browser
+    };
+    let lore = lore.with_browser(browser.clone());
+    let admin = admin.map(|admin| admin.with_browser(browser.clone()));
     let (app, agents) = app_and_agents(auth, lore, vault, events, admin);
     shutdown::watch_signals();
     let internal = match runner_listener {
@@ -1015,7 +1099,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.8,
             events.clone(),
             12,
             None,
@@ -1110,7 +1193,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.8,
             events.clone(),
             12,
             None,
@@ -1123,8 +1205,6 @@ mod tests {
             None,
             trust_proxy,
             vec!["claude".into()],
-            None,
-            0.8,
             events.clone(),
             Embedder::disabled(),
             12,
@@ -1986,7 +2066,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.8,
             events.clone(),
             12,
             None,
@@ -2112,7 +2191,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.8,
             events.clone(),
             12,
             None,
@@ -2354,7 +2432,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.8,
             events.clone(),
             12,
             None,

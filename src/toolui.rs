@@ -302,6 +302,21 @@ pub const STATUS: &[Status] = &[
         en: ("Copying a file from a server…", "File saved to the vault"),
     },
     Status {
+        tool: "db_list",
+        tr: ("Veritabanları listeleniyor…", "Veritabanları listelendi"),
+        en: ("Listing databases…", "Databases listed"),
+    },
+    Status {
+        tool: "db_schema",
+        tr: ("Veritabanı yapısı okunuyor…", "Veritabanı yapısı okundu"),
+        en: ("Reading a database's schema…", "Schema read"),
+    },
+    Status {
+        tool: "db_query",
+        tr: ("Veritabanında sorgu çalışıyor…", "Sorgu çalıştı"),
+        en: ("Running a database query…", "Query run"),
+    },
+    Status {
         tool: "vault_files",
         tr: ("Kasa dosyaları listeleniyor…", "Kasa dosyaları listelendi"),
         en: ("Listing vault files…", "Vault files listed"),
@@ -320,6 +335,46 @@ pub const STATUS: &[Status] = &[
         tool: "vault_file_upload_url",
         tr: ("Yükleme adresi hazırlanıyor…", "Yükleme adresi hazır"),
         en: ("Preparing an upload URL…", "Upload URL ready"),
+    },
+    Status {
+        tool: "browser_open",
+        tr: ("Tarayıcıda sayfa açılıyor…", "Sayfa açıldı"),
+        en: ("Opening a page in the browser…", "Page opened"),
+    },
+    Status {
+        tool: "browser_screenshot",
+        tr: ("Ekran görüntüsü alınıyor…", "Ekran görüntüsü alındı"),
+        en: ("Taking a screenshot…", "Screenshot taken"),
+    },
+    Status {
+        tool: "browser_click",
+        tr: ("Tarayıcıda tıklanıyor…", "Tıklandı"),
+        en: ("Clicking in the browser…", "Clicked"),
+    },
+    Status {
+        tool: "browser_type",
+        tr: ("Tarayıcıya yazılıyor…", "Yazıldı"),
+        en: ("Typing in the browser…", "Typed"),
+    },
+    Status {
+        tool: "browser_scroll",
+        tr: ("Sayfa kaydırılıyor…", "Sayfa kaydırıldı"),
+        en: ("Scrolling the page…", "Page scrolled"),
+    },
+    Status {
+        tool: "browser_text",
+        tr: ("Sayfa metni okunuyor…", "Sayfa metni okundu"),
+        en: ("Reading the page text…", "Page text read"),
+    },
+    Status {
+        tool: "browser_logs",
+        tr: ("Tarayıcı günlüğü okunuyor…", "Tarayıcı günlüğü okundu"),
+        en: ("Reading the browser log…", "Browser log read"),
+    },
+    Status {
+        tool: "browser_close",
+        tr: ("Tarayıcı kapatılıyor…", "Tarayıcı kapatıldı"),
+        en: ("Closing the browser…", "Browser closed"),
     },
 ];
 

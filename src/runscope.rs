@@ -172,6 +172,13 @@ const RUN_READ_TOOLS: &[&str] = &[
 /// server is unbounded, and nobody watches a run).
 const SERVER_TOOLS: &[&str] = &["servers", "ssh", "server_upload", "server_download"];
 
+/// Brokered database access: never in a run either. A run works
+/// unattended on content others wrote (a task, a repository, a
+/// question), and it can publish (commits, logs, saved files): a prompt
+/// injection there could read the owner's data and carry it out. The
+/// owner reaches databases through sessions and terminals they watch.
+const DATABASE_TOOLS: &[&str] = &["db_list", "db_schema", "db_query"];
+
 /// What a task run may call besides the read tools.
 const TASK_RUN_TOOLS: &[&str] = &[
     "hello",
@@ -182,6 +189,19 @@ const TASK_RUN_TOOLS: &[&str] = &[
     "repo_commit",
     "vault_file_save",
     "vault_file_upload_url",
+];
+
+/// The agent browser's tools: in task and delegated runs, never in a
+/// conversation.
+const BROWSER_RUN_TOOLS: &[&str] = &[
+    "browser_open",
+    "browser_screenshot",
+    "browser_click",
+    "browser_type",
+    "browser_scroll",
+    "browser_text",
+    "browser_logs",
+    "browser_close",
 ];
 
 /// What a conversation may call besides the read tools.
@@ -516,6 +536,13 @@ impl RunScope {
                     .into(),
             );
         }
+        if DATABASE_TOOLS.contains(&tool) {
+            return Err(
+                "a built-in agent's run may not use databases: the owner gives database access \
+                 to agents in sessions and terminals only"
+                    .into(),
+            );
+        }
         if RUN_READ_TOOLS.contains(&tool) {
             return Ok(());
         }
@@ -529,6 +556,11 @@ impl RunScope {
             ));
         }
         if TASK_RUN_TOOLS.contains(&tool) {
+            return Ok(());
+        }
+        // The agent browser: previews are what task runs use it for; the
+        // tools check the rest themselves.
+        if BROWSER_RUN_TOOLS.contains(&tool) {
             return Ok(());
         }
         if tool == "task_update" {
@@ -1138,6 +1170,21 @@ mod tests {
     }
 
     /// E2: one allowlist of lore's own tools for run tokens.
+    #[test]
+    fn no_run_of_any_kind_reaches_a_database() {
+        let chat = RunScope {
+            read_only: true,
+            task_id: None,
+            ..scope()
+        };
+        for scope in [scope(), chat] {
+            for tool in DATABASE_TOOLS {
+                let why = scope.check_tool(tool, None).unwrap_err();
+                assert!(why.contains("databases"), "{tool}: {why}");
+            }
+        }
+    }
+
     #[test]
     fn a_run_calls_only_the_tools_on_its_allowlist() {
         let task = scope();

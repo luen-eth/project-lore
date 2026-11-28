@@ -741,107 +741,12 @@
      it. Its place and size (floating), its height on narrow screens and
      whether it is maximised are remembered per browser under one key. */
   const WINDOW_KEY = "lore.terminal.window";
-  const MIN_W = 320, MIN_H = 200;
-  /* Below this width the window takes the whole width at the bottom and
-     only its height changes. */
-  const narrowScreen = window.matchMedia("(max-width: 699px)");
-  const EDGES = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
 
   const term = {
     win: null, frame: null, bar: null, state: null, expand: null, action: null, end: null,
-    confirm: null, geo: null, narrowH: null, max: false, closing: null,
+    confirm: null, closing: null, float: null,
   };
   try { localStorage.removeItem("lore.terminal.mode"); } catch { /* private mode */ }
-
-  function readWindow() {
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(WINDOW_KEY) || "null"); } catch { saved = null; }
-    const number = (value) => (typeof value === "number" && isFinite(value) ? value : null);
-    if (!saved || typeof saved !== "object") return;
-    const geo = { x: number(saved.x), y: number(saved.y), w: number(saved.w), h: number(saved.h) };
-    term.geo = Object.values(geo).every((value) => value !== null) ? geo : null;
-    term.narrowH = number(saved.nh);
-    term.max = saved.max === true;
-  }
-
-  function saveWindow() {
-    const value = { max: term.max };
-    if (term.geo) Object.assign(value, term.geo);
-    if (term.narrowH) value.nh = term.narrowH;
-    try { localStorage.setItem(WINDOW_KEY, JSON.stringify(value)); } catch { /* private mode */ }
-  }
-
-  /* Where the window may be: under the top bar, above the phone tab bar. */
-  function bounds() {
-    const top = document.querySelector(".top");
-    const tabs = $("tabbar");
-    let upper = 0, lower = window.innerHeight;
-    const app = $("app");
-    if (top && app && !app.hidden && getComputedStyle(top).display !== "none") {
-      upper = Math.max(0, Math.round(top.getBoundingClientRect().bottom));
-    }
-    if (tabs && getComputedStyle(tabs).display !== "none") lower = Math.round(tabs.getBoundingClientRect().top);
-    return { left: 0, top: upper, right: window.innerWidth, bottom: Math.max(upper + MIN_H, lower) };
-  }
-
-  /* The default place: the bottom right of the graph, clear of the side
-     column and of Live activity when it shows. */
-  function defaultGeo() {
-    const b = bounds();
-    const side = $("side") || document.querySelector(".side");
-    const feed = $("feed");
-    let left = 16, right = window.innerWidth - 16;
-    if (side && getComputedStyle(side).display !== "none" && getComputedStyle(side).position === "fixed") {
-      left = Math.round(side.getBoundingClientRect().right) + 16;
-    }
-    if (feed && window.innerWidth > 1180 && getComputedStyle(feed).display !== "none") {
-      right = Math.round(feed.getBoundingClientRect().left) - 16;
-    }
-    const w = Math.max(MIN_W, Math.min(720, right - left));
-    const h = Math.max(MIN_H, Math.min(440, Math.round((b.bottom - b.top) * 0.55)));
-    return { x: right - w, y: b.bottom - 16 - h, w, h };
-  }
-
-  function clampGeo(geo, b) {
-    const w = Math.min(Math.max(geo.w, MIN_W), b.right - b.left);
-    const h = Math.min(Math.max(geo.h, MIN_H), b.bottom - b.top);
-    const x = Math.min(Math.max(geo.x, b.left), b.right - w);
-    const y = Math.min(Math.max(geo.y, b.top), b.bottom - h);
-    return { x, y, w, h };
-  }
-
-  /* The rectangle the window has now, whatever its mode. */
-  function currentRect() {
-    const b = bounds();
-    if (term.max) {
-      const m = narrowScreen.matches ? 0 : 8;
-      return { x: b.left + m, y: b.top + m, w: b.right - b.left - 2 * m, h: b.bottom - b.top - 2 * m };
-    }
-    if (narrowScreen.matches) {
-      const h = Math.min(Math.max(term.narrowH || Math.round((b.bottom - b.top) * 0.6), MIN_H), b.bottom - b.top);
-      return { x: b.left, y: b.bottom - h, w: b.right - b.left, h };
-    }
-    return clampGeo(term.geo || defaultGeo(), b);
-  }
-
-  /* Geometry goes through the CSSOM, which the page's policy allows. */
-  function place(rect) {
-    const style = term.win.style;
-    style.setProperty("left", rect.x + "px");
-    style.setProperty("top", rect.y + "px");
-    style.setProperty("width", rect.w + "px");
-    style.setProperty("height", rect.h + "px");
-  }
-
-  function applyWindow() {
-    if (!term.win) return;
-    term.win.classList.toggle("maximised", term.max);
-    term.win.classList.toggle("narrow", narrowScreen.matches);
-    term.expand.textContent = term.max ? "Restore" : "Expand";
-    term.expand.title = term.max ? "Back to the window's own size and place" : "Fill the page with the terminal";
-    term.expand.setAttribute("aria-pressed", String(term.max));
-    place(currentRect());
-  }
 
   function tellFrame(message) {
     if (term.frame && term.frame.contentWindow) term.frame.contentWindow.postMessage(message, location.origin);
@@ -913,67 +818,14 @@
     term.confirm = null;
   }
 
-  /* Moving (the bar) and resizing (an edge or the grip) with Pointer
-     Events, captured, so mouse, pen and touch behave alike; a shield over
-     the frame keeps it from swallowing the pointer meanwhile. The terminal
-     refits as the frame changes (its own observer, once a frame) and is
-     told when the drag ends, which sends the new size to the server. */
-  function startDrag(event, edge) {
-    if (event.button !== 0 || !term.win) return;
-    if (!edge && (term.max || narrowScreen.matches)) return;
-    if (edge && term.max) return;
-    event.preventDefault();
-    const target = event.currentTarget;
-    try { target.setPointerCapture(event.pointerId); } catch { /* already released */ }
-    const start = { x: event.clientX, y: event.clientY, rect: currentRect() };
-    let latest = start.rect, frame = 0;
-    term.win.classList.add("moving");
-    if (edge) tellFrame({ type: "lore-terminal-resizing", active: true });
-
-    const compute = (dx, dy) => {
-      const b = bounds();
-      const r = start.rect;
-      if (!edge) return clampGeo({ x: r.x + dx, y: r.y + dy, w: r.w, h: r.h }, b);
-      if (narrowScreen.matches) {
-        const h = Math.min(Math.max(r.h - dy, MIN_H), b.bottom - b.top);
-        return { x: r.x, y: b.bottom - h, w: r.w, h };
-      }
-      let { x, y, w, h } = r;
-      const right = r.x + r.w, bottom = r.y + r.h;
-      if (edge.includes("e")) w = Math.min(Math.max(r.w + dx, MIN_W), b.right - r.x);
-      if (edge.includes("s")) h = Math.min(Math.max(r.h + dy, MIN_H), b.bottom - r.y);
-      if (edge.includes("w")) { x = Math.min(Math.max(r.x + dx, b.left), right - MIN_W); w = right - x; }
-      if (edge.includes("n")) { y = Math.min(Math.max(r.y + dy, b.top), bottom - MIN_H); h = bottom - y; }
-      return { x, y, w, h };
-    };
-    const move = (e) => {
-      if (e.pointerId !== event.pointerId) return;
-      latest = compute(e.clientX - start.x, e.clientY - start.y);
-      if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (term.win) place(latest); });
-    };
-    const end = (e) => {
-      if (e.pointerId !== event.pointerId) return;
-      target.removeEventListener("pointermove", move);
-      target.removeEventListener("pointerup", end);
-      target.removeEventListener("pointercancel", end);
-      cancelAnimationFrame(frame);
-      if (!term.win) return;
-      term.win.classList.remove("moving");
-      place(latest);
-      if (narrowScreen.matches) term.narrowH = latest.h;
-      else term.geo = latest;
-      saveWindow();
-      if (edge) tellFrame({ type: "lore-terminal-resizing", active: false });
-      focusTerminal();
-    };
-    target.addEventListener("pointermove", move);
-    target.addEventListener("pointerup", end);
-    target.addEventListener("pointercancel", end);
-  }
+  /* Moving and resizing belong to the shared window (floatwin.js); a
+     shield over the frame keeps it from swallowing the pointer meanwhile.
+     The terminal refits as the frame changes (its own observer, once a
+     frame) and is told when a resize ends, which sends the new size to
+     the server. */
 
   function openTerminal(agent, mode) {
     closeTerminal(true);
-    readWindow();
     const label = `${mode === "shell" ? "Shell" : "Terminal"} of ${shown(agent)}`;
     const win = el("section", "term-win");
     win.setAttribute("role", "dialog");
@@ -999,9 +851,7 @@
     const action = button("Reconnect", "", () => tellFrame({ type: "lore-terminal-command", command: "action" }));
     action.hidden = true;
     const expand = button("Expand", "", () => {
-      term.max = !term.max;
-      saveWindow();
-      applyWindow();
+      if (term.float) term.float.toggleExpand();
       focusTerminal();
     });
     const hide = button("Hide", "", () => closeTerminal());
@@ -1011,19 +861,6 @@
     end.hidden = true;
     buttons.append(action, expand, hide, end);
     bar.append(title, stateNode, buttons);
-    bar.addEventListener("pointerdown", (event) => {
-      if (event.target.closest("button")) return;
-      startDrag(event, null);
-    });
-    bar.addEventListener("dblclick", (event) => {
-      if (event.target.closest("button")) return;
-      term.geo = null;
-      term.narrowH = null;
-      term.max = false;
-      try { localStorage.removeItem(WINDOW_KEY); } catch { /* private mode */ }
-      applyWindow();
-      focusTerminal();
-    });
 
     const body = el("div", "term-body");
     const frame = el("iframe", "terminal-frame");
@@ -1033,21 +870,22 @@
     frame.addEventListener("load", focusTerminal);
     body.append(frame, el("div", "term-shield"));
     win.append(bar, body);
-    for (const edge of EDGES) {
-      const handle = el("div", `term-edge term-edge-${edge}`);
-      handle.setAttribute("aria-hidden", "true");
-      handle.addEventListener("pointerdown", (event) => startDrag(event, edge));
-      win.append(handle);
-    }
-    const grip = el("div", "term-grip");
-    grip.setAttribute("aria-hidden", "true");
-    grip.title = "Drag to resize";
-    grip.addEventListener("pointerdown", (event) => startDrag(event, "se"));
-    win.append(grip);
+    const float = new window.FloatWindow(win, WINDOW_KEY, {
+      bar,
+      onDragStart: (edge) => { if (edge) tellFrame({ type: "lore-terminal-resizing", active: true }); },
+      onDragEnd: (edge) => {
+        if (edge) tellFrame({ type: "lore-terminal-resizing", active: false });
+        focusTerminal();
+      },
+      onApply: (max) => {
+        expand.textContent = max ? "Restore" : "Expand";
+        expand.title = max ? "Back to the window's own size and place" : "Fill the page with the terminal";
+        expand.setAttribute("aria-pressed", String(max));
+      },
+    });
 
-    Object.assign(term, { win, frame, bar, state: stateNode, expand, action, end, confirm: null, closing: null });
-    document.body.append(win);
-    applyWindow();
+    Object.assign(term, { win, frame, bar, state: stateNode, expand, action, end, confirm: null, closing: null, float });
+    float.show();
     launcherSync();
   }
 
@@ -1063,18 +901,16 @@
       return;
     }
     clearTimeout(term.closing);
-    term.win.remove();
+    if (term.float) term.float.hide(); else term.win.remove();
     Object.assign(term, {
       win: null, frame: null, bar: null, state: null, expand: null, action: null, end: null,
-      confirm: null, closing: null,
+      confirm: null, closing: null, float: null,
     });
     launcherSync();
     if (!panel.hidden) load();
     launcherLoad();
   }
 
-  window.addEventListener("resize", applyWindow);
-  narrowScreen.addEventListener("change", applyWindow);
 
   window.addEventListener("message", (event) => {
     if (!term.frame || event.origin !== location.origin || event.source !== term.frame.contentWindow) return;
@@ -1141,7 +977,7 @@
     const from = event.currentTarget;
     if (launch.menu) { closeMenu(true); return; }
     if (term.win) {
-      applyWindow();
+      if (term.float) term.float.apply();
       focusTerminal();
       return;
     }

@@ -313,7 +313,7 @@ fn written_here(headers: &HeaderMap) -> bool {
 /// Whether a request's `Origin` is the request's own origin: its host
 /// (and port) is the `Host` the request was sent to. Browsers always send
 /// `Origin` with a WebSocket, so a missing one is refused too.
-fn same_origin(headers: &HeaderMap) -> bool {
+pub(super) fn same_origin(headers: &HeaderMap) -> bool {
     let header_text = |name| {
         headers
             .get(name)
