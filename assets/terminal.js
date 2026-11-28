@@ -41,10 +41,10 @@
     fontSize: window.matchMedia("(max-width: 760px)").matches ? 12 : 13,
     scrollback: 5000,
     theme: {
-      background: "#05080f",
-      foreground: "#e9eefb",
-      cursor: "#6fb6ff",
-      selectionBackground: "rgba(111, 182, 255, 0.35)",
+      background: "#080b13",
+      foreground: "#e6ebf5",
+      cursor: "#6ea8fe",
+      selectionBackground: "rgba(110, 168, 254, 0.35)",
     },
   });
   const fit = new FitAddon.FitAddon();

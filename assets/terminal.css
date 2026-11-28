@@ -3,16 +3,17 @@
    xterm.js filling the rest. Shown in a frame of the admin page (see
    builtin.js), in the admin page's colours. */
 :root {
-  --bg: #05080f;
-  --panel: #0b101c;
-  --line: rgba(148, 170, 220, 0.14);
-  --text: #e9eefb;
-  --muted: #8a94ad;
-  --accent: #6fb6ff;
-  --ok: #5fe0a0;
-  --warn: #e6c15a;
-  --danger: #ff7a90;
-  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  /* The admin page's calm palette (bento.css). */
+  --bg: #080b13;
+  --panel: #10151f;
+  --line: rgba(148, 168, 210, 0.12);
+  --text: #e6ebf5;
+  --muted: #8790a6;
+  --accent: #6ea8fe;
+  --ok: #5fd39a;
+  --warn: #e3b25e;
+  --danger: #f07a8c;
+  --font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }

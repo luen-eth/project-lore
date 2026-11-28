@@ -680,7 +680,7 @@ fn error_page(status: StatusCode, message: &str) -> Response {
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <meta name=\"robots\" content=\"noindex, nofollow\"><meta name=\"color-scheme\" content=\"dark\">\
          <title>project-lore: authorization refused</title>\
-         <link rel=\"stylesheet\" href=\"/admin/app.css\"><link rel=\"stylesheet\" href=\"/admin/consent.css\">\
+         <link rel=\"stylesheet\" href=\"/admin/app.css\"><link rel=\"stylesheet\" href=\"/admin/bento.css\"><link rel=\"stylesheet\" href=\"/admin/consent.css\">\
          </head><body class=\"consent-page\"><main class=\"consent\"><section class=\"login-card consent-card\">\
          <h1>Authorization refused</h1><p class=\"muted\">{}</p>\
          <p class=\"fine\">Nothing was sent back to the application. Close this window and connect again \

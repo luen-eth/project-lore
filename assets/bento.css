@@ -87,7 +87,8 @@ html, body {
 
 /* ---------- Buttons and fields ---------- */
 
-button.ghost, button {
+button { background: linear-gradient(180deg, #7fb0f2, #4f86d6); color: #06101f; }
+button.ghost {
   border-color: var(--line);
   background: rgba(255, 255, 255, 0.035);
   backdrop-filter: none;
@@ -190,6 +191,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 #settings-menu.actions > #logout { color: var(--danger); margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
 .mode-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 2px 4px 6px; }
 .mode-choice button {
+  color: var(--text); font-weight: 500;
   display: grid; gap: 1px; text-align: left; padding: 8px 10px; border-radius: 10px;
   border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03); font-size: 13px;
 }
@@ -488,6 +490,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   box-shadow: 0 30px 90px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(0, 0, 0, 0.4);
 }
 .term-bar { background: rgba(16, 21, 34, 0.98); border-bottom: 1px solid var(--line); }
+.term-body { background: #080b13; }
 .term-title strong { letter-spacing: 0.02em; }
 .term-buttons button { border-radius: 9px; }
 .term-menu { border-radius: 14px; border-color: var(--card-edge); background: rgba(11, 15, 26, 0.97); }
@@ -504,7 +507,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .login-tag { font-size: 10.5px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted); }
 .login-card input { height: 44px; border-radius: 12px; letter-spacing: 0.04em; }
 .login-card button[type="submit"], #passkey-button, #sf-passkey { height: 44px; border-radius: 12px; }
-#login-button { background: rgba(110, 168, 254, 0.16); border-color: rgba(110, 168, 254, 0.45); font-weight: 600; }
+#login-button { font-weight: 650; }
 
 /* ---------- Narrower desktops ---------- */
 
