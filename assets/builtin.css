@@ -222,3 +222,18 @@
   .term-bar { padding: 6px 6px 6px 10px; gap: 8px; }
   .term-title .muted { display: none; }
 }
+
+/* The agent browser's live window (browser.js): the terminal's window
+   with a canvas. */
+.browser-body { display: flex; align-items: center; justify-content: center; background: #0b0f18; }
+.browser-canvas { width: 100%; height: 100%; object-fit: contain; display: block; outline: none; }
+.browser-win.controlling .browser-canvas { cursor: crosshair; box-shadow: inset 0 0 0 2px var(--accent); }
+.browser-win.moving .browser-canvas { pointer-events: none; }
+.browser-empty { position: absolute; margin: 0; }
+.browser-nav { display: flex; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line, rgba(255,255,255,0.08)); }
+.browser-nav[hidden] { display: none; }
+.browser-nav input { flex: 1; min-width: 0; }
+.browser-chip[hidden] { display: none; }
+.browser-chip { color: var(--accent); }
+.browser-panel .switch-line { display: block; margin: 6px 0; }
+.browser-panel input[type="text"] { margin: 3px 6px 3px 0; min-width: 220px; }

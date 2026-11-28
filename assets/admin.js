@@ -2823,6 +2823,13 @@ function connectStream() {
     }
     window.dispatchEvent(new CustomEvent("lore-run", { detail: run }));
   });
+  // The agent browser opening and closing, for browser.js (sent only to
+  // users with the agents permission).
+  source.addEventListener("browser", (event) => {
+    let detail;
+    try { detail = JSON.parse(event.data); } catch (_) { return; }
+    window.dispatchEvent(new CustomEvent("lore-browser", { detail }));
+  });
   // The server's resource use, for the widget in stats.js.
   source.addEventListener("stats", (event) => {
     let sample;
@@ -5103,6 +5110,9 @@ function renderPermissions(admin) {
   const head = el("tr");
   head.append(el("th", "", "agent"));
   for (const provider of data.providers) head.append(el("th", "", provider.id));
+  // The agent browser: off or full; on by default for built-in agents.
+  const browserLevels = data.browser_levels || null;
+  if (browserLevels) head.append(el("th", "", "browser"));
   table.append(head);
   for (const agent of data.agents) {
     const row = el("tr");
@@ -5122,6 +5132,24 @@ function renderPermissions(admin) {
         select.dataset.agent = agent;
         select.dataset.provider = provider.id;
         select.setAttribute("aria-label", `${agent} on ${provider.id}`);
+        select.addEventListener("change", () => savePermission(select));
+        cell.append(select);
+      } else {
+        cell.append(el("span", "pill level-" + level, level));
+      }
+      row.append(cell);
+    }
+    if (browserLevels) {
+      const cell = el("td");
+      const level = browserLevels[agent] === "full" ? "full" : "off";
+      if (admin) {
+        const select = el("select");
+        fillSelect(select, LEVELS.filter(([value]) => value === "off" || value === "full"));
+        select.value = level;
+        select.dataset.level = level;
+        select.dataset.agent = agent;
+        select.dataset.provider = "browser";
+        select.setAttribute("aria-label", `${agent} on the agent browser`);
         select.addEventListener("change", () => savePermission(select));
         cell.append(select);
       } else {
