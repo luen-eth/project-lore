@@ -249,6 +249,7 @@ async fn run() -> Result<()> {
         (false, _) => tracing::info!("server and file vaults disabled (LORE_VAULT_KEY not set)"),
         (_, Err(error)) => tracing::warn!(%error, "counting the servers failed"),
     }
+    let lore = lore.with_server_vault(server_vault.clone());
     let admin = match admin_password()? {
         Some(password) => {
             let viewer_password = viewer_password(&password)?;

@@ -4332,7 +4332,12 @@ impl Db {
         duration_ms: i64,
     ) -> Result<OpLog> {
         let agent = agent.trim().to_lowercase();
-        let provider = normalize_level_provider(provider)?;
+        // `ssh`: the server vault's commands are logged here too.
+        let provider = if provider.trim().eq_ignore_ascii_case("ssh") {
+            "ssh".to_string()
+        } else {
+            normalize_level_provider(provider)?
+        };
         let outcome = outcome.trim().to_lowercase();
         if !OPS_OUTCOMES.contains(&outcome.as_str()) {
             anyhow::bail!("outcome must be one of: {}", OPS_OUTCOMES.join(", "));

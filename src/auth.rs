@@ -41,6 +41,12 @@ pub struct InternalListener;
 #[derive(Clone, Copy, Debug)]
 pub struct TerminalCaller;
 
+/// How the request authenticated: `env` (a `LORE_TOKEN`/`LORE_TOKENS`
+/// token), `oauth`, `run` or `terminal`. The vaults record it as the
+/// provenance of what an agent saved or ran.
+#[derive(Clone, Copy, Debug)]
+pub struct AuthVia(pub &'static str);
+
 /// A bearer token and the agent it was issued to.
 pub struct Token {
     pub agent: String,
@@ -916,6 +922,13 @@ pub async fn require_token(
         auth.authenticate_on(&presented, internal).await
     };
     let terminal = matches!(found, Ok(Authenticated::Terminal(_)));
+    let via = match &found {
+        Ok(Authenticated::Env(_)) => "env",
+        Ok(Authenticated::OAuth(_)) => "oauth",
+        Ok(Authenticated::Run(_)) => "run",
+        Ok(Authenticated::Terminal(_)) => "terminal",
+        Err(_) => "",
+    };
     let (agent, scope) = match found {
         Ok(found) => (found.agent().to_string(), found.scope().cloned()),
         Err(Refused::Disabled { agent, env: true }) => {
@@ -979,6 +992,7 @@ pub async fn require_token(
     });
 
     request.extensions_mut().insert(Agent(agent));
+    request.extensions_mut().insert(AuthVia(via));
     if terminal {
         request.extensions_mut().insert(TerminalCaller);
     }

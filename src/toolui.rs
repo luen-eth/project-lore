@@ -281,6 +281,16 @@ pub const STATUS: &[Status] = &[
         tr: ("Posta kutusu okunuyor…", "Posta kutusu okundu"),
         en: ("Reading the mailbox…", "Mailbox read"),
     },
+    Status {
+        tool: "servers",
+        tr: ("Sunucular listeleniyor…", "Sunucular listelendi"),
+        en: ("Listing servers…", "Servers listed"),
+    },
+    Status {
+        tool: "ssh",
+        tr: ("Sunucuda komut çalışıyor…", "Komut çalıştı"),
+        en: ("Running a command on a server…", "Command run"),
+    },
 ];
 
 /// The status texts of `tool` in `lang`, or `None` (no row, or `off`).

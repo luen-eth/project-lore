@@ -159,6 +159,10 @@ const RUN_READ_TOOLS: &[&str] = &[
     "mail",
 ];
 
+/// The server vault's tools: never in a run of any kind (a shell on a
+/// server is unbounded, and nobody watches a run).
+const SERVER_TOOLS: &[&str] = &["servers", "ssh", "server_upload", "server_download"];
+
 /// What a task run may call besides the read tools.
 const TASK_RUN_TOOLS: &[&str] = &["hello", "checkin", "bye", "log", "handoff", "repo_commit"];
 
@@ -487,6 +491,13 @@ impl RunScope {
     /// `log`, `handoff`, `repo_commit` and `task_update` (its own task,
     /// `done` or `release`); for a conversation `hello` and `bye`.
     pub fn check_tool(&self, tool: &str, args: Option<&Map<String, Value>>) -> Result<(), String> {
+        if SERVER_TOOLS.contains(&tool) {
+            return Err(
+                "a built-in agent's run may not use servers: the owner gives server access to \
+                 agents in sessions and terminals only"
+                    .into(),
+            );
+        }
         if RUN_READ_TOOLS.contains(&tool) {
             return Ok(());
         }
