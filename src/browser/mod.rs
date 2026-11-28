@@ -402,7 +402,8 @@ impl Page {
 
 /// The text-search script: the centre of the visible element whose text
 /// is the given text (else contains it, ignoring case), the smallest
-/// such; `null` when none.
+/// such, and of equal ones the innermost (a button rather than the
+/// paragraph around it); `null` when none.
 fn find_text_script(text: &str) -> String {
     let literal = serde_json::to_string(text.trim()).unwrap_or_else(|_| "\"\"".into());
     format!(
@@ -419,7 +420,7 @@ fn find_text_script(text: &str) -> String {
     if (!t) continue;
     const exact = t === want;
     if (!exact && !t.toLowerCase().includes(lower)) continue;
-    if ((exact && !bestExact) || (exact === bestExact && t.length < bestLen)) {{
+    if ((exact && !bestExact) || (exact === bestExact && t.length <= bestLen)) {{
       best = el; bestLen = t.length; bestExact = exact;
     }}
   }}
@@ -1885,6 +1886,20 @@ async fn navigate(page: &Page, url: &str) -> Result<Option<String>, String> {
         .await;
     let left = Duration::from_secs(30).saturating_sub(started.elapsed());
     let idle = page.wait_idle(left).await;
+    // The title as Chrome has it now (its change event may come later).
+    if let Ok(info) = page
+        .cdp
+        .call(
+            None,
+            "Target.getTargetInfo",
+            json!({"targetId": page.target}),
+        )
+        .await
+        && let Some(title) = info["targetInfo"]["title"].as_str()
+    {
+        page.state.lock().unwrap_or_else(|e| e.into_inner()).title =
+            title.chars().take(500).collect();
+    }
     if page.cdp.is_closed() {
         return Err("the browser crashed or ran out of memory; open it again".into());
     }
