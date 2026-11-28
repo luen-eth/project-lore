@@ -96,6 +96,13 @@
     ui.open = null; ui.detail = null; ui.newLink = null;
   }
   window.closeVaultPanel = closePanel;
+  /* The board's task lines open a file here. */
+  window.openVaultFile = async (id) => {
+    if (panel.hidden) open();
+    ui.open = id;
+    await loadDetail(id);
+    render();
+  };
   function open() {
     for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeTodo", "closeMore", "closeServersPanel"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* stays */ }

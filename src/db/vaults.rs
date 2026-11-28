@@ -1920,6 +1920,41 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// For each task with any: the vault files attached to it and the
+    /// versions its runs saved, as JSON for the board.
+    pub fn task_vault_summary(
+        &self,
+        task_ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, serde_json::Value>> {
+        let mut out = std::collections::HashMap::new();
+        for id in task_ids {
+            let attached: Vec<serde_json::Value> = self
+                .task_vault_files(*id)?
+                .into_iter()
+                .filter_map(|row| self.vault_file(row.file_id).ok().flatten())
+                .map(|file| serde_json::json!({ "id": file.id, "path": file.path() }))
+                .collect();
+            let saved: Vec<serde_json::Value> = self
+                .task_run_saves(*id)?
+                .into_iter()
+                .filter_map(|(file_id, version, run)| {
+                    self.vault_file(file_id).ok().flatten().map(|file| {
+                        serde_json::json!({
+                            "id": file.id, "path": file.path(), "version": version, "run_id": run
+                        })
+                    })
+                })
+                .collect();
+            if !attached.is_empty() || !saved.is_empty() {
+                out.insert(
+                    *id,
+                    serde_json::json!({ "attached": attached, "saved": saved }),
+                );
+            }
+        }
+        Ok(out)
+    }
+
     /// What one agent saved to the vault: (versions, bytes, last name and
     /// when), for its card.
     pub fn agent_vault_saves(&self, token_agent: &str) -> Result<AgentSaves> {

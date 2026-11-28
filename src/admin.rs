@@ -2979,7 +2979,9 @@ async fn board(State(admin): State<Arc<Admin>>, Query(query): Query<BoardQuery>)
             .task_notes(&tasks.iter().map(|task| task.id).collect::<Vec<_>>())?;
         let messages = state.db.messages(project, 100)?;
         let counts = state.db.board_counts()?;
-        Ok(json!({ "tasks": tasks, "task_notes": notes, "messages": messages, "counts": counts }))
+        let task_vault =
+            state.db.task_vault_summary(&tasks.iter().map(|task| task.id).collect::<Vec<_>>())?;
+        Ok(json!({ "tasks": tasks, "task_notes": notes, "messages": messages, "counts": counts, "task_vault": task_vault }))
     })
     .await;
     respond(result)

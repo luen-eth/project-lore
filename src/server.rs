@@ -4681,6 +4681,10 @@ impl Lore {
                 }
             ));
         }
+        let vault_line = self.run_vault_line(scope)?;
+        if !vault_line.is_empty() {
+            sections.push(vault_line);
+        }
         sections.push(
             "This briefing holds only the owner's profile and rules and your task. Anything \
              else lore returns during this run (memories, files, task lists, notes, tool \

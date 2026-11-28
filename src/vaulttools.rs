@@ -869,6 +869,40 @@ impl Lore {
         .await
     }
 
+    /// The run briefing's line on the vault: the files attached to the
+    /// task, and where results that must outlive the run go.
+    pub(super) fn run_vault_line(&self, scope: &RunScope) -> Result<String, String> {
+        if self.vault.is_none() || scope.read_only {
+            return Ok(String::new());
+        }
+        let mut names = Vec::new();
+        if let Some(task) = scope.task_id {
+            for row in self.db.task_vault_files(task).map_err(internal)? {
+                if let Some(file) = self.db.vault_file(row.file_id).map_err(internal)?
+                    && access_allows(&self.db, &file, &scope.agent, &scope.agent)
+                        .map_err(internal)?
+                {
+                    names.push(format!("#{} {}", file.id, file.path()));
+                }
+            }
+        }
+        let mut line = if names.is_empty() {
+            "No vault file is attached to your task.".to_string()
+        } else {
+            format!(
+                "Vault files attached to your task (read them with `vault_file_get`): {}.",
+                names.join(", ")
+            )
+        };
+        if scope.vault_save {
+            line.push_str(
+                " Save results that must outlive this run with `vault_file_save` / \
+                 `vault_file_upload_url`: the container is wiped when the run ends.",
+            );
+        }
+        Ok(line)
+    }
+
     /// Attaches (or detaches) vault files to a task for its verified
     /// author: only files the author may read now; never from a run.
     pub(super) fn task_vault_files_change(
@@ -1926,5 +1960,299 @@ pub(crate) mod tests {
             "{detached}"
         );
         assert!(lore.db.task_vault_files(task_id).unwrap().is_empty());
+    }
+
+    /// A run of `claude-builtin` on a new task: its token and its scope.
+    fn start_run(
+        lore: &Lore,
+        run_id: &str,
+        vault_save: bool,
+        read_only: bool,
+    ) -> (String, RunScope, i64) {
+        let task = lore
+            .db
+            .add_task(&crate::db::NewTask {
+                project: "shop".into(),
+                title: format!("task of {run_id}"),
+                body: String::new(),
+                created_by: "codex".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let token = crate::runscope::new_token().unwrap();
+        let scope = RunScope {
+            version: crate::runscope::SCOPE_VERSION,
+            run_id: run_id.into(),
+            agent: "claude-builtin".into(),
+            task_id: (!read_only).then_some(task.id),
+            provider: "github".into(),
+            owner: "me".into(),
+            repo: "shop".into(),
+            branch: "main".into(),
+            read_only,
+            vault_save,
+            ..Default::default()
+        };
+        lore.db
+            .insert_run(&crate::db::NewRun {
+                id: run_id.into(),
+                agent: "claude-builtin".into(),
+                task_id: Some(task.id),
+                kind: if read_only {
+                    "ask".into()
+                } else {
+                    "task".into()
+                },
+                project: "shop".into(),
+                token_hash: crate::oauth::token_hash(&token),
+                token_expires_at: crate::db::unix_now() + 600,
+                scope: serde_json::to_string(&scope).unwrap(),
+                ..Default::default()
+            })
+            .unwrap();
+        (token, scope, task.id)
+    }
+
+    fn run_parts(scope: &RunScope, host: &str) -> Parts {
+        let mut parts = parts(&scope.agent, host);
+        parts.extensions.insert(scope.clone());
+        parts.extensions.insert(AuthVia("run"));
+        parts.extensions.insert(InternalListener);
+        parts
+    }
+
+    async fn run_hello(lore: &Lore, scope: &RunScope) -> (String, String) {
+        let text = lore
+            .hello(
+                Parameters(
+                    serde_json::from_value(json!({
+                        "project": "shop", "path": "/work", "repo": "none", "commit": "none",
+                        "title": "run"
+                    }))
+                    .unwrap(),
+                ),
+                Ext(run_parts(scope, "lore:8081")),
+            )
+            .await
+            .unwrap();
+        (text.split_whitespace().nth(1).unwrap().to_string(), text)
+    }
+
+    #[tokio::test]
+    async fn a_run_reads_attached_and_own_files_and_saves_results() {
+        let lore = test_lore("run");
+        let attached = owner_file(&lore, "", "spec.md", b"the spec");
+        let other = owner_file(&lore, "", "other.md", b"not for the run");
+        let (_token, scope, task) = start_run(&lore, "r-1", true, false);
+        lore.db.attach_vault_file(task, attached, "admin").unwrap();
+        let (session, briefing) = run_hello(&lore, &scope).await;
+        assert!(briefing.contains(&format!("Vault files attached to your task (read them with `vault_file_get`): #{attached} spec.md.")), "{briefing}");
+        assert!(briefing.contains("the container is wiped when the run ends"));
+        let p = || run_parts(&scope, "lore:8081");
+        let list = lore
+            .vault_files_tool(&p(), args(&session, json!({})))
+            .await
+            .unwrap();
+        assert!(
+            list.contains("spec.md") && !list.contains("other.md"),
+            "{list}"
+        );
+        assert!(
+            lore.vault_file_get_tool(&p(), args(&session, json!({"file": other.to_string()})))
+                .await
+                .is_err()
+        );
+        // Attached while it runs: visible on the next call.
+        lore.db.attach_vault_file(task, other, "admin").unwrap();
+        let list = lore
+            .vault_files_tool(&p(), args(&session, json!({})))
+            .await
+            .unwrap();
+        assert!(list.contains("other.md"), "{list}");
+        // Saving: the run's folder, its provenance, and then it reads it.
+        let saved = lore
+            .vault_file_save_tool(
+                &p(),
+                args(&session, json!({"name": "result.txt", "content": "done"})),
+            )
+            .await
+            .unwrap();
+        assert!(
+            saved.starts_with(&format!("Saved runs/{task}-shop/result.txt v1")),
+            "{saved}"
+        );
+        let file = lore
+            .db
+            .vault_file_at(&format!("runs/{task}-shop"), "result.txt")
+            .unwrap()
+            .unwrap();
+        let version = lore.db.vault_version(file.id, None).unwrap().unwrap();
+        assert_eq!(
+            (
+                version.via.as_str(),
+                version.run_id.as_deref(),
+                version.task_id,
+                version.token_agent.as_str()
+            ),
+            ("run", Some("r-1"), Some(task), "claude-builtin")
+        );
+        assert_eq!(
+            filevault::provenance_line(&version),
+            format!("saved by claude-builtin in run r-1 (task #{task})")
+        );
+        assert!(
+            lore.vault_files_tool(&p(), args(&session, json!({})))
+                .await
+                .unwrap()
+                .contains("result.txt")
+        );
+        assert_eq!(lore.db.task_run_saves(task).unwrap().len(), 1);
+        // The allowlist lets the four through for a task run.
+        for tool in [
+            "vault_files",
+            "vault_file_get",
+            "vault_file_save",
+            "vault_file_upload_url",
+        ] {
+            assert!(scope.check_tool(tool, None).is_ok(), "{tool}");
+        }
+        // A run cannot attach.
+        let refused = lore
+            .task_update(
+                Parameters(args(
+                    &session,
+                    json!({"id": task, "action": "done", "vault_files": [other]}),
+                )),
+                Ext(p()),
+            )
+            .await;
+        assert!(refused.is_err() || refused.unwrap().contains("may not attach vault files"));
+    }
+
+    #[tokio::test]
+    async fn an_old_scope_and_a_conversation_save_and_read_nothing() {
+        let lore = test_lore("ask");
+        let file = owner_file(&lore, "", "x.md", b"x");
+        // A scope stored before `vault_save` existed reads as false.
+        let old: RunScope =
+            serde_json::from_str(r#"{"provider":"github","owner":"o","repo":"r"}"#).unwrap();
+        assert!(!old.vault_save);
+        let (_t, scope, task) = start_run(&lore, "r-old", false, false);
+        lore.db.attach_vault_file(task, file, "admin").unwrap();
+        let (session, _) = run_hello(&lore, &scope).await;
+        let p = run_parts(&scope, "lore:8081");
+        assert_eq!(
+            lore.vault_file_save_tool(&p, args(&session, json!({"name": "a", "content": "b"})))
+                .await
+                .unwrap_err(),
+            "this run may not save files to the vault"
+        );
+        assert!(
+            lore.vault_file_get_tool(&p, args(&session, json!({"file": file.to_string()})))
+                .await
+                .is_ok()
+        );
+        // `ask`: the allowlist refuses the writes, the tools the reads.
+        let (_t, chat, _) = start_run(&lore, "r-ask", false, true);
+        for tool in ["vault_file_save", "vault_file_upload_url"] {
+            assert!(chat.check_tool(tool, None).is_err(), "{tool}");
+        }
+        let (session, _) = run_hello(&lore, &chat).await;
+        let p = run_parts(&chat, "lore:8081");
+        assert_eq!(
+            lore.vault_files_tool(&p, args(&session, json!({})))
+                .await
+                .unwrap_err(),
+            "a built-in agent answering a question may not read vault files"
+        );
+        assert!(
+            lore.vault_file_get_tool(&p, args(&session, json!({"file": file.to_string()})))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            lore.vault_file_save_tool(&p, args(&session, json!({"name": "a", "content": "b"})))
+                .await
+                .unwrap_err(),
+            "a built-in agent answering a question may not save files"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_uploads_on_the_internal_listener_only_while_it_lives() {
+        let lore = test_lore("run-upload");
+        lore.db
+            .register_builtin_agents(&[("claude-builtin".into(), "claude".into(), "claude")])
+            .unwrap();
+        let internal = serve(&lore, true).await;
+        let public = serve(&lore, false).await;
+        let (token, scope, _task) = start_run(&lore, "r-up", true, false);
+        let (session, _) = run_hello(&lore, &scope).await;
+        let ask = |name: &str| {
+            let lore = lore.clone();
+            let (session, scope, name) = (session.clone(), scope.clone(), name.to_string());
+            async move {
+                let answer = lore
+                    .vault_file_upload_url_tool(
+                        &run_parts(&scope, "lore:8081"),
+                        args(&session, json!({"name": name, "size": 3})),
+                    )
+                    .await
+                    .unwrap();
+                assert!(answer.contains("$LORE_AGENT_TOKEN"), "{answer}");
+                let url = answer
+                    .split_whitespace()
+                    .find(|w| w.contains("/vault/upload/"))
+                    .unwrap()
+                    .trim_matches('\'')
+                    .to_string();
+                url.rsplit('/').next().unwrap().to_string()
+            }
+        };
+        let http = reqwest::Client::new();
+        // The public listener refuses run tokens.
+        let ticket = ask("a.bin").await;
+        let response = http
+            .put(format!("{public}/vault/upload/{ticket}"))
+            .bearer_auth(&token)
+            .body("abc")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401);
+        // The internal one takes it.
+        let response = http
+            .put(format!("{internal}/vault/upload/{ticket}"))
+            .bearer_auth(&token)
+            .body("abc")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 201, "{:?}", response.text().await);
+        let file = lore
+            .db
+            .vault_file_at(&format!("runs/{}-shop", scope.task_id.unwrap()), "a.bin")
+            .unwrap()
+            .unwrap();
+        let version = lore.db.vault_version(file.id, None).unwrap().unwrap();
+        assert_eq!(
+            (
+                version.via.as_str(),
+                version.run_id.as_deref(),
+                version.source.as_str()
+            ),
+            ("run", Some("r-up"), "upload_url")
+        );
+        // After the run ends, its token is dead: 401.
+        let ticket = ask("b.bin").await;
+        lore.db.revoke_run_token("r-up").unwrap();
+        let response = http
+            .put(format!("{internal}/vault/upload/{ticket}"))
+            .bearer_auth(&token)
+            .body("abc")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401);
     }
 }

@@ -162,6 +162,10 @@ const RUN_READ_TOOLS: &[&str] = &[
     "cloudflare",
     "dokploy",
     "mail",
+    // The vault tools look at the scope themselves: attached and own
+    // files only, nothing in a conversation.
+    "vault_files",
+    "vault_file_get",
 ];
 
 /// The server vault's tools: never in a run of any kind (a shell on a
@@ -169,7 +173,16 @@ const RUN_READ_TOOLS: &[&str] = &[
 const SERVER_TOOLS: &[&str] = &["servers", "ssh", "server_upload", "server_download"];
 
 /// What a task run may call besides the read tools.
-const TASK_RUN_TOOLS: &[&str] = &["hello", "checkin", "bye", "log", "handoff", "repo_commit"];
+const TASK_RUN_TOOLS: &[&str] = &[
+    "hello",
+    "checkin",
+    "bye",
+    "log",
+    "handoff",
+    "repo_commit",
+    "vault_file_save",
+    "vault_file_upload_url",
+];
 
 /// What a conversation may call besides the read tools.
 const CHAT_RUN_TOOLS: &[&str] = &["hello", "bye"];
@@ -543,7 +556,8 @@ impl RunScope {
         }
         Err(format!(
             "a built-in agent's run may not call `{tool}`: it may read lore, call `hello`, \
-             `checkin`, `bye`, `log`, `handoff`, `repo_commit`, and `task_update` on its own task"
+             `checkin`, `bye`, `log`, `handoff`, `repo_commit`, `vault_file_save`, \
+             `vault_file_upload_url`, and `task_update` on its own task"
         ))
     }
 

@@ -784,7 +784,14 @@ fn agent_view(
                 .collect()
         })
         .unwrap_or_default();
+    // What it saved to the file vault, for its card.
+    let (vault_versions, vault_bytes, vault_last) = admin.db.agent_vault_saves(name)?;
     Ok(json!({
+        "vault_saves": {
+            "versions": vault_versions,
+            "bytes": vault_bytes,
+            "last": vault_last.map(|(path, at)| json!({ "path": path, "at": at })),
+        },
         "name": stored.name,
         // What the page shows; `name` stays the identity.
         "display_name": display_name,

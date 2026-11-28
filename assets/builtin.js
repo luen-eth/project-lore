@@ -252,6 +252,11 @@
       if (sessionOf(agent, ended.mode)) continue;
       lines.push(`Last ${(MODE_LABEL[ended.mode] || "terminal").toLowerCase()} session ended at ${clock(ended.at)}: ${ended.message}`);
     }
+    const saves = agent.vault_saves;
+    if (saves && saves.versions) {
+      lines.push(`Saved to the vault: ${saves.versions} file version${saves.versions === 1 ? "" : "s"}, ${bytes(saves.bytes)}`
+        + (saves.last ? ` (last: ${saves.last.path}, ${ago(saves.last.at)})` : ""));
+    }
     for (const line of lines) item.append(el("div", "board-meta", line));
     if (resources && resources.state_bytes > STATE_WARN_BYTES) {
       item.append(el("p", "builtin-warning",

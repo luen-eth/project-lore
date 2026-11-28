@@ -969,6 +969,9 @@ impl TaskRunner {
             cloudflare_zone: plan.cloudflare.clone(),
             ci_allowed,
             readable: Some(plan.readable.clone()),
+            // A task run (also a delegated one) may save its results to
+            // the vault; they must outlive its container.
+            vault_save: true,
             ..RunScope::default()
         };
         if let Some(delegation) = delegation {

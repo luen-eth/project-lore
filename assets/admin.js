@@ -3959,6 +3959,26 @@ function taskItem(task, admin) {
   if (task.cloudflare_zone) targets.push(`zone ${task.cloudflare_zone}`);
   if (targets.length) item.append(el("div", "board-meta", targets.join(" · ")));
   if (task.note) item.append(el("p", "board-note", "Note: " + task.note));
+  const vault = ((board.data && board.data.task_vault) || {})[task.id];
+  if (vault) {
+    const line = el("div", "board-meta");
+    const link = (file, label) => {
+      const node = el("button", "link", label);
+      node.type = "button";
+      node.addEventListener("click", () => { if (typeof window.openVaultFile === "function") window.openVaultFile(file.id); });
+      return node;
+    };
+    if (vault.attached.length) {
+      line.append("Vault files attached: ");
+      vault.attached.forEach((file, i) => { if (i) line.append(", "); line.append(link(file, file.path)); });
+    }
+    if (vault.saved.length) {
+      if (vault.attached.length) line.append(" · ");
+      line.append("Files its runs saved: ");
+      vault.saved.forEach((file, i) => { if (i) line.append(", "); line.append(link(file, `${file.path} v${file.version} (run ${file.run_id})`)); });
+    }
+    item.append(line);
+  }
   taskExtras(item, task, ((board.data && board.data.task_notes) || {})[task.id], () => loadBoard(), boardStatus);
   if (admin) {
     const actions = TASK_ACTIONS[task.status] || [];
