@@ -7,7 +7,9 @@
 //! Changing anything needs `agents` (the terminal's permission); anyone
 //! signed in reads the state, the allowlist and the log. Adding an
 //! allowlist entry needs a recent sign-in (`FRESH_ROUTES`), as does giving
-//! an agent the browser; removing one does not (it only narrows).
+//! an agent the browser and turning open-internet mode on (its handler
+//! checks); removing an entry or turning the mode off does not (they only
+//! narrow).
 
 use super::*;
 use axum::extract::ws::{
@@ -25,6 +27,11 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
     (
         "PUT",
         "/admin/api/browser/settings",
+        Access::Needs(Perm::Agents),
+    ),
+    (
+        "PUT",
+        "/admin/api/browser/open-internet",
         Access::Needs(Perm::Agents),
     ),
     (
@@ -83,6 +90,10 @@ pub(super) fn routes() -> Router<Arc<Admin>> {
         .route(
             "/admin/api/browser/settings",
             put(settings).layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
+        )
+        .route(
+            "/admin/api/browser/open-internet",
+            put(open_internet).layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
         )
         .route(
             "/admin/api/browser/allow",
@@ -172,6 +183,8 @@ async fn state(State(admin): State<Arc<Admin>>, headers: HeaderMap) -> Response 
         Ok(json!({
             "state": browser.state_json(),
             "enabled": db.browser_enabled()?,
+            "open_internet": browser.open_internet(),
+            "open_internet_forbidden": browser.open_internet_forbidden(),
             "ops_enabled": db.ops_enabled()?,
             "idle_seconds": idle.as_secs(),
             "max_minutes": max.as_secs() / 60,
@@ -277,6 +290,73 @@ async fn settings(
             Json(json!({ "ok": true })).into_response()
         }
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenInternetForm {
+    on: bool,
+}
+
+/// `PUT /admin/api/browser/open-internet` (`{on}`): turns open-internet
+/// mode on (a fresh sign-in, and not forbidden by the environment) or off
+/// (always). Applies at once; logged as a browser event and in the
+/// activity feed.
+async fn open_internet(
+    State(admin): State<Arc<Admin>>,
+    Extension(me): Extension<SignedIn>,
+    headers: HeaderMap,
+    Json(form): Json<OpenInternetForm>,
+) -> Response {
+    let Some(browser) = admin.browser.clone() else {
+        return no_browser();
+    };
+    if form.on {
+        if let Some(why) = browser.open_internet_forbidden() {
+            return (StatusCode::CONFLICT, Json(json!({ "error": why }))).into_response();
+        }
+        // Like adding an allowlist entry, only wider.
+        if let Err(refusal) = admin.require_fresh(&headers) {
+            return refusal.into_response();
+        }
+    }
+    let state = admin.clone();
+    let who = me.username.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        state.db.set_browser_open_internet(form.on)?;
+        let word = if form.on { "on" } else { "off" };
+        state.db.browser_event(
+            None,
+            &owner(&me),
+            "open_internet",
+            "",
+            "ok",
+            &format!("open internet {word}"),
+        )?;
+        if let Ok(activity) = state.db.record_activity(
+            ADMIN_ACTOR,
+            "browser",
+            "",
+            None,
+            None,
+            &[],
+            &format!("browser: open internet {word} by {who}"),
+        ) {
+            state.events.publish(activity);
+        }
+        Ok(())
+    })
+    .await;
+    browser.refresh_policy();
+    match result {
+        Ok(Ok(())) => {
+            Json(json!({ "ok": true, "open_internet": browser.open_internet() })).into_response()
+        }
+        Ok(Err(error)) => {
+            tracing::error!(%error, "saving the open-internet switch failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -512,6 +592,16 @@ mod tests {
     use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
     async fn serve(name: &str) -> (String, Arc<Browser>, fake::Fake, Db) {
+        let (base, browser, fake, db, _) = serve_with(name, false).await;
+        (base, browser, fake, db)
+    }
+
+    /// `serve`, with the admin state, and `LORE_BROWSER_OPEN_INTERNET=never`
+    /// when `forbid`.
+    async fn serve_with(
+        name: &str,
+        forbid: bool,
+    ) -> (String, Arc<Browser>, fake::Fake, Db, Arc<Admin>) {
         let dir =
             std::env::temp_dir().join(format!("lore-admin-browser-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -536,6 +626,7 @@ mod tests {
                 max: Duration::from_secs(3600),
                 extra_deny: Vec::new(),
                 log_days: 0,
+                open_internet_forbidden: forbid,
                 watch_every: Duration::from_secs(60),
             },
             crate::events::Events::new(),
@@ -556,7 +647,8 @@ mod tests {
             crate::ops::Guard::default(),
         )
         .with_browser(browser.clone());
-        let router = super::super::router(Arc::new(admin));
+        let admin = Arc::new(admin);
+        let router = super::super::router(admin.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -567,7 +659,7 @@ mod tests {
             .await
             .unwrap();
         });
-        (base, browser, fake, db)
+        (base, browser, fake, db, admin)
     }
 
     async fn sign_in(http: &reqwest::Client, base: &str, user: &str, password: &str) -> String {
@@ -810,5 +902,143 @@ mod tests {
         ] {
             assert!(tools.contains(&tool), "{tool}: {tools:?}");
         }
+    }
+
+    /// Makes the session of `cookie` look signed in longer ago than the
+    /// fresh window.
+    fn make_stale(admin: &Admin, cookie: &str) {
+        let token = cookie.split_once('=').unwrap().1;
+        if let Some(session) = admin.sessions().get_mut(token) {
+            session.authenticated_at = std::time::Instant::now()
+                .checked_sub(FRESH_FOR + Duration::from_secs(1))
+                .unwrap_or_else(std::time::Instant::now);
+        }
+    }
+
+    /// Open-internet mode: `agents` to change it, a fresh sign-in to turn
+    /// it on (not off), in force at once, shown in the state, logged.
+    #[tokio::test]
+    async fn open_internet_needs_agents_and_a_fresh_sign_in_to_turn_on() {
+        let (base, browser, _fake, db, admin) = serve_with("open", false).await;
+        let http = reqwest::Client::new();
+        let owner = sign_in(&http, &base, "admin", "admin-password-long").await;
+        let writer = sign_in(&http, &base, "writer", "writer-password").await;
+        let switch = |cookie: &str, on: bool| {
+            http.put(format!("{base}/admin/api/browser/open-internet"))
+                .header(header::COOKIE, cookie.to_string())
+                .json(&json!({ "on": on }))
+                .send()
+        };
+        let state = |cookie: &str| {
+            http.get(format!("{base}/admin/api/browser"))
+                .header(header::COOKIE, cookie.to_string())
+                .send()
+        };
+        assert!(browser.check_url("https://news.example.org/").is_err());
+        assert_eq!(switch(&writer, true).await.unwrap().status(), 403);
+        assert_eq!(switch(&writer, false).await.unwrap().status(), 403);
+        assert!(!db.browser_open_internet().unwrap());
+        // A stale sign-in cannot turn it on.
+        make_stale(&admin, &owner);
+        let stale = switch(&owner, true).await.unwrap();
+        assert_eq!(stale.status(), 403);
+        let body: serde_json::Value = stale.json().await.unwrap();
+        assert_eq!(body["reauth"], true);
+        assert!(!db.browser_open_internet().unwrap());
+        assert!(!browser.open_internet());
+        // A fresh one can, and it applies without a restart.
+        let fresh = sign_in(&http, &base, "admin", "admin-password-long").await;
+        let on = switch(&fresh, true).await.unwrap();
+        assert_eq!(on.status(), 200);
+        assert!(db.browser_open_internet().unwrap());
+        assert!(browser.open_internet());
+        assert!(browser.check_url("https://news.example.org/").is_ok());
+        // Lore's own hosts stay refused, and so do other ports.
+        assert!(browser.check_url("https://data.luen.casa/").is_err());
+        assert!(browser.check_url("http://news.example.org:22/").is_err());
+        assert!(browser.check_url("http://10.0.0.1/").is_err());
+        let seen: serde_json::Value = state(&writer).await.unwrap().json().await.unwrap();
+        assert_eq!(seen["open_internet"], true);
+        assert_eq!(seen["state"]["open_internet"], true);
+        assert!(seen["open_internet_forbidden"].is_null());
+        // Turning it off needs no fresh sign-in.
+        make_stale(&admin, &fresh);
+        assert_eq!(switch(&fresh, false).await.unwrap().status(), 200);
+        assert!(!browser.open_internet());
+        assert!(browser.check_url("https://news.example.org/").is_err());
+        // Both changes are logged: browser events and the activity feed.
+        let events = db.browser_events(None, 50).unwrap();
+        let details: Vec<&str> = events
+            .iter()
+            .filter(|e| e.tool == "open_internet")
+            .map(|e| e.detail.as_str())
+            .collect();
+        assert_eq!(details.len(), 2, "{details:?}");
+        assert!(details.contains(&"open internet on") && details.contains(&"open internet off"));
+        let feed = db.activity(20).unwrap();
+        assert!(
+            feed.iter()
+                .any(|a| a.summary == "browser: open internet on by admin"),
+            "{feed:?}"
+        );
+        assert!(
+            feed.iter()
+                .any(|a| a.summary == "browser: open internet off by admin")
+        );
+    }
+
+    /// `LORE_BROWSER_OPEN_INTERNET=never`: the switch cannot be turned on
+    /// (and a stored "on" is ignored); off still answers.
+    #[tokio::test]
+    async fn the_environment_can_forbid_open_internet() {
+        let (base, browser, _fake, db, _admin) = serve_with("forbid", true).await;
+        let http = reqwest::Client::new();
+        let owner = sign_in(&http, &base, "admin", "admin-password-long").await;
+        let on = http
+            .put(format!("{base}/admin/api/browser/open-internet"))
+            .header(header::COOKIE, &owner)
+            .json(&json!({ "on": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(on.status(), 409);
+        let body: serde_json::Value = on.json().await.unwrap();
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("LORE_BROWSER_OPEN_INTERNET")
+        );
+        assert!(!db.browser_open_internet().unwrap());
+        // Even a stored "on" (a full restore, a hand edit) is not used.
+        db.set_browser_open_internet(true).unwrap();
+        browser.refresh_policy();
+        assert!(!browser.open_internet());
+        assert!(browser.check_url("https://news.example.org/").is_err());
+        let seen: serde_json::Value = http
+            .get(format!("{base}/admin/api/browser"))
+            .header(header::COOKIE, &owner)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(seen["open_internet"], false);
+        assert!(
+            seen["open_internet_forbidden"]
+                .as_str()
+                .unwrap()
+                .contains("never")
+        );
+        let off = http
+            .put(format!("{base}/admin/api/browser/open-internet"))
+            .header(header::COOKIE, &owner)
+            .json(&json!({ "on": false }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(off.status(), 200);
+        assert!(!db.browser_open_internet().unwrap());
     }
 }

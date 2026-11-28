@@ -43,6 +43,9 @@ use crate::runner::proxy::{HEAD_BYTES, answer, is_public, read_head, relay};
 /// The ports an entry allows when it names none.
 pub const DEFAULT_PORTS: &[u16] = &[80, 443];
 
+/// The ports open-internet mode opens on any public name.
+pub const OPEN_PORTS: &[u16] = &[80, 443];
+
 /// Largest response head of a forwarded plain-HTTP request.
 const RESPONSE_HEAD_BYTES: usize = 32 * 1024;
 
@@ -70,6 +73,9 @@ pub enum Refusal {
     NotAllowed { host: String },
     /// An entry matches, but not on this port.
     Port { host: String, port: u16 },
+    /// Open-internet mode, on a port it does not open (and no entry
+    /// opens).
+    OpenPort { host: String, port: u16 },
     /// The host is an IP address literal.
     Address { host: String },
     /// The name resolves somewhere the rule forbids.
@@ -82,6 +88,7 @@ impl Refusal {
             Refusal::Never { host, .. }
             | Refusal::NotAllowed { host }
             | Refusal::Port { host, .. }
+            | Refusal::OpenPort { host, .. }
             | Refusal::Address { host }
             | Refusal::Resolves { host, .. } => host,
         }
@@ -101,8 +108,13 @@ impl Refusal {
                 "port {port} is not allowed for {host}; the owner can add it to the allowlist \
                  entry on the Browser panel"
             ),
+            Refusal::OpenPort { host, port } => format!(
+                "port {port} is not allowed for {host}: the browser is in open-internet mode, \
+                 which opens ports 80 and 443 only; the owner can add an allowlist entry for \
+                 other ports on the Browser panel"
+            ),
             Refusal::Address { host } => {
-                format!("{host} is an address; the browser opens names on its allowlist only")
+                format!("{host} is an address; the browser opens host names only, never addresses")
             }
             Refusal::Resolves { host, why } => format!("{host} is refused: {why}"),
         }
@@ -122,6 +134,10 @@ pub struct Policy {
     /// Only clients in this range are served (the browser network);
     /// `None` serves nobody.
     pub clients: Option<Cidr>,
+    /// Open-internet mode (`browser.open_internet`): any name not on the
+    /// deny list is allowed on `OPEN_PORTS`, as long as it resolves to
+    /// public addresses only. The address rule is unchanged.
+    pub open_internet: bool,
     /// Only for the tests: loopback targets pass the address rule.
     pub allow_loopback: bool,
 }
@@ -327,9 +343,11 @@ fn forbidden_always(ip: IpAddr) -> Option<&'static str> {
 }
 
 impl Policy {
-    /// The name check, before any DNS: the entry that allows `host:port`,
+    /// The name check, before any DNS: the entry that allows `host:port`
+    /// (in open-internet mode, when no entry does, an entry for exactly
+    /// that name on `OPEN_PORTS` without ranges: public addresses only),
     /// or the refusal.
-    pub fn check_name(&self, host: &str, port: u16) -> Result<&AllowEntry, Refusal> {
+    pub fn check_name(&self, host: &str, port: u16) -> Result<AllowEntry, Refusal> {
         let host = normalize_host(host);
         if host.parse::<IpAddr>().is_ok() || numeric_tail(&host) {
             return Err(Refusal::Address { host });
@@ -352,9 +370,20 @@ impl Policy {
             if pattern_matches(&entry.pattern, &host) {
                 matched = true;
                 if entry.ports.contains(&port) {
-                    return Ok(entry);
+                    return Ok(entry.clone());
                 }
             }
+        }
+        if self.open_internet {
+            if OPEN_PORTS.contains(&port) {
+                return Ok(AllowEntry {
+                    pattern: host,
+                    ports: OPEN_PORTS.to_vec(),
+                    resolve_cidr: None,
+                    private_cidr: None,
+                });
+            }
+            return Err(Refusal::OpenPort { host, port });
         }
         if matched {
             Err(Refusal::Port { host, port })
@@ -582,7 +611,7 @@ async fn handle(
         tracing::info!(host = %refusal.host(), reason = %refusal.message(), "the browser proxy refused a request");
     };
     let entry = match policy.check_name(&host, port) {
-        Ok(entry) => entry.clone(),
+        Ok(entry) => entry,
         Err(refusal) => {
             refuse(refusal);
             answer(&mut client, "403 Forbidden").await?;
@@ -894,6 +923,7 @@ mod tests {
                 cidr("172.31.250.2/32"),
             ],
             clients: Some(cidr("172.31.250.64/28")),
+            open_internet: false,
             allow_loopback: false,
         }
     }
@@ -930,6 +960,103 @@ mod tests {
         assert!(p.check_name("preview.lan.test", 80).is_err());
         let message = p.check_name("example.org", 443).unwrap_err().message();
         assert!(message.contains("allowlist"), "{message}");
+    }
+
+    /// Open-internet mode: any public name on 80 and 443, with the deny
+    /// list, the address rule and the IP-literal rule unchanged, and the
+    /// allowlist's extras still in force.
+    #[test]
+    fn open_internet_opens_public_names_only() {
+        let mut p = policy();
+        p.deny
+            .push(("lore.example.net".into(), "it is lore".into()));
+        p.deny
+            .push(("panel.example.net".into(), "it is the Dokploy panel".into()));
+        assert!(matches!(
+            p.check_name("news.example.org", 443),
+            Err(Refusal::NotAllowed { .. })
+        ));
+        p.open_internet = true;
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let any = p.check_name("News.Example.org.", 443).unwrap();
+        assert_eq!(any.pattern, "news.example.org");
+        assert_eq!(any.ports, OPEN_PORTS);
+        assert!(any.resolve_cidr.is_none() && any.private_cidr.is_none());
+        assert!(p.check_name("news.example.org", 80).is_ok());
+        // A public address passes, everything else stays refused, also
+        // when a public name resolves there (DNS rebinding).
+        assert!(
+            p.check_address("news.example.org", &any, ip("93.184.215.14"))
+                .is_ok()
+        );
+        for bad in [
+            "10.0.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "224.0.0.1",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:10.0.0.1",
+            "172.31.250.2",
+            "172.31.250.66",
+        ] {
+            assert!(
+                matches!(
+                    p.check_address("news.example.org", &any, ip(bad)),
+                    Err(Refusal::Resolves { .. })
+                ),
+                "{bad}"
+            );
+        }
+        // The deny list still beats it: lore's hosts, the panels and
+        // LORE_BROWSER_DENY.
+        for denied in ["lore.example.net", "LORE.example.net.", "panel.example.net"] {
+            assert!(
+                matches!(p.check_name(denied, 443), Err(Refusal::Never { .. })),
+                "{denied}"
+            );
+        }
+        // Addresses never open, nor names that look like one.
+        for literal in [
+            "93.184.215.14",
+            "[2606:2800::1]",
+            "169.254.169.254",
+            "0x7f.1",
+        ] {
+            assert!(
+                matches!(p.check_name(literal, 443), Err(Refusal::Address { .. })),
+                "{literal}"
+            );
+        }
+        // Other ports only through an entry.
+        let refusal = p.check_name("news.example.org", 22).unwrap_err();
+        assert!(matches!(refusal, Refusal::OpenPort { port: 22, .. }));
+        assert!(
+            refusal.message().contains("80 and 443"),
+            "{}",
+            refusal.message()
+        );
+        assert!(p.check_name("news.example.org", 8080).is_err());
+        // An entry keeps adding what it adds: its port and private range.
+        let lan = p.check_name("preview.lan.test", 3000).unwrap();
+        assert!(
+            p.check_address("preview.lan.test", &lan, ip("192.168.5.9"))
+                .is_ok()
+        );
+        // On 80 the entry does not apply: a public name like any other.
+        let lan_web = p.check_name("preview.lan.test", 80).unwrap();
+        assert!(lan_web.private_cidr.is_none());
+        assert!(
+            p.check_address("preview.lan.test", &lan_web, ip("192.168.5.9"))
+                .is_err()
+        );
+        // An entry with a resolve range keeps it.
+        let sslip = p.check_name("a-93-184-215-14.sslip.io", 443).unwrap();
+        assert!(p.check_address("h", &sslip, ip("1.2.3.4")).is_err());
     }
 
     #[test]
@@ -1025,6 +1152,7 @@ mod tests {
             deny: vec![("lore.localhost".into(), "it is lore".into())],
             never: vec![],
             clients: Some(cidr("127.0.0.0/8")),
+            open_internet: false,
             allow_loopback: true,
         }
     }

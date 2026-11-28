@@ -1664,6 +1664,7 @@ Every admin route is mapped to exactly one access level in a table in
 | `GET` | `/admin/browser.js`, `/admin/floatwin.js` | nothing |
 | `GET` | `/admin/api/browser` (state, allowlist, never allowed, suggestions, last sessions), `/admin/api/browser/events?session=&limit=` | signed in |
 | `PUT` | `/admin/api/browser/settings` (`{enabled?, idle_seconds?, max_minutes?}`) | `agents` |
+| `PUT` | `/admin/api/browser/open-internet` (`{on}`; fresh to turn on, `409` when `LORE_BROWSER_OPEN_INTERNET=never`) | `agents` |
 | `POST` | `/admin/api/browser/allow` (fresh) | `agents` |
 | `DELETE` | `/admin/api/browser/allow/{id}` | `agents` |
 | `POST` | `/admin/api/browser/release`, `/stop`, `/open` | `agents` |
@@ -2894,6 +2895,39 @@ the ones that fail, and touches the allowlist only for an importer with `agents`
   pages are refused by lore before navigation and again for every request the page
   makes); downloads are denied and file pickers refused.
 
+**Open internet (optional, off by default).** The Browser panel's switch **Allow any
+public website (turn off the allowlist)** lets the browser open any host name that
+resolves only to public addresses, on ports 80 and 443, without an allowlist entry.
+It is checked in the same three places as the allowlist: the URL check before a
+navigation, Chrome's in-page request check, and lore's proxy. Everything under
+*Never allowed* above still applies, so the deny list beats open mode: lore's own
+hosts, the panels, `LORE_BROWSER_DENY`, IP literals, and loopback, link-local and
+metadata, private, unspecified and multicast addresses, lore's addresses and the
+agent and browser networks stay refused, also when a public name resolves there
+(every resolved address is checked, as before). Allowlist entries keep adding what
+they add on top: other ports, or a private range for their names. An entry that
+matches a name on 80 or 443 is the one used, so its resolve range still binds.
+
+- **The risk**: agents can then open any public site, read it and be influenced by
+  what it says (prompt injection), and a page can send anything an agent types into
+  it to anywhere on the internet. Turn it on only for work that needs it and turn
+  it off afterwards.
+- Turning it **on** asks to confirm the warning, needs `agents` and a sign-in from
+  the last ten minutes; turning it **off** needs `agents` only. Both apply to the next
+  request without a restart, and both are logged as a browser event
+  (`open_internet`) and in the activity feed (*browser: open internet on by …*).
+- While it is on, the panel shows a warning, the allowlist says it is bypassed, and
+  the live window's title bar shows **OPEN INTERNET**. `browser_open` answers say so,
+  and the `hello` briefing of an agent that may use the browser has a line about it.
+  A refused port reads *open-internet mode, which opens ports 80 and 443 only*.
+- `LORE_BROWSER_OPEN_INTERNET=never` lets the server operator forbid the mode: the
+  switch is shown disabled with the reason, turning it on answers `409`, and a stored
+  "on" is ignored.
+- The switch is the `meta` row `browser.open_internet`. A JSON backup never carries
+  it, so an import or restore never turns it on (nor off). A **full database
+  restore** brings the restored database's `meta` as it is, this switch included:
+  check the panel after one.
+
 **The tools** (all take `session_id`; built-in agents have them by default, any
 other agent only after the owner sets its *browser* column to `full` in the
 Integrations panel; allowed in task runs, refused in `ask`; "Agents may operate
@@ -2945,7 +2979,7 @@ owner's actions and allowlist changes (each action is written before it runs and
 gets its outcome after, failures included); kept
 `LORE_BROWSER_LOG_DAYS` (90; `0` forever). `browser_open` also writes an activity
 note. No screenshot or page content is ever stored. The JSON backup carries the
-allowlist (not the sessions or events).
+allowlist (not the sessions, the events or the open-internet switch).
 
 **Threat model.**
 
@@ -2957,7 +2991,8 @@ allowlist (not the sessions or events).
 - *Exfiltration*: an injected agent could put data in a URL or a form sent to an
   allowed host. The allowlist is the owner's own domains and previews, so data would
   end on his own servers. Never allowlist tunnels, paste sites or wildcard DNS
-  without a resolve range.
+  without a resolve range. Open-internet mode gives this up: any public host can
+  receive what an agent types (see *Open internet* above).
 - *A renderer exploit*: Chrome runs with `--no-sandbox` (Docker's default seccomp
   profile refuses the namespaces its sandbox needs). It lands as `nobody`, without
   capabilities, with `no-new-privileges`, on a read-only root with a `noexec`
@@ -3747,6 +3782,7 @@ only ask less, never more, than before.
 | `LORE_BROWSER_DENY` | | lore: extra never-allowed hosts or patterns, comma separated (dashboards, admin UIs under your domain) |
 | `LORE_BROWSER_SERVER_IP` | | lore: the server's public address, for the Dokploy preview suggestion |
 | `LORE_BROWSER_LOG_DAYS` | `90` | lore: days `browser_events` is kept; `0` keeps every row |
+| `LORE_BROWSER_OPEN_INTERNET` | | lore: `never` forbids the Browser panel's open-internet mode (empty or `allow`: the owner may turn it on) |
 | `LORE_BROWSER_MEMORY`, `LORE_BROWSER_CPUS` | `1g`, `1.5` | compose: the browser container's caps |
 | `LORE_BROWSER_LOW_MEMORY` | | `browser`: `1` limits Chrome to one renderer process |
 | `LORE_AGENT_CODEX_API_KEY` | | Optional OpenAI API key for the Codex agent only (compose passes it to that container as `CODEX_API_KEY`; lore's own environment gets it empty). |
