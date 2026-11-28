@@ -574,18 +574,62 @@ pub fn peer_may_forward(trust: &ProxyTrust, peer: Option<SocketAddr>) -> bool {
 /// when the peer is one that may forward ([`ProxyTrust`]).
 pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>, trust_proxy: bool) -> String {
     let trusted_peer = peer_may_forward(PROXY_TRUST.get().unwrap_or(&ProxyTrust::Any), peer);
-    if trust_proxy && trusted_peer {
-        let forwarded = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.rsplit(',').next())
-            .and_then(|v| v.trim().parse::<IpAddr>().ok());
-        if let Some(ip) = forwarded {
-            return ip.to_string();
-        }
+    if trust_proxy
+        && trusted_peer
+        && let Some(ip) = last_forwarded(headers)
+    {
+        return ip.to_string();
     }
     peer.map(|p| p.ip().to_string())
         .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// The last `X-Forwarded-For` hop: the one our own proxy appended.
+fn last_forwarded(headers: &HeaderMap) -> Option<IpAddr> {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok())
+}
+
+/// The client address an admin session is bound to: the address
+/// [`client_ip`] gives (an IPv4-mapped IPv6 address as IPv4), or `None`
+/// when lore cannot tell it: no peer, or a peer that is a reverse proxy
+/// named in `LORE_TRUSTED_PROXIES` / `LORE_TRUSTED_PROXY_HOSTS` and did not
+/// say whom it forwards for (its own address is everyone's). Without such
+/// a list a peer that sends no `X-Forwarded-For` is taken as the client,
+/// as [`client_ip`] does.
+pub fn session_client_ip(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    trust_proxy: bool,
+) -> Option<IpAddr> {
+    session_client_ip_with(
+        PROXY_TRUST.get().unwrap_or(&ProxyTrust::Any),
+        headers,
+        peer,
+        trust_proxy,
+    )
+}
+
+/// [`session_client_ip`] with the proxy trust given.
+pub fn session_client_ip_with(
+    trust: &ProxyTrust,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    trust_proxy: bool,
+) -> Option<IpAddr> {
+    let peer = peer?;
+    if trust_proxy && peer_may_forward(trust, Some(peer)) {
+        if let Some(ip) = last_forwarded(headers) {
+            return Some(unmapped(ip));
+        }
+        if matches!(trust, ProxyTrust::Listed { .. }) {
+            return None;
+        }
+    }
+    Some(unmapped(peer.ip()))
 }
 
 pub fn too_many_requests(retry_after: u64) -> Response {
@@ -1220,6 +1264,53 @@ mod tests {
         let peer = Some("10.0.0.1:5000".parse().unwrap());
         assert_eq!(client_ip(&headers, peer, true), "1.2.3.4");
         assert_eq!(client_ip(&headers, peer, false), "10.0.0.1");
+    }
+
+    /// The address a session is bound to: the forwarded one from a trusted
+    /// proxy, the peer otherwise, IPv4-mapped as IPv4, and nothing when a
+    /// listed proxy does not say whom it forwards for.
+    #[test]
+    fn the_session_address_is_unknown_when_a_listed_proxy_does_not_say() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let peer = |text: &str| Some(text.parse::<SocketAddr>().unwrap());
+        let listed = ProxyTrust::Listed {
+            trusted: parse_trusted_proxies("10.0.1.9/32").unwrap(),
+            hosts: None,
+            never: Vec::new(),
+        };
+        let mut forwarded = HeaderMap::new();
+        forwarded.insert("x-forwarded-for", "9.9.9.9, ::ffff:1.2.3.4".parse().unwrap());
+        let none = HeaderMap::new();
+
+        // Behind the listed proxy: its last hop, IPv4-mapped as IPv4.
+        assert_eq!(
+            session_client_ip_with(&listed, &forwarded, peer("10.0.1.9:4000"), true),
+            Some(ip("1.2.3.4"))
+        );
+        // The proxy itself, without a header: nobody can be told apart.
+        assert_eq!(
+            session_client_ip_with(&listed, &none, peer("10.0.1.9:4000"), true),
+            None
+        );
+        // A peer that is not the proxy is the client, header or not.
+        assert_eq!(
+            session_client_ip_with(&listed, &forwarded, peer("203.0.113.5:4000"), true),
+            Some(ip("203.0.113.5"))
+        );
+        // Without LORE_TRUST_PROXY the header is never read.
+        assert_eq!(
+            session_client_ip_with(&listed, &forwarded, peer("10.0.1.9:4000"), false),
+            Some(ip("10.0.1.9"))
+        );
+        // Without a list, a peer that sends no header is the client.
+        assert_eq!(
+            session_client_ip_with(&ProxyTrust::Any, &none, peer("[::ffff:10.0.0.7]:4000"), true),
+            Some(ip("10.0.0.7"))
+        );
+        assert_eq!(
+            session_client_ip_with(&ProxyTrust::Any, &none, None, true),
+            None
+        );
     }
 
     /// C8 and E5: a run token is accepted only through the internal

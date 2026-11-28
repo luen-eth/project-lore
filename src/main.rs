@@ -830,6 +830,7 @@ fn sign_in_options(allowed_hosts: &[String]) -> Result<admin::SignInOptions> {
         rp_id,
         break_glass,
         totp_issuer: (!totp_issuer.is_empty()).then_some(totp_issuer),
+        session_ip_bind: admin::IpBind::from_env(&env_or("LORE_SESSION_IP_BIND", "exact")),
     })
 }
 

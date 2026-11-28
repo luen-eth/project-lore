@@ -1096,7 +1096,7 @@ pub(super) async fn second_factor(
                 body: recovery_left.map(|left| ("recovery_left", json!(left))),
                 clear_cookies: vec![PENDING_COOKIE],
             };
-            finish_sign_in(&admin, &ip, user, vec!["password", method], false, extras).await
+            finish_sign_in(&admin, &ip, admin.session_address(&headers, Some(peer)), user, vec!["password", method], false, extras).await
         }
     }
 }
@@ -1266,7 +1266,7 @@ pub(super) async fn passkey_sign_in(
                 body: None,
                 clear_cookies: vec![WEBAUTHN_COOKIE],
             };
-            finish_sign_in(&admin, &ip, user, vec!["passkey-uv"], false, extras).await
+            finish_sign_in(&admin, &ip, admin.session_address(&headers, Some(peer)), user, vec!["passkey-uv"], false, extras).await
         }
         Err((status, account, reason)) => {
             tracing::warn!(%ip, %reason, "a passkey sign-in was refused");

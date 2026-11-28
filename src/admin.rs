@@ -5,7 +5,7 @@
 
 use std::{
     collections::HashMap,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -16,10 +16,13 @@ use std::{
 use std::convert::Infallible;
 
 mod agents;
+mod binding;
 mod builtin;
 mod factors;
 mod notes;
 mod security;
+
+pub use binding::IpBind;
 
 use axum::{
     Extension, Json, Router,
@@ -165,10 +168,18 @@ struct AdminSession {
     break_glass: bool,
     /// An authenticator-app secret waiting for its confirming code.
     totp_setup: Option<factors::TotpSetup>,
+    /// The client address it was signed in from (`LORE_SESSION_IP_BIND`);
+    /// `None` only when lore could not tell it and the binding is off.
+    address: Option<IpAddr>,
 }
 
 impl AdminSession {
-    fn new(user: SignedIn, methods: Vec<&'static str>, break_glass: bool) -> Self {
+    fn new(
+        user: SignedIn,
+        methods: Vec<&'static str>,
+        break_glass: bool,
+        address: Option<IpAddr>,
+    ) -> Self {
         let now = Instant::now();
         Self {
             expires: now + SESSION_TTL,
@@ -178,6 +189,7 @@ impl AdminSession {
             methods,
             break_glass,
             totp_setup: None,
+            address,
         }
     }
 
@@ -502,6 +514,9 @@ pub struct SignInOptions {
     pub break_glass: bool,
     /// `LORE_TOTP_ISSUER`: the name authenticator apps show.
     pub totp_issuer: Option<String>,
+    /// `LORE_SESSION_IP_BIND`: how strictly a session is bound to the
+    /// address it was signed in from.
+    pub session_ip_bind: IpBind,
 }
 
 pub struct Admin {
@@ -525,6 +540,12 @@ pub struct Admin {
     /// lore's own secrets, redacted from the Test button's answer too.
     guard: ops::Guard,
     sessions: Mutex<HashMap<String, AdminSession>>,
+    /// Tokens of sessions ended because they were used from another
+    /// address, and when: the page says why it was signed out.
+    ended_by_address: Mutex<HashMap<String, Instant>>,
+    /// The proxy trust the tests give instead of the process-wide one.
+    #[cfg(test)]
+    proxy_trust: Option<crate::auth::ProxyTrust>,
     /// Sign-ins whose password was right and that wait for a second
     /// factor, by the `lore_pending` cookie.
     pending: Mutex<HashMap<String, security::PendingSignIn>>,
@@ -614,6 +635,9 @@ impl Admin {
             vault,
             guard,
             sessions: Mutex::new(HashMap::new()),
+            ended_by_address: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            proxy_trust: None,
             pending: Mutex::new(HashMap::new()),
             ceremonies: Mutex::new(HashMap::new()),
             // Ten wrong codes lock an account's second step for fifteen
@@ -1152,13 +1176,33 @@ async fn guard(State(admin): State<Arc<Admin>>, mut request: Request, next: Next
         tracing::warn!(route = %pattern, "a route missing from the access table was refused");
         return forbidden("this route is not open to anyone");
     };
+    // A session used from another address ends here, before anything
+    // reads it; one whose address lore cannot tell is not used for this
+    // request, but kept (see `binding`).
+    let binding = admin.bind_session(&request);
+    if binding == binding::Binding::Unknown {
+        if access != Access::Public {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": binding::ADDRESS_UNKNOWN, "address_unknown": true })),
+            )
+                .into_response();
+        }
+        // Signing out still ends the session.
+        if pattern != "/admin/api/logout" {
+            binding::without_session_cookie(&mut request);
+        }
+    }
     if access == Access::Public {
         return next.run(request).await;
     }
     let Some(user) = admin.signed_in(request.headers()) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "sign in first" })),
+            Json(json!({
+                "error": "sign in first",
+                "signed_out": admin.signed_out_reason(request.headers()),
+            })),
         )
             .into_response();
     };
@@ -1223,6 +1267,7 @@ async fn session(State(admin): State<Arc<Admin>>, headers: HeaderMap) -> Json<se
         .unwrap_or_default();
     let pending = security::pending_summary(&admin, &headers);
     Json(json!({
+        "signed_out": user.is_none().then(|| admin.signed_out_reason(&headers)).flatten(),
         "second_factor_pending": pending,
         "break_glass": break_glass,
         "methods": methods,
@@ -1471,6 +1516,7 @@ async fn login(
     Json(form): Json<LoginForm>,
 ) -> Response {
     let ip = client_ip(&headers, Some(peer), admin.trust_proxy);
+    let address = admin.session_address(&headers, Some(peer));
     // Every attempt counts before anything is checked, so parallel requests
     // cannot all slip under the limit; a successful sign-in clears it.
     if let Some(retry_after) = admin.logins.hit(&ip) {
@@ -1547,6 +1593,7 @@ async fn login(
         return finish_sign_in(
             &admin,
             &ip,
+            address,
             user,
             vec!["password-env-break-glass"],
             true,
@@ -1568,6 +1615,7 @@ async fn login(
             finish_sign_in(
                 &admin,
                 &ip,
+                address,
                 user,
                 vec!["password"],
                 false,
@@ -1663,11 +1711,22 @@ const LIMIT_SUPPRESSED: &str = "suppressed";
 async fn finish_sign_in(
     admin: &Arc<Admin>,
     ip: &str,
+    address: Option<IpAddr>,
     user: SignedIn,
     methods: Vec<&'static str>,
     break_glass: bool,
     extras: SignInExtras,
 ) -> Response {
+    // A session bound to an address needs one: refused here rather than
+    // started and then never usable.
+    if address.is_none() && admin.sign_in.session_ip_bind != IpBind::Off {
+        tracing::warn!(%ip, user = %user.username, "a sign-in was refused: its address is unknown");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": binding::ADDRESS_UNKNOWN, "address_unknown": true })),
+        )
+            .into_response();
+    }
     let token = match random_token() {
         Ok(token) => token,
         Err(error) => {
@@ -1681,7 +1740,7 @@ async fn finish_sign_in(
     let session_token = token.clone();
     let detail = methods.join("+");
     let started = tokio::task::spawn_blocking(move || {
-        start_session_with(&state, &session_token, user, methods, break_glass)
+        start_session_with(&state, &session_token, user, methods, break_glass, address)
     })
     .await;
     let user = match started {
@@ -1738,7 +1797,14 @@ fn expired_cookie(name: &str) -> String {
 /// method; the tests use it.
 #[cfg(test)]
 fn start_session(admin: &Admin, token: &str, user: SignedIn) -> anyhow::Result<Option<SignedIn>> {
-    start_session_with(admin, token, user, vec!["password"], false)
+    start_session_with(
+        admin,
+        token,
+        user,
+        vec!["password"],
+        false,
+        Some(IpAddr::from([127, 0, 0, 1])),
+    )
 }
 
 /// Inserts the session for a checked sign-in. A stored user is read again
@@ -1753,6 +1819,7 @@ fn start_session_with(
     mut user: SignedIn,
     methods: Vec<&'static str>,
     break_glass: bool,
+    address: Option<IpAddr>,
 ) -> anyhow::Result<Option<SignedIn>> {
     let mut sessions = admin.sessions();
     match user.user_id {
@@ -1769,7 +1836,7 @@ fn start_session_with(
     }
     sessions.insert(
         token.to_string(),
-        AdminSession::new(user.clone(), methods, break_glass),
+        AdminSession::new(user.clone(), methods, break_glass, address),
     );
     Ok(Some(user))
 }
@@ -4703,7 +4770,13 @@ mod tests {
 
     /// Puts a live session for `user` under `token`.
     fn sign_in(admin: &Admin, token: &str, user: SignedIn) {
-        let mut session = AdminSession::new(user, vec!["password"], false);
+        // The tests' requests come from 127.0.0.1.
+        let mut session = AdminSession::new(
+            user,
+            vec!["password"],
+            false,
+            Some(IpAddr::from([127, 0, 0, 1])),
+        );
         session.expires = Instant::now() + Duration::from_secs(600);
         admin.sessions().insert(token.into(), session);
     }
