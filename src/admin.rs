@@ -19,10 +19,10 @@ mod agents;
 mod binding;
 mod browser;
 mod builtin;
+mod databases;
 mod factors;
 mod notes;
 mod security;
-mod databases;
 mod servers;
 mod stats;
 mod vaultfiles;
@@ -40,7 +40,7 @@ use axum::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -419,6 +419,16 @@ const ROUTES: &[(&str, &str, Access)] = &[
         Access::Needs(Perm::Users),
     ),
     ("GET", "/admin/api/auth-events", Access::Needs(Perm::Users)),
+    // The embedding model: everyone signed in sees which one and how far a
+    // switch is; choosing one re-embeds every entry, so it is the
+    // administrator's.
+    ("GET", "/admin/api/embeddings", Access::SignedIn),
+    ("PUT", "/admin/api/embeddings/model", Access::Everything),
+    (
+        "DELETE",
+        "/admin/api/embeddings/cache/{model}",
+        Access::Everything,
+    ),
     // Profile → Security: the signed-in user's own sign-in settings.
     ("GET", "/admin/api/security", Access::SignedIn),
     (
@@ -492,6 +502,8 @@ const FRESH_ROUTES: &[(&str, &str)] = &[
     // The agent browser: widening what it reaches (a browser level of
     // `full` on the permissions route is checked by its handler).
     ("POST", "/admin/api/browser/allow"),
+    // Re-embeds every entry and changes what search finds.
+    ("PUT", "/admin/api/embeddings/model"),
 ];
 
 /// Whether a passkey relying-party id may be used on `host`: equal to it,
@@ -567,8 +579,6 @@ pub struct Admin {
     pub trust_proxy: bool,
     /// Agent names that hold a token, so idle ones are listed too.
     pub configured_agents: Vec<String>,
-    pub embedding_model: Option<&'static str>,
-    pub link_similarity: f32,
     /// Hours after which an open session is closed as inactive.
     pub idle_hours: u32,
     pub events: Events,
@@ -661,8 +671,6 @@ impl Admin {
         recaptcha: Option<Recaptcha>,
         trust_proxy: bool,
         configured_agents: Vec<String>,
-        embedding_model: Option<&'static str>,
-        link_similarity: f32,
         events: Events,
         embedder: Embedder,
         idle_hours: u32,
@@ -677,8 +685,6 @@ impl Admin {
             recaptcha,
             trust_proxy,
             configured_agents,
-            embedding_model,
-            link_similarity,
             idle_hours,
             events,
             embedder,
@@ -1056,6 +1062,15 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
             axum::routing::delete(factors::reset_user_factors),
         )
         .route("/admin/api/auth-events", get(factors::auth_events))
+        .route("/admin/api/embeddings", get(embeddings))
+        .route(
+            "/admin/api/embeddings/model",
+            put(select_embedding_model).layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
+        )
+        .route(
+            "/admin/api/embeddings/cache/{model}",
+            delete(delete_cached_model),
+        )
         .route("/admin/api/security", get(factors::security))
         .route(
             "/admin/api/security/reauth/options",
@@ -1945,6 +1960,126 @@ async fn logout(State(admin): State<Arc<Admin>>, headers: HeaderMap) -> Response
     ([(header::SET_COOKIE, expired)], Json(json!({ "ok": true }))).into_response()
 }
 
+/// The embedding models: the one in use, the one chosen, a switch's
+/// progress, and per model its size, memory and quality as measured.
+async fn embeddings(State(admin): State<Arc<Admin>>) -> Response {
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let embedder = &state.embedder;
+        let cached: HashMap<&str, u64> = embedder
+            .cached_models()
+            .into_iter()
+            .map(|(model, bytes)| (model.name(), bytes))
+            .collect();
+        let target = embedder.target(&state.db);
+        let models: Vec<serde_json::Value> = crate::embed::Model::ALL
+            .iter()
+            .map(|model| {
+                json!({
+                    "name": model.name(),
+                    "repo": model.repo(),
+                    "dimensions": model.dimensions(),
+                    "hints": model.hints(),
+                    "cached_bytes": cached.get(model.name()),
+                    "active": embedder.active_model() == Some(*model),
+                    "chosen": target == *model,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "enabled": embedder.is_enabled(),
+            "status": embedder.status(),
+            "default": embedder.default_model().name(),
+            "selected": state.db.selected_embedding_model()?,
+            "chosen": target.name(),
+            "missing": state.db.missing_embedding_count(false)?,
+            "models": models,
+        }))
+    })
+    .await;
+    respond(result)
+}
+
+#[derive(Deserialize)]
+struct ModelForm {
+    model: String,
+}
+
+/// Chooses the embedding model. The switch runs in the background: the
+/// old model serves search until every entry has a new vector.
+async fn select_embedding_model(
+    State(admin): State<Arc<Admin>>,
+    Json(form): Json<ModelForm>,
+) -> Response {
+    let Some(model) = crate::embed::Model::parse(&form.model) else {
+        return bad_request(&format!(
+            "the model must be one of: {}",
+            crate::embed::Model::names()
+        ));
+    };
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let before = state.embedder.target(&state.db);
+        state.embedder.select(&state.db, model)?;
+        if before != model {
+            note_activity(
+                &state,
+                "embeddings",
+                &format!(
+                    "embedding model {} → {}; every entry is embedded again",
+                    before.name(),
+                    model.name()
+                ),
+            );
+        }
+        Ok(json!({ "ok": true, "chosen": model.name() }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => bad_request(&error.to_string()),
+        Err(error) => {
+            tracing::error!(%error, "choosing the embedding model failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// Deletes the downloaded files of a model that is not in use.
+async fn delete_cached_model(
+    State(admin): State<Arc<Admin>>,
+    Path(name): Path<String>,
+) -> Response {
+    let Some(model) = crate::embed::Model::parse(&name) else {
+        return bad_request("unknown model");
+    };
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let freed = state.embedder.delete_cached(&state.db, model)?;
+        if freed > 0 {
+            note_activity(
+                &state,
+                "embeddings",
+                &format!(
+                    "deleted the downloaded {} model ({} MiB)",
+                    model.name(),
+                    freed / (1024 * 1024)
+                ),
+            );
+        }
+        Ok(json!({ "ok": true, "freed_bytes": freed }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => bad_request(&error.to_string()),
+        Err(error) => {
+            tracing::error!(%error, "deleting a cached model failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
 /// Notes a change made from the page in the activity feed.
 fn note_activity(admin: &Admin, tool: &str, summary: &str) {
     if let Ok(activity) = admin
@@ -2566,17 +2701,14 @@ fn restore_prepared(
     })?;
     // Derived state: vectors from another model are dropped and computed
     // again in the background, like after a JSON restore.
-    if let Some(model) = admin.embedding_model
-        && let Err(error) = admin.db.use_embedding_model(model)
+    // The worker also takes up the restored choice of model, and a switch
+    // the backup was in the middle of.
+    if let Some(model) = admin.embedder.active_model()
+        && let Err(error) = admin.db.use_embedding_model(model.name())
     {
         tracing::warn!(%error, "checking the embedding model after a restore failed");
     }
-    let (db, embedder) = (admin.db.clone(), admin.embedder.clone());
-    std::thread::spawn(move || {
-        if let Err(error) = embedder.backfill(&db) {
-            tracing::warn!(%error, "embedding restored entries failed");
-        }
-    });
+    admin.embedder.wake();
     keep_sessions_of_existing_users(admin);
     // Pending sign-ins and challenges were made for the replaced
     // credentials.
@@ -2626,12 +2758,12 @@ async fn brain(State(admin): State<Arc<Admin>>) -> Response {
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let brain = state
             .db
-            .brain(MAX_NEURONS, NEIGHBOURS, state.link_similarity)?;
+            .brain(MAX_NEURONS, NEIGHBOURS, state.embedder.link_similarity())?;
         // Stale sessions never show as open.
         state.db.close_idle_sessions(state.idle_hours)?;
         Ok(json!({
             "version": state.db.version()?,
-            "embedding_model": state.embedding_model,
+            "embedding_model": state.embedder.model_name(),
             "agents": state.db.agents(&state.configured_agents)?,
             "activity": state.db.activity(FEED_LENGTH)?,
             "open_sessions": state.db.open_session_count()?,
@@ -2710,7 +2842,22 @@ async fn events(
                 .json_data(&event)
                 .ok()?))
         });
-    let stream = crate::shutdown::until_stopping(activity.merge(runs).merge(stats).merge(browser));
+    // The embedding worker: loading, re-embedding (n of total), ready.
+    let embedding = BroadcastStream::new(admin.embedder.subscribe()).filter_map(|message| {
+        let status = message.ok()?;
+        let event = Event::default()
+            .event("embedding")
+            .json_data(&status)
+            .ok()?;
+        Some(Ok(event))
+    });
+    let stream = crate::shutdown::until_stopping(
+        activity
+            .merge(runs)
+            .merge(stats)
+            .merge(browser)
+            .merge(embedding),
+    );
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
 }
 
@@ -3527,7 +3674,7 @@ async fn upload_file(State(admin): State<Arc<Admin>>, Json(form): Json<FileForm>
         if saved.needs_embedding {
             match state.embedder.embed_passage(&file.embedding_text()) {
                 Ok(Some(vector)) => {
-                    if let Err(error) = state.db.set_file_embedding(file.id, &vector) {
+                    if let Err(error) = state.db.store_file_embedding(file.id, &vector) {
                         tracing::warn!(%error, id = file.id, "storing file embedding failed");
                     }
                 }
@@ -4609,7 +4756,7 @@ async fn rename_project(
         })?;
         if let Ok(outcome) = &outcome {
             if let Ok(Some(vector)) = state.embedder.embed_passage(&outcome.note.embedding_text())
-                && let Err(error) = state.db.set_embedding(outcome.note.id, &vector)
+                && let Err(error) = state.db.store_embedding(outcome.note.id, &vector)
             {
                 tracing::warn!(%error, "storing the rename note's embedding failed");
             }
@@ -4911,8 +5058,6 @@ mod tests {
             None,
             proxy.is_some(),
             vec!["claude".into()],
-            None,
-            0.8,
             Events::new(),
             Embedder::disabled(),
             12,
@@ -7682,8 +7827,6 @@ mod tests {
             None,
             false,
             Vec::new(),
-            None,
-            0.8,
             Events::new(),
             Embedder::disabled(),
             12,
@@ -9547,7 +9690,14 @@ mod tests {
             form
         };
         // Notes or user may change without the password.
-        let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit("10.0.1.5", 5432, json!({"notes": "n"}))).await;
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            &path,
+            "admin-db",
+            edit("10.0.1.5", 5432, json!({"notes": "n"})),
+        )
+        .await;
         assert_eq!(response.status(), 200);
         // A new host or port without the password is refused…
         for (host, port, extra) in [
@@ -9555,15 +9705,43 @@ mod tests {
             ("10.0.1.5", 6543, json!({})),
             ("10.0.1.5", 5432, json!({"tls": true})),
         ] {
-            let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit(host, port, extra)).await;
+            let response = send_as(
+                reqwest::Method::PUT,
+                &base,
+                &path,
+                "admin-db",
+                edit(host, port, extra),
+            )
+            .await;
             assert_eq!(response.status(), 400, "{host}:{port}");
             let body: serde_json::Value = response.json().await.unwrap();
-            assert!(body["error"].as_str().unwrap().contains("password again"), "{body}");
+            assert!(
+                body["error"].as_str().unwrap().contains("password again"),
+                "{body}"
+            );
         }
         // …and allowed with it, or with the password removed.
-        let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit("203.0.113.9", 5432, json!({"password": "another-password-1"}))).await;
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            &path,
+            "admin-db",
+            edit(
+                "203.0.113.9",
+                5432,
+                json!({"password": "another-password-1"}),
+            ),
+        )
+        .await;
         assert_eq!(response.status(), 200);
-        let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit("203.0.113.10", 5432, json!({"clear_password": true}))).await;
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            &path,
+            "admin-db",
+            edit("203.0.113.10", 5432, json!({"clear_password": true})),
+        )
+        .await;
         assert_eq!(response.status(), 200);
         let body: serde_json::Value = response.json().await.unwrap();
         assert_eq!(body["connection"]["has_password"], false);
@@ -9620,7 +9798,11 @@ mod tests {
             json!({ "agent": "codex", "level": "off" }),
         )
         .await;
-        assert_eq!(response.status(), 404, "no connection 1, but no reauth either");
+        assert_eq!(
+            response.status(),
+            404,
+            "no connection 1, but no reauth either"
+        );
         // The password alone does not confirm an account with a second step.
         let response = send_as(
             reqwest::Method::POST,
@@ -9944,8 +10126,6 @@ mod tests {
                 }),
                 false,
                 vec![],
-                None,
-                0.8,
                 Events::new(),
                 Embedder::disabled(),
                 12,
@@ -10455,8 +10635,6 @@ mod tests {
             None,
             false,
             vec![],
-            None,
-            0.8,
             Events::new(),
             Embedder::disabled(),
             12,

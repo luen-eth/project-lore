@@ -287,10 +287,7 @@ fn read_refusal(name: &str) -> String {
 /// The words of the text: runs of letters, digits, `_` and `$`, with
 /// quotes and backticks dropped first (so `"set_config"` is `set_config`).
 fn words(lower: &str) -> Vec<String> {
-    let cleaned: String = lower
-        .chars()
-        .filter(|c| !matches!(c, '"' | '`'))
-        .collect();
+    let cleaned: String = lower.chars().filter(|c| !matches!(c, '"' | '`')).collect();
     cleaned
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
         .filter(|w| !w.is_empty())
@@ -465,7 +462,12 @@ mod tests {
         ] {
             assert_eq!(check(sql, PG, true), Ok(()), "{sql}");
         }
-        for sql in ["SELECT * FROM t", "DESCRIBE t", "SHOW TABLES", "select 'a\\'; b'"] {
+        for sql in [
+            "SELECT * FROM t",
+            "DESCRIBE t",
+            "SHOW TABLES",
+            "select 'a\\'; b'",
+        ] {
             assert_eq!(check(sql, MY, true), Ok(()), "{sql}");
         }
     }
@@ -490,7 +492,12 @@ mod tests {
                 assert_eq!(check(sql, PG, false), Ok(()), "{sql} at write level");
             }
         }
-        for sql in ["DELETE FROM t", "CREATE TABLE t (a int)", "TRUNCATE t", "LOCK TABLES t READ"] {
+        for sql in [
+            "DELETE FROM t",
+            "CREATE TABLE t (a int)",
+            "TRUNCATE t",
+            "LOCK TABLES t READ",
+        ] {
             assert!(check(sql, MY, true).is_err(), "{sql}");
             assert_eq!(check(sql, MY, false), Ok(()), "{sql} at write level");
         }
@@ -582,7 +589,10 @@ mod tests {
             assert!(check(sql, MY, true).is_err(), "{sql}");
         }
         assert!(check("SELECT /*+ MAX_EXECUTION_TIME(100) */ 1", MY, true).is_err());
-        assert_eq!(check("SELECT /*+ NO_INDEX_MERGE(t) */ * FROM t", MY, true), Ok(()));
+        assert_eq!(
+            check("SELECT /*+ NO_INDEX_MERGE(t) */ * FROM t", MY, true),
+            Ok(())
+        );
         assert!(check("SELECT 1 /*!, (SELECT 1) */", MY, true).is_err());
         assert!(check("/*!50000 DELETE FROM t */", MY, true).is_err());
         assert!(check("SELECT GET_LOCK('x', 10)", MY, true).is_err());
@@ -590,8 +600,14 @@ mod tests {
 
     #[test]
     fn the_lexer_finds_the_first_keyword_and_statements() {
-        assert_eq!(first_keyword("/* x /* nested */ */ select 1", PG).as_deref(), Some("select"));
-        assert_eq!(first_keyword("# c\nshow tables", MY).as_deref(), Some("show"));
+        assert_eq!(
+            first_keyword("/* x /* nested */ */ select 1", PG).as_deref(),
+            Some("select")
+        );
+        assert_eq!(
+            first_keyword("# c\nshow tables", MY).as_deref(),
+            Some("show")
+        );
         assert_eq!(split_statements("SELECT E'a\\'; b'", PG), 1);
         assert_eq!(split_statements("SELECT $1; ", PG), 1);
         assert_eq!(split_statements("SELECT ';' ; SELECT 2", PG), 2);

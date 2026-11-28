@@ -256,6 +256,10 @@
     </div>
     <p id="backup-status" class="small-text" role="status"></p>
     <ul id="full-result" class="full-result" hidden></ul>
+    <h4>Search model (embeddings)</h4>
+    <p class="muted small-text backup-note">The model that turns memories into vectors for search by meaning. Choosing another one embeds every memory and file again in the background; until that finishes, search keeps using the current model, then switches at once and unloads it.</p>
+    <p id="embedding-status" class="small-text embedding-status" role="status"></p>
+    <ul id="embedding-models" class="embedding-models"></ul>
     <input id="backup-file" type="file" accept="application/json,.json" hidden>
     <input id="full-file" type="file" accept=".sqlite,.db,application/vnd.sqlite3,application/x-sqlite3,application/octet-stream" hidden>
   </div>

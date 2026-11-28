@@ -91,29 +91,85 @@ const READ_COMMANDS: &[(&str, Option<&[&str]>)] = &[
     ("GETBIT", None),
     ("PFCOUNT", None),
     ("SORT_RO", None),
-    ("OBJECT", Some(&["ENCODING", "FREQ", "IDLETIME", "REFCOUNT", "HELP"])),
+    (
+        "OBJECT",
+        Some(&["ENCODING", "FREQ", "IDLETIME", "REFCOUNT", "HELP"]),
+    ),
     ("MEMORY", Some(&["USAGE", "STATS", "HELP"])),
-    ("COMMAND", Some(&["COUNT", "INFO", "DOCS", "LIST", "GETKEYS"])),
+    (
+        "COMMAND",
+        Some(&["COUNT", "INFO", "DOCS", "LIST", "GETKEYS"]),
+    ),
 ];
 
 /// Commands lore never sends, at any level: they administer the server,
 /// change or watch connections, replicate, persist, wipe every database,
 /// or run scripts that could call any of these.
 const NEVER: &[&str] = &[
-    "CONFIG", "SHUTDOWN", "DEBUG", "MODULE", "REPLICAOF", "SLAVEOF", "SYNC", "PSYNC", "MONITOR",
-    "SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "UNSUBSCRIBE", "PUNSUBSCRIBE", "SUNSUBSCRIBE", "ACL",
-    "MIGRATE", "FAILOVER", "CLUSTER", "BGREWRITEAOF", "BGSAVE", "SAVE", "AUTH", "HELLO", "SELECT",
-    "QUIT", "RESET", "FLUSHALL", "CLIENT", "SCRIPT", "EVAL", "EVALSHA", "EVAL_RO", "EVALSHA_RO",
-    "FCALL", "FCALL_RO", "FUNCTION", "MULTI", "EXEC", "WATCH", "UNWATCH", "DISCARD", "WAIT",
-    "WAITAOF", "LATENCY", "SLOWLOG", "SWAPDB", "MOVE", "READONLY", "READWRITE", "ASKING", "LOLWUT",
+    "CONFIG",
+    "SHUTDOWN",
+    "DEBUG",
+    "MODULE",
+    "REPLICAOF",
+    "SLAVEOF",
+    "SYNC",
+    "PSYNC",
+    "MONITOR",
+    "SUBSCRIBE",
+    "PSUBSCRIBE",
+    "SSUBSCRIBE",
+    "UNSUBSCRIBE",
+    "PUNSUBSCRIBE",
+    "SUNSUBSCRIBE",
+    "ACL",
+    "MIGRATE",
+    "FAILOVER",
+    "CLUSTER",
+    "BGREWRITEAOF",
+    "BGSAVE",
+    "SAVE",
+    "AUTH",
+    "HELLO",
+    "SELECT",
+    "QUIT",
+    "RESET",
+    "FLUSHALL",
+    "CLIENT",
+    "SCRIPT",
+    "EVAL",
+    "EVALSHA",
+    "EVAL_RO",
+    "EVALSHA_RO",
+    "FCALL",
+    "FCALL_RO",
+    "FUNCTION",
+    "MULTI",
+    "EXEC",
+    "WATCH",
+    "UNWATCH",
+    "DISCARD",
+    "WAIT",
+    "WAITAOF",
+    "LATENCY",
+    "SLOWLOG",
+    "SWAPDB",
+    "MOVE",
+    "READONLY",
+    "READWRITE",
+    "ASKING",
+    "LOLWUT",
 ];
 
 /// Why this command may not run at this level, or `Ok`.
 pub fn check(command: &[String], level: Level) -> Result<(), String> {
     let Some(name) = command.first().map(|w| w.trim().to_ascii_uppercase()) else {
-        return Err("`command` is empty: send it as an array of words, e.g. [\"GET\", \"key\"]".into());
+        return Err(
+            "`command` is empty: send it as an array of words, e.g. [\"GET\", \"key\"]".into(),
+        );
     };
-    if command.len() > 10_000 || command.iter().map(String::len).sum::<usize>() > super::MAX_QUERY_BYTES {
+    if command.len() > 10_000
+        || command.iter().map(String::len).sum::<usize>() > super::MAX_QUERY_BYTES
+    {
         return Err("the command is too long".into());
     }
     if NEVER.contains(&name.as_str()) {
@@ -251,7 +307,10 @@ async fn call<R: tokio::io::AsyncBufRead + Unpin, W: tokio::io::AsyncWrite + Unp
         .write_all(&encode(words))
         .await
         .map_err(|e| format!("sending to Redis failed: {e}"))?;
-    writer.flush().await.map_err(|e| format!("sending to Redis failed: {e}"))?;
+    writer
+        .flush()
+        .await
+        .map_err(|e| format!("sending to Redis failed: {e}"))?;
     reader.reply(0).await
 }
 
@@ -260,7 +319,13 @@ async fn connect(
     target: &Target,
     database: Option<u32>,
     limits: &Limits,
-) -> Result<(Reader<BufReader<tokio::io::ReadHalf<Box<dyn Io>>>>, tokio::io::WriteHalf<Box<dyn Io>>), String> {
+) -> Result<
+    (
+        Reader<BufReader<tokio::io::ReadHalf<Box<dyn Io>>>>,
+        tokio::io::WriteHalf<Box<dyn Io>>,
+    ),
+    String,
+> {
     let io = super::open_stream(target).await?;
     let (read, mut write) = tokio::io::split(io);
     let mut reader = Reader {
@@ -281,7 +346,10 @@ async fn connect(
                 let error = if error.contains("WRONGPASS") || error.contains("invalid") {
                     "signing in failed: wrong user or password".to_string()
                 } else {
-                    format!("signing in failed: {}", error.chars().take(200).collect::<String>())
+                    format!(
+                        "signing in failed: {}",
+                        error.chars().take(200).collect::<String>()
+                    )
                 };
                 return Err(error);
             }
@@ -290,9 +358,13 @@ async fn connect(
         if let Some(database) = database
             && database != 0
         {
-            call(&mut reader, &mut write, &["SELECT".into(), database.to_string()])
-                .await?
-                .map_err(|e| format!("selecting database {database} failed: {e}"))?;
+            call(
+                &mut reader,
+                &mut write,
+                &["SELECT".into(), database.to_string()],
+            )
+            .await?
+            .map_err(|e| format!("selecting database {database} failed: {e}"))?;
         }
         Ok(())
     };
@@ -320,13 +392,25 @@ pub async fn query(
     let answer = tokio::time::timeout(limits.timeout, call(&mut reader, &mut write, command)).await;
     let mut output = Output::default();
     match answer {
-        Err(_) => return Err(format!("timeout: no answer within {} s", limits.timeout.as_secs())),
+        Err(_) => {
+            return Err(format!(
+                "timeout: no answer within {} s",
+                limits.timeout.as_secs()
+            ));
+        }
         Ok(Err(error)) if error == "cut" => {
             output.truncated = true;
-            output.notes.push("the reply was larger than the byte limit".into());
+            output
+                .notes
+                .push("the reply was larger than the byte limit".into());
         }
         Ok(Err(error)) => return Err(error),
-        Ok(Ok(Err(error))) => return Err(format!("Redis: {}", error.chars().take(500).collect::<String>())),
+        Ok(Ok(Err(error))) => {
+            return Err(format!(
+                "Redis: {}",
+                error.chars().take(500).collect::<String>()
+            ));
+        }
         Ok(Ok(Ok(value))) => output.value = Some(value),
     }
     output.truncated |= reader.truncated;
@@ -342,14 +426,21 @@ pub async fn schema(
     limits: &Limits,
 ) -> Result<Value, String> {
     let database = match database.map(str::trim).filter(|d| !d.is_empty()) {
-        Some(d) => Some(d.parse::<u32>().map_err(|_| "a Redis database is a number")?),
+        Some(d) => Some(
+            d.parse::<u32>()
+                .map_err(|_| "a Redis database is a number")?,
+        ),
         None => None,
     };
     let (mut reader, mut write) = connect(target, database, limits).await?;
     let keyspace = call(&mut reader, &mut write, &["INFO".into(), "keyspace".into()])
         .await?
         .unwrap_or(Value::Null);
-    let pattern = object.map(str::trim).filter(|o| !o.is_empty()).unwrap_or("*").to_string();
+    let pattern = object
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .unwrap_or("*")
+        .to_string();
     let cap = limits.rows.clamp(1, 1000);
     let mut keys: Vec<String> = Vec::new();
     let mut cursor = "0".to_string();
@@ -357,12 +448,28 @@ pub async fn schema(
         let reply = call(
             &mut reader,
             &mut write,
-            &["SCAN".into(), cursor.clone(), "MATCH".into(), pattern.clone(), "COUNT".into(), "200".into()],
+            &[
+                "SCAN".into(),
+                cursor.clone(),
+                "MATCH".into(),
+                pattern.clone(),
+                "COUNT".into(),
+                "200".into(),
+            ],
         )
         .await?
         .map_err(|e| format!("Redis: {e}"))?;
-        let next = reply.get(0).and_then(Value::as_str).unwrap_or("0").to_string();
-        for key in reply.get(1).and_then(Value::as_array).cloned().unwrap_or_default() {
+        let next = reply
+            .get(0)
+            .and_then(Value::as_str)
+            .unwrap_or("0")
+            .to_string();
+        for key in reply
+            .get(1)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
             if let Some(key) = key.as_str()
                 && keys.len() < cap
             {
@@ -403,15 +510,40 @@ mod tests {
 
     #[test]
     fn read_level_allows_only_read_commands() {
-        for ok in ["GET a", "hgetall h", "SCAN 0 MATCH x* COUNT 10", "XINFO STREAM s", "MEMORY USAGE k", "info"] {
+        for ok in [
+            "GET a",
+            "hgetall h",
+            "SCAN 0 MATCH x* COUNT 10",
+            "XINFO STREAM s",
+            "MEMORY USAGE k",
+            "info",
+        ] {
             assert_eq!(check(&words(ok), Level::Read), Ok(()), "{ok}");
         }
-        for bad in ["KEYS *", "SET a b", "DEL a", "EXPIRE a 1", "SORT l STORE x", "GEORADIUS a 0 0 1 km STORE x", "OBJECT FOO", "MEMORY PURGE", "FLUSHDB"] {
+        for bad in [
+            "KEYS *",
+            "SET a b",
+            "DEL a",
+            "EXPIRE a 1",
+            "SORT l STORE x",
+            "GEORADIUS a 0 0 1 km STORE x",
+            "OBJECT FOO",
+            "MEMORY PURGE",
+            "FLUSHDB",
+        ] {
             assert!(check(&words(bad), Level::Read).is_err(), "{bad}");
         }
         assert_eq!(check(&words("SET a b"), Level::Write), Ok(()));
         assert_eq!(check(&words("FLUSHDB"), Level::Write), Ok(()));
-        for never in ["CONFIG SET dir /tmp", "EVAL x 0", "FLUSHALL", "SHUTDOWN", "MODULE LOAD x", "SELECT 2", "MULTI"] {
+        for never in [
+            "CONFIG SET dir /tmp",
+            "EVAL x 0",
+            "FLUSHALL",
+            "SHUTDOWN",
+            "MODULE LOAD x",
+            "SELECT 2",
+            "MULTI",
+        ] {
             assert!(check(&words(never), Level::Write).is_err(), "{never}");
         }
         assert!(check(&[], Level::Read).is_err());
@@ -420,16 +552,40 @@ mod tests {
     #[tokio::test]
     async fn replies_parse_within_the_budget() {
         let data: &[u8] = b"*3\r\n$3\r\nabc\r\n:5\r\n*2\r\n+OK\r\n$-1\r\n";
-        let mut reader = Reader { io: BufReader::new(data), budget: 1000, items: 0, max_items: 100, truncated: false };
-        assert_eq!(reader.reply(0).await.unwrap().unwrap(), json!(["abc", 5, ["OK", null]]));
+        let mut reader = Reader {
+            io: BufReader::new(data),
+            budget: 1000,
+            items: 0,
+            max_items: 100,
+            truncated: false,
+        };
+        assert_eq!(
+            reader.reply(0).await.unwrap().unwrap(),
+            json!(["abc", 5, ["OK", null]])
+        );
         let data: &[u8] = b"*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n";
-        let mut reader = Reader { io: BufReader::new(data), budget: 1000, items: 0, max_items: 2, truncated: false };
+        let mut reader = Reader {
+            io: BufReader::new(data),
+            budget: 1000,
+            items: 0,
+            max_items: 2,
+            truncated: false,
+        };
         assert_eq!(reader.reply(0).await.unwrap().unwrap(), json!(["a", "b"]));
         assert!(reader.truncated);
         let data: &[u8] = b"-ERR wrong\r\n";
-        let mut reader = Reader { io: BufReader::new(data), budget: 1000, items: 0, max_items: 2, truncated: false };
+        let mut reader = Reader {
+            io: BufReader::new(data),
+            budget: 1000,
+            items: 0,
+            max_items: 2,
+            truncated: false,
+        };
         assert_eq!(reader.reply(0).await.unwrap(), Err("ERR wrong".into()));
-        assert_eq!(encode(&words("GET k")), b"*2\r\n$3\r\nGET\r\n$1\r\nk\r\n".to_vec());
+        assert_eq!(
+            encode(&words("GET k")),
+            b"*2\r\n$3\r\nGET\r\n$1\r\nk\r\n".to_vec()
+        );
     }
 
     use crate::databases::{Kind, live};
@@ -445,22 +601,87 @@ mod tests {
         }
         let target = live::target(Kind::Redis);
         let l = live::limits();
-        assert_eq!(query(&target, Level::Write, Some(1), &w("SET lore:test hello"), &l).await.unwrap().value, Some(json!("OK")));
-        assert_eq!(query(&target, Level::Read, Some(1), &w("GET lore:test"), &l).await.unwrap().value, Some(json!("hello")));
-        assert_eq!(query(&target, Level::Read, Some(0), &w("GET lore:test"), &l).await.unwrap().value, Some(Value::Null));
-        assert!(query(&target, Level::Read, Some(1), &w("DEL lore:test"), &l).await.is_err());
-        assert!(query(&target, Level::Write, Some(1), &w("CONFIG GET dir"), &l).await.is_err());
-        let error = query(&target, Level::Read, Some(1), &w("NOSUCH"), &l).await.unwrap_err();
+        assert_eq!(
+            query(
+                &target,
+                Level::Write,
+                Some(1),
+                &w("SET lore:test hello"),
+                &l
+            )
+            .await
+            .unwrap()
+            .value,
+            Some(json!("OK"))
+        );
+        assert_eq!(
+            query(&target, Level::Read, Some(1), &w("GET lore:test"), &l)
+                .await
+                .unwrap()
+                .value,
+            Some(json!("hello"))
+        );
+        assert_eq!(
+            query(&target, Level::Read, Some(0), &w("GET lore:test"), &l)
+                .await
+                .unwrap()
+                .value,
+            Some(Value::Null)
+        );
+        assert!(
+            query(&target, Level::Read, Some(1), &w("DEL lore:test"), &l)
+                .await
+                .is_err()
+        );
+        assert!(
+            query(&target, Level::Write, Some(1), &w("CONFIG GET dir"), &l)
+                .await
+                .is_err()
+        );
+        let error = query(&target, Level::Read, Some(1), &w("NOSUCH"), &l)
+            .await
+            .unwrap_err();
         assert!(error.contains("read access"), "{error}");
         for i in 0..150 {
-            query(&target, Level::Write, Some(1), &w(&format!("RPUSH lore:list {i}")), &l).await.unwrap();
+            query(
+                &target,
+                Level::Write,
+                Some(1),
+                &w(&format!("RPUSH lore:list {i}")),
+                &l,
+            )
+            .await
+            .unwrap();
         }
-        let out = query(&target, Level::Read, Some(1), &w("LRANGE lore:list 0 -1"), &l).await.unwrap();
+        let out = query(
+            &target,
+            Level::Read,
+            Some(1),
+            &w("LRANGE lore:list 0 -1"),
+            &l,
+        )
+        .await
+        .unwrap();
         assert_eq!(out.value.unwrap().as_array().unwrap().len(), 100);
         assert!(out.truncated);
-        query(&target, Level::Write, Some(1), &w("DEL lore:list lore:test"), &l).await.unwrap();
+        query(
+            &target,
+            Level::Write,
+            Some(1),
+            &w("DEL lore:list lore:test"),
+            &l,
+        )
+        .await
+        .unwrap();
         let mut wrong = target.clone();
-        wrong.password = Some(std::sync::Arc::new(zeroize::Zeroizing::new("nope-nope".into())));
-        assert!(query(&wrong, Level::Read, None, &w("PING"), &l).await.unwrap_err().contains("signing in"));
+        wrong.password = Some(std::sync::Arc::new(zeroize::Zeroizing::new(
+            "nope-nope".into(),
+        )));
+        assert!(
+            query(&wrong, Level::Read, None, &w("PING"), &l)
+                .await
+                .unwrap_err()
+                .contains("signing in")
+        );
     }
 }

@@ -48,21 +48,40 @@ async fn live_mariadb_read_level_cannot_create_or_replace_tables() {
         "CREATE TABLE review_victim (id int)",
         "INSERT INTO review_victim VALUES (1), (2), (3)",
     ] {
-        mysql::query(&target, Level::Write, s, &[], &l).await.unwrap();
+        mysql::query(&target, Level::Write, s, &[], &l)
+            .await
+            .unwrap();
     }
     for sql in [
         "/*M! CREATE TABLE review_pwn AS */ SELECT 42 AS a",
         "/*M! CREATE OR REPLACE TABLE review_victim AS */ SELECT 0 AS wiped",
     ] {
-        assert!(mysql::query(&target, Level::Read, sql, &[], &l).await.is_err(), "{sql}");
+        assert!(
+            mysql::query(&target, Level::Read, sql, &[], &l)
+                .await
+                .is_err(),
+            "{sql}"
+        );
     }
-    assert!(mysql::query(&target, Level::Write, "SELECT a FROM review_pwn", &[], &l).await.is_err());
-    let victim = mysql::query(&target, Level::Write, "SELECT * FROM review_victim", &[], &l)
-        .await
-        .unwrap();
+    assert!(
+        mysql::query(&target, Level::Write, "SELECT a FROM review_pwn", &[], &l)
+            .await
+            .is_err()
+    );
+    let victim = mysql::query(
+        &target,
+        Level::Write,
+        "SELECT * FROM review_victim",
+        &[],
+        &l,
+    )
+    .await
+    .unwrap();
     assert_eq!(victim.columns, vec!["id".to_string()]);
     assert_eq!(victim.rows.len(), 3);
-    mysql::query(&target, Level::Write, "DROP TABLE review_victim", &[], &l).await.unwrap();
+    mysql::query(&target, Level::Write, "DROP TABLE review_victim", &[], &l)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -91,21 +110,57 @@ async fn live_mariadb_read_level_cannot_plant_a_view_or_kill_a_session() {
     }
     let target = live::target(Kind::Mariadb);
     let l = live::limits();
-    let _ = mysql::query(&target, Level::Write, "DROP VIEW IF EXISTS review_v2", &[], &l).await;
-    let made = mysql::query(&target, Level::Read, "/*M!CREATE OR REPLACE VIEW review_v2 AS*/ SELECT 'planted' AS a", &[], &l).await;
+    let _ = mysql::query(
+        &target,
+        Level::Write,
+        "DROP VIEW IF EXISTS review_v2",
+        &[],
+        &l,
+    )
+    .await;
+    let made = mysql::query(
+        &target,
+        Level::Read,
+        "/*M!CREATE OR REPLACE VIEW review_v2 AS*/ SELECT 'planted' AS a",
+        &[],
+        &l,
+    )
+    .await;
     assert!(made.is_err());
-    assert!(mysql::query(&target, Level::Write, "SELECT a FROM review_v2", &[], &l).await.is_err());
+    assert!(
+        mysql::query(&target, Level::Write, "SELECT a FROM review_v2", &[], &l)
+            .await
+            .is_err()
+    );
     let victim = tokio::spawn({
         let target = target.clone();
         async move {
-            let limits = Limits { rows: 10, bytes: 4096, timeout: Duration::from_secs(20) };
-            mysql::query(&target, Level::Write, "SELECT SLEEP(5) AS review_victim_sleep", &[], &limits).await
+            let limits = Limits {
+                rows: 10,
+                bytes: 4096,
+                timeout: Duration::from_secs(20),
+            };
+            mysql::query(
+                &target,
+                Level::Write,
+                "SELECT SLEEP(5) AS review_victim_sleep",
+                &[],
+                &limits,
+            )
+            .await
         }
     });
     tokio::time::sleep(Duration::from_secs(1)).await;
     let ids = mysql::query(&target, Level::Read, "SELECT id FROM information_schema.processlist WHERE info LIKE '%review_victim_sleep%' AND info NOT LIKE '%processlist%'", &[], &l).await.unwrap();
     let id = ids.rows[0][0].as_i64().unwrap();
-    let kill = mysql::query(&target, Level::Read, &format!("/*M!KILL*/ (SELECT {id})"), &[], &l).await;
+    let kill = mysql::query(
+        &target,
+        Level::Read,
+        &format!("/*M!KILL*/ (SELECT {id})"),
+        &[],
+        &l,
+    )
+    .await;
     assert!(kill.is_err());
     let v = victim.await.unwrap();
     assert!(v.is_ok(), "the victim was not killed: {v:?}");
@@ -120,14 +175,39 @@ async fn live_mysql_timeouts_cannot_be_lifted_and_stop_the_query() {
     if !live::enabled() {
         return;
     }
-    let short = Limits { rows: 10, bytes: 4096, timeout: Duration::from_secs(2) };
+    let short = Limits {
+        rows: 10,
+        bytes: 4096,
+        timeout: Duration::from_secs(2),
+    };
     for (kind, sql, refused) in [
-        (Kind::Mysql, "SELECT /*+ SET_VAR(max_execution_time=0) */ SLEEP(40) AS review_sleep", true),
-        (Kind::Mariadb, "/*M!SET STATEMENT max_statement_time=0 FOR*/ SELECT SLEEP(40) AS review_sleep", true),
-        (Kind::Mariadb, "SELECT SLEEP(40) AS review_sleep_plain", false),
+        (
+            Kind::Mysql,
+            "SELECT /*+ SET_VAR(max_execution_time=0) */ SLEEP(40) AS review_sleep",
+            true,
+        ),
+        (
+            Kind::Mariadb,
+            "/*M!SET STATEMENT max_statement_time=0 FOR*/ SELECT SLEEP(40) AS review_sleep",
+            true,
+        ),
+        (
+            Kind::Mariadb,
+            "SELECT SLEEP(40) AS review_sleep_plain",
+            false,
+        ),
     ] {
         let target = live::target(kind);
-        let answer = execute(&target, Level::Read, &Request::Sql { sql: sql.into(), params: vec![] }, &short).await;
+        let answer = execute(
+            &target,
+            Level::Read,
+            &Request::Sql {
+                sql: sql.into(),
+                params: vec![],
+            },
+            &short,
+        )
+        .await;
         assert!(answer.is_err(), "{sql}");
         if refused {
             assert!(!answer.unwrap_err().contains("timeout"), "{sql}");
@@ -138,7 +218,11 @@ async fn live_mysql_timeouts_cannot_be_lifted_and_stop_the_query() {
         root.username = "root".into();
         root.password = Some(Arc::new(Zeroizing::new("root-test-password-1".into())));
         let still = mysql::query(&root, Level::Write, "SELECT id FROM information_schema.processlist WHERE info LIKE '%review_sleep%' AND info NOT LIKE '%processlist%'", &[], &live::limits()).await.unwrap();
-        assert!(still.rows.is_empty(), "{kind:?}: still running {:?}", still.rows);
+        assert!(
+            still.rows.is_empty(),
+            "{kind:?}: still running {:?}",
+            still.rows
+        );
     }
 }
 
@@ -152,15 +236,24 @@ async fn live_pg_one_json_cell_stays_within_the_output_cap() {
         return;
     }
     let target = live::target(Kind::Postgres);
-    let limits = Limits { rows: 100, bytes: 64 * 1024, timeout: Duration::from_secs(30) };
+    let limits = Limits {
+        rows: 100,
+        bytes: 64 * 1024,
+        timeout: Duration::from_secs(30),
+    };
     for sql in [
         "SELECT to_json(repeat('x', 20000000))",
         "SELECT to_jsonb(repeat('x', 20000000))",
         "SELECT repeat('x', 20000000)",
         "SELECT repeat('x', 6000) AS a, repeat('y', 6000) AS b, repeat('z', 6000) AS c, repeat('w', 6000) AS d, repeat('v', 6000) AS e, repeat('u', 6000) AS f, repeat('t', 6000) AS g, repeat('s', 6000) AS h, repeat('r', 6000) AS i, repeat('q', 6000) AS j, repeat('p', 6000) AS k, repeat('o', 6000) AS l",
     ] {
-        let out = postgres::query(&target, Level::Read, sql, &[], &limits).await.unwrap();
-        let size = out.to_json("c", Kind::Postgres, Level::Read, Duration::ZERO).to_string().len();
+        let out = postgres::query(&target, Level::Read, sql, &[], &limits)
+            .await
+            .unwrap();
+        let size = out
+            .to_json("c", Kind::Postgres, Level::Read, Duration::ZERO)
+            .to_string()
+            .len();
         assert!(size < limits.bytes + 4096, "{sql}: {size}");
     }
 }
@@ -171,17 +264,34 @@ async fn live_mysql_one_json_cell_stays_within_the_output_cap() {
         return;
     }
     let target = live::target(Kind::Mysql);
-    let limits = Limits { rows: 100, bytes: 64 * 1024, timeout: Duration::from_secs(30) };
-    let out = mysql::query(&target, Level::Read, "SELECT JSON_ARRAY(REPEAT('x', 5000000))", &[], &limits)
-        .await
-        .unwrap();
-    let size = out.to_json("c", Kind::Mysql, Level::Read, Duration::ZERO).to_string().len();
+    let limits = Limits {
+        rows: 100,
+        bytes: 64 * 1024,
+        timeout: Duration::from_secs(30),
+    };
+    let out = mysql::query(
+        &target,
+        Level::Read,
+        "SELECT JSON_ARRAY(REPEAT('x', 5000000))",
+        &[],
+        &limits,
+    )
+    .await
+    .unwrap();
+    let size = out
+        .to_json("c", Kind::Mysql, Level::Read, Duration::ZERO)
+        .to_string()
+        .len();
     assert!(size < limits.bytes + 4096, "{size}");
 }
 
 #[test]
 fn an_over_cap_first_document_becomes_a_marker() {
-    let limits = Limits { rows: 10, bytes: 1024, timeout: Duration::from_secs(1) };
+    let limits = Limits {
+        rows: 10,
+        bytes: 1024,
+        timeout: Duration::from_secs(1),
+    };
     let mut out = Output::default();
     out.push_document(json!({ "big": "x".repeat(5000) }), &limits);
     assert!(out.truncated);
@@ -213,16 +323,44 @@ async fn live_pg_read_level_has_no_lasting_side_effects() {
     for (label, t) in [("pg16", live::target(Kind::Postgres)), ("pg13", pg13())] {
         let _ = write_sql(&t, "SELECT pg_drop_replication_slot('review_s2')").await;
         let _ = write_sql(&t, "SELECT pg_drop_replication_slot('review_s1')").await;
-        write_sql(&t, "SELECT pg_create_physical_replication_slot('review_s1', true)")
-            .await
-            .unwrap();
-        let copy = read_sql(&t, "SELECT pg_copy_physical_replication_slot('review_s1', 'review_s2')").await;
+        write_sql(
+            &t,
+            "SELECT pg_create_physical_replication_slot('review_s1', true)",
+        )
+        .await
+        .unwrap();
+        let copy = read_sql(
+            &t,
+            "SELECT pg_copy_physical_replication_slot('review_s1', 'review_s2')",
+        )
+        .await;
         assert!(copy.is_err(), "{label}");
-        let slots = write_sql(&t, "SELECT slot_name::text FROM pg_replication_slots ORDER BY 1").await.unwrap();
-        assert!(!slots.rows.iter().any(|r| r[0] == json!("review_s2")), "{label}");
-        assert!(read_sql(&t, "SELECT pg_stat_reset()").await.is_err(), "{label}");
-        assert!(read_sql(&t, "SELECT pg_start_backup('review', true, true)::text").await.is_err(), "{label}");
-        assert!(read_sql(&t, "SELECT rolpassword FROM pg_authid").await.is_err(), "{label}");
+        let slots = write_sql(
+            &t,
+            "SELECT slot_name::text FROM pg_replication_slots ORDER BY 1",
+        )
+        .await
+        .unwrap();
+        assert!(
+            !slots.rows.iter().any(|r| r[0] == json!("review_s2")),
+            "{label}"
+        );
+        assert!(
+            read_sql(&t, "SELECT pg_stat_reset()").await.is_err(),
+            "{label}"
+        );
+        assert!(
+            read_sql(&t, "SELECT pg_start_backup('review', true, true)::text")
+                .await
+                .is_err(),
+            "{label}"
+        );
+        assert!(
+            read_sql(&t, "SELECT rolpassword FROM pg_authid")
+                .await
+                .is_err(),
+            "{label}"
+        );
         let _ = write_sql(&t, "SELECT pg_drop_replication_slot('review_s1')").await;
     }
     // PostgreSQL 13 as a superuser: read access is refused outright.
@@ -269,7 +407,10 @@ fn hostile_scram(iterations: u32) -> u16 {
     let port = listener.local_addr().unwrap().port();
     listener.set_nonblocking(true).unwrap();
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             let (mut s, _) = listener.accept().await.unwrap();
@@ -289,21 +430,46 @@ fn hostile_scram(iterations: u32) -> u16 {
 
 #[test]
 fn a_hostile_scram_iteration_count_is_refused_and_never_blocks_the_runtime() {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     for (iterations, refused) in [(20_000_000u32, true), (u32::MAX, true), (100_000, false)] {
         let port = hostile_scram(iterations);
         let (elapsed, answer) = rt.block_on(async move {
             let mut target = live::target(Kind::Mongo);
             target.port = port;
-            let limits = Limits { rows: 10, bytes: 4096, timeout: Duration::from_secs(1) };
-            let req = Request::Mongo(Box::new(MongoRequest { database: "x".into(), collection: "c".into(), op: "find".into(), ..Default::default() }));
+            let limits = Limits {
+                rows: 10,
+                bytes: 4096,
+                timeout: Duration::from_secs(1),
+            };
+            let req = Request::Mongo(Box::new(MongoRequest {
+                database: "x".into(),
+                collection: "c".into(),
+                op: "find".into(),
+                ..Default::default()
+            }));
             let started = Instant::now();
-            let answer = tokio::time::timeout(Duration::from_secs(3), execute(&target, Level::Read, &req, &limits)).await;
+            let answer = tokio::time::timeout(
+                Duration::from_secs(3),
+                execute(&target, Level::Read, &req, &limits),
+            )
+            .await;
             (started.elapsed(), answer)
         });
-        assert!(elapsed < Duration::from_secs(3), "i={iterations}: {elapsed:?}");
-        let Ok(Err(error)) = answer else { panic!("i={iterations}: {answer:?}") };
-        assert_eq!(error.contains("iterations"), refused, "i={iterations}: {error}");
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "i={iterations}: {elapsed:?}"
+        );
+        let Ok(Err(error)) = answer else {
+            panic!("i={iterations}: {answer:?}")
+        };
+        assert_eq!(
+            error.contains("iterations"),
+            refused,
+            "i={iterations}: {error}"
+        );
     }
 }
 
@@ -378,7 +544,10 @@ fn bson_refuses_a_key_with_a_nul() {
     let mut d = Document::new();
     d.insert("$out\u{0}x", "copy");
     let mut out = Vec::new();
-    assert!(d.to_writer(&mut out).is_err(), "bson wrote a key with an interior NUL");
+    assert!(
+        d.to_writer(&mut out).is_err(),
+        "bson wrote a key with an interior NUL"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -393,17 +562,36 @@ async fn live_mongo_system_databases_are_refused() {
     let target = live::target(Kind::Mongo);
     let l = live::limits();
     for db in ["admin", "config", "local", "ADMIN"] {
-        let req = MongoRequest { database: db.into(), collection: "system.users".into(), op: "find".into(), ..Default::default() };
-        let error = mongo::query(&target, Level::Read, &req, &l).await.unwrap_err();
+        let req = MongoRequest {
+            database: db.into(),
+            collection: "system.users".into(),
+            op: "find".into(),
+            ..Default::default()
+        };
+        let error = mongo::query(&target, Level::Read, &req, &l)
+            .await
+            .unwrap_err();
         assert!(error.contains("does not query"), "{db}: {error}");
         assert!(mongo::query(&target, Level::Write, &req, &l).await.is_err());
-        assert!(mongo::schema(&target, Some(db), Some("system.users"), &l).await.is_err());
+        assert!(
+            mongo::schema(&target, Some(db), Some("system.users"), &l)
+                .await
+                .is_err()
+        );
     }
     // A connection whose default database is admin is refused as well.
     let mut admin_default = target.clone();
     admin_default.database = "admin".into();
-    let req = MongoRequest { collection: "system.users".into(), op: "find".into(), ..Default::default() };
-    assert!(mongo::query(&admin_default, Level::Read, &req, &l).await.is_err());
+    let req = MongoRequest {
+        collection: "system.users".into(),
+        op: "find".into(),
+        ..Default::default()
+    };
+    assert!(
+        mongo::query(&admin_default, Level::Read, &req, &l)
+            .await
+            .is_err()
+    );
 }
 
 #[test]
@@ -417,10 +605,18 @@ fn mongo_fields_an_op_does_not_use_are_refused() {
         documents: Some(json!([{ "pad": 1 }])),
         ..Default::default()
     };
-    assert!(mongo::check_fields(&update).unwrap_err().contains("documents"));
+    assert!(
+        mongo::check_fields(&update)
+            .unwrap_err()
+            .contains("documents")
+    );
     update.documents = None;
     update.options = Some(json!({ "multi": true, "bypassDocumentValidation": true }));
-    assert!(mongo::check_fields(&update).unwrap_err().contains("bypassDocumentValidation"));
+    assert!(
+        mongo::check_fields(&update)
+            .unwrap_err()
+            .contains("bypassDocumentValidation")
+    );
     update.options = Some(json!({ "multi": true }));
     assert_eq!(mongo::check_fields(&update), Ok(()));
     // The log text names the operative parts first.
@@ -432,5 +628,8 @@ fn mongo_fields_an_op_does_not_use_are_refused() {
 #[test]
 fn redis_keys_is_not_a_read_command() {
     assert!(redis::check(&["KEYS".into(), "*".into()], Level::Read).is_err());
-    assert_eq!(redis::check(&["SCAN".into(), "0".into()], Level::Read), Ok(()));
+    assert_eq!(
+        redis::check(&["SCAN".into(), "0".into()], Level::Read),
+        Ok(())
+    );
 }

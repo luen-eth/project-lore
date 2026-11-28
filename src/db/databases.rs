@@ -347,7 +347,11 @@ impl Db {
                 new.tls,
                 new.notes,
                 new.tags,
-                if new.source.is_empty() { "manual" } else { new.source.as_str() },
+                if new.source.is_empty() {
+                    "manual"
+                } else {
+                    new.source.as_str()
+                },
                 new.dokploy_kind,
                 new.dokploy_id,
                 by,
@@ -729,26 +733,39 @@ mod tests {
             .add_db_connection(&fields("Main-PG"), "admin", Some(&seal))
             .unwrap();
         assert!(info.has_password);
-        assert!(db.add_db_connection(&fields("main-pg"), "admin", None).is_err());
+        assert!(
+            db.add_db_connection(&fields("main-pg"), "admin", None)
+                .is_err()
+        );
         let stored = db.db_connection_by_name("MAIN-pg").unwrap().unwrap();
         assert_eq!(stored.nonce, vec![info.id as u8; 24]);
         assert!(!format!("{stored:?}").contains("sealed"));
         // Grants: off without a row, read, write, anything else is off.
         assert_eq!(db.db_access_level(info.id, "codex").unwrap(), "off");
-        db.set_db_access_level(info.id, "Codex", "read", "admin").unwrap();
+        db.set_db_access_level(info.id, "Codex", "read", "admin")
+            .unwrap();
         assert_eq!(db.db_access_level(info.id, "codex").unwrap(), "read");
-        db.set_db_access_level(info.id, "codex", "write", "admin").unwrap();
+        db.set_db_access_level(info.id, "codex", "write", "admin")
+            .unwrap();
         assert_eq!(db.db_access_level(info.id, "codex").unwrap(), "write");
-        db.set_db_access_level(info.id, "codex", "full", "admin").unwrap();
+        db.set_db_access_level(info.id, "codex", "full", "admin")
+            .unwrap();
         assert_eq!(db.db_access_level(info.id, "codex").unwrap(), "off");
-        db.set_db_access_level(info.id, "codex", "read", "admin").unwrap();
+        db.set_db_access_level(info.id, "codex", "read", "admin")
+            .unwrap();
         // An edit without a password keeps it; clearing removes it.
         let mut edit = fields("main-pg");
         edit.port = 6543;
-        let edited = db.update_db_connection(info.id, &edit, None, false).unwrap().unwrap();
+        let edited = db
+            .update_db_connection(info.id, &edit, None, false)
+            .unwrap()
+            .unwrap();
         assert!(edited.has_password);
         assert_eq!(edited.port, 6543);
-        let cleared = db.update_db_connection(info.id, &edit, None, true).unwrap().unwrap();
+        let cleared = db
+            .update_db_connection(info.id, &edit, None, true)
+            .unwrap()
+            .unwrap();
         assert!(!cleared.has_password);
         assert!(db.db_connection_secrets().unwrap().is_empty());
         // Deleting removes the grants too.
@@ -769,12 +786,23 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let rows = db.db_queries(&DbQueryFilter { limit: 10, ..Default::default() }).unwrap();
+        let rows = db
+            .db_queries(&DbQueryFilter {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(rows[0].outcome, "running");
         assert!(rows[0].finished_at.is_none());
         db.finish_db_query(id, "ok", 3, false, "", 12).unwrap();
-        db.finish_db_query(id, "error", 0, false, "late", 99).unwrap();
-        let rows = db.db_queries(&DbQueryFilter { limit: 10, ..Default::default() }).unwrap();
+        db.finish_db_query(id, "error", 0, false, "late", 99)
+            .unwrap();
+        let rows = db
+            .db_queries(&DbQueryFilter {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(rows[0].outcome, "ok");
         assert_eq!(rows[0].row_count, 3);
         assert!(rows[0].finished_at.is_some());

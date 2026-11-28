@@ -29,12 +29,12 @@ use crate::{
 mod accounts;
 #[path = "browsertools.rs"]
 mod browsertools;
+#[path = "dbtools.rs"]
+mod dbtools;
 #[path = "repotools.rs"]
 mod repotools;
 #[path = "servertools.rs"]
 mod servertools;
-#[path = "dbtools.rs"]
-mod dbtools;
 #[path = "vaulttools.rs"]
 mod vaulttools;
 
@@ -147,7 +147,6 @@ pub struct Lore {
     /// renamed, so the notice comes once.
     alias_notices: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>>,
     embedder: Embedder,
-    min_similarity: f32,
     /// Hours after which an open session is closed as inactive.
     idle_hours: u32,
     events: Events,
@@ -822,7 +821,6 @@ impl Lore {
     pub fn new(
         db: Db,
         embedder: Embedder,
-        min_similarity: f32,
         events: Events,
         idle_hours: u32,
         vault: Option<VaultKey>,
@@ -832,7 +830,6 @@ impl Lore {
             db,
             alias_notices: Default::default(),
             embedder,
-            min_similarity,
             idle_hours,
             events,
             vault,
@@ -1156,11 +1153,11 @@ impl Lore {
                     .db
                     .search(
                         &query,
-                        vector.as_deref(),
+                        vector.as_ref(),
                         project.as_deref(),
                         kind.as_deref(),
                         limit,
-                        this.min_similarity,
+                        this.embedder.min_similarity(),
                     )
                     .map_err(internal)?;
                 let found: Vec<i64> = hits.iter().map(|hit| hit.entry.id).collect();
@@ -1180,8 +1177,8 @@ impl Lore {
                     .search_files(
                         &query,
                         project.as_deref(),
-                        vector.as_deref(),
-                        this.min_similarity,
+                        vector.as_ref(),
+                        this.embedder.min_similarity(),
                         3,
                     )
                     .unwrap_or_else(|error| {
@@ -1855,11 +1852,11 @@ impl Lore {
                     .db
                     .search(
                         query,
-                        vector.as_deref(),
+                        vector.as_ref(),
                         project.as_deref(),
                         Some("note"),
                         limit,
-                        this.min_similarity,
+                        this.embedder.min_similarity(),
                     )
                     .map_err(internal)?
                     .into_iter()
@@ -3111,8 +3108,8 @@ impl Lore {
                         .search_files(
                             query,
                             project.as_deref(),
-                            vector.as_deref(),
-                            this.min_similarity,
+                            vector.as_ref(),
+                            this.embedder.min_similarity(),
                             limit,
                         )
                         .map_err(internal)?
@@ -4984,7 +4981,7 @@ impl Lore {
     fn embed_entry(&self, entry: &Entry) {
         match self.embedder.embed_passage(&entry.embedding_text()) {
             Ok(Some(vector)) => {
-                if let Err(error) = self.db.set_embedding(entry.id, &vector) {
+                if let Err(error) = self.db.store_embedding(entry.id, &vector) {
                     tracing::warn!(%error, id = entry.id, "storing embedding failed");
                 }
             }
@@ -4999,7 +4996,7 @@ impl Lore {
     fn embed_file(&self, file: &FileInfo) {
         match self.embedder.embed_passage(&file.embedding_text()) {
             Ok(Some(vector)) => {
-                if let Err(error) = self.db.set_file_embedding(file.id, &vector) {
+                if let Err(error) = self.db.store_file_embedding(file.id, &vector) {
                     tracing::warn!(%error, id = file.id, "storing file embedding failed");
                 }
             }
@@ -6072,7 +6069,6 @@ mod tests {
         Lore::new(
             db,
             Embedder::disabled(),
-            0.5,
             Events::new(),
             12,
             None,
@@ -8017,7 +8013,6 @@ mod tests {
         let lore = Lore::new(
             world.db.clone(),
             Embedder::disabled(),
-            0.5,
             Events::new(),
             12,
             None,

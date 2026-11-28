@@ -345,7 +345,10 @@ impl DatabaseVault {
     /// Tests only: connect anywhere (local test databases).
     #[cfg(test)]
     pub fn unchecked(self) -> Self {
-        self.rule.lock().unwrap_or_else(|e| e.into_inner()).unchecked = true;
+        self.rule
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unchecked = true;
         self
     }
 
@@ -560,7 +563,11 @@ impl Target {
 
 /// Resolves the host and answers the addresses that pass the rule, in
 /// order, or why none does.
-pub async fn resolve(host: &str, port: u16, rule: &DbAddressRule) -> Result<Vec<SocketAddr>, String> {
+pub async fn resolve(
+    host: &str,
+    port: u16,
+    rule: &DbAddressRule,
+) -> Result<Vec<SocketAddr>, String> {
     let addresses: Vec<SocketAddr> = match host.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
         Err(_) => tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((host, port)))
@@ -596,8 +603,7 @@ pub async fn resolve(host: &str, port: u16, rule: &DbAddressRule) -> Result<Vec<
 pub async fn connect_tcp(target: &Target) -> Result<tokio::net::TcpStream, String> {
     let mut last = None;
     for address in resolve(&target.host, target.port, &target.rule).await? {
-        match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(address)).await
-        {
+        match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(address)).await {
             Ok(Ok(stream)) => {
                 let _ = stream.set_nodelay(true);
                 return Ok(stream);
@@ -711,9 +717,15 @@ pub struct MongoRequest {
 /// One query an agent asks for.
 #[derive(Debug, Clone)]
 pub enum Request {
-    Sql { sql: String, params: Vec<Value> },
+    Sql {
+        sql: String,
+        params: Vec<Value>,
+    },
     Mongo(Box<MongoRequest>),
-    Redis { database: Option<u32>, command: Vec<String> },
+    Redis {
+        database: Option<u32>,
+        command: Vec<String>,
+    },
 }
 
 impl Request {
@@ -755,7 +767,9 @@ impl Request {
                     .iter()
                     .map(|word| {
                         if word.is_empty()
-                            || word.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\')
+                            || word
+                                .chars()
+                                .any(|c| c.is_whitespace() || c == '"' || c == '\\')
                         {
                             serde_json::to_string(word).unwrap_or_default()
                         } else {
@@ -907,7 +921,10 @@ pub fn json_cell(raw: &[u8]) -> Value {
 pub fn text_value(text: &str) -> Value {
     if text.chars().count() > MAX_CELL_CHARS {
         let kept: String = text.chars().take(MAX_CELL_CHARS).collect();
-        Value::String(format!("{kept}… [cut by lore: {} bytes in all]", text.len()))
+        Value::String(format!(
+            "{kept}… [cut by lore: {} bytes in all]",
+            text.len()
+        ))
     } else {
         Value::String(text.to_string())
     }
@@ -921,7 +938,10 @@ pub fn bytes_value(bytes: &[u8]) -> Value {
             let shown = &bytes[..bytes.len().min(MAX_CELL_CHARS / 2)];
             let hex: String = shown.iter().map(|b| format!("{b:02x}")).collect();
             if shown.len() < bytes.len() {
-                Value::String(format!("\\x{hex}… [cut by lore: {} bytes in all]", bytes.len()))
+                Value::String(format!(
+                    "\\x{hex}… [cut by lore: {} bytes in all]",
+                    bytes.len()
+                ))
             } else {
                 Value::String(format!("\\x{hex}"))
             }
@@ -1059,19 +1079,26 @@ mod tests {
     fn a_sealed_password_opens_only_for_its_connection() {
         let key = VaultKey::from_env_value(&"cd".repeat(32)).unwrap().unwrap();
         let (nonce, sealed) = seal(&key, 3, "s3cret-password");
-        assert_eq!(open(&key, 3, &nonce, &sealed).unwrap().as_str(), "s3cret-password");
+        assert_eq!(
+            open(&key, 3, &nonce, &sealed).unwrap().as_str(),
+            "s3cret-password"
+        );
         assert!(open(&key, 4, &nonce, &sealed).is_err());
         // A server key's seal does not open a database password.
-        assert!(key
-            .decrypt(crate::servers::KEY_PROVIDER, "server:3", &nonce, &sealed)
-            .is_err());
+        assert!(
+            key.decrypt(crate::servers::KEY_PROVIDER, "server:3", &nonce, &sealed)
+                .is_err()
+        );
     }
 
     #[test]
     fn the_address_rule_refuses_lore_and_its_internals_unless_allowed() {
         let rule = DbAddressRule {
             deny: vec![Cidr::parse("172.31.250.0/24").unwrap()],
-            allow: vec![Cidr::parse("127.0.0.1/32").unwrap(), Cidr::parse("172.31.250.5").unwrap()],
+            allow: vec![
+                Cidr::parse("127.0.0.1/32").unwrap(),
+                Cidr::parse("172.31.250.5").unwrap(),
+            ],
             refuse_local: true,
             unchecked: false,
         };
@@ -1080,20 +1107,36 @@ mod tests {
             allow: Vec::new(),
             ..rule.clone()
         };
-        for ip in ["127.0.0.1", "169.254.169.254", "0.0.0.0", "::1", "fe80::1", "::ffff:127.0.0.1"] {
+        for ip in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
             assert!(strict.check(ip.parse().unwrap()).is_err(), "{ip}");
         }
         // The agent networks: refused even when allowed.
         let error = rule.check("172.31.250.5".parse().unwrap()).unwrap_err();
         assert!(error.contains("agent network"), "{error}");
         // Also in its IPv6 forms (mapped, compatible, NAT64).
-        for ip in ["::ffff:172.31.250.5", "::172.31.250.5", "64:ff9b::ac1f:fa05"] {
+        for ip in [
+            "::ffff:172.31.250.5",
+            "::172.31.250.5",
+            "64:ff9b::ac1f:fa05",
+        ] {
             let error = rule.check(ip.parse().unwrap()).unwrap_err();
             assert!(error.contains("agent network"), "{ip}: {error}");
         }
         // The owner's exception lifts the fixed refusal.
         assert!(rule.check("127.0.0.1".parse().unwrap()).is_ok());
-        assert!(strict.check("127.0.0.1".parse().unwrap()).unwrap_err().contains("LORE_DB_ALLOW"));
+        assert!(
+            strict
+                .check("127.0.0.1".parse().unwrap())
+                .unwrap_err()
+                .contains("LORE_DB_ALLOW")
+        );
         // Private and public addresses pass.
         for ip in ["10.0.1.23", "192.168.1.5", "159.195.68.174"] {
             assert!(strict.check(ip.parse().unwrap()).is_ok(), "{ip}");
@@ -1112,11 +1155,26 @@ mod tests {
 
     #[test]
     fn fields_are_checked() {
-        let (name, kind, host, port, ..) =
-            check_fields(" Shop-DB ", "PostgreSQL", "shop-db-x1y2", None, "app", "shop", "")
-                .unwrap();
-        assert_eq!((name.as_str(), kind, host.as_str(), port), ("shop-db", Kind::Postgres, "shop-db-x1y2", 5432));
-        assert_eq!(check_fields("m", "mongodb", "m", None, "", "", "").unwrap().3, 27017);
+        let (name, kind, host, port, ..) = check_fields(
+            " Shop-DB ",
+            "PostgreSQL",
+            "shop-db-x1y2",
+            None,
+            "app",
+            "shop",
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            (name.as_str(), kind, host.as_str(), port),
+            ("shop-db", Kind::Postgres, "shop-db-x1y2", 5432)
+        );
+        assert_eq!(
+            check_fields("m", "mongodb", "m", None, "", "", "")
+                .unwrap()
+                .3,
+            27017
+        );
         assert!(check_fields("x", "oracle", "h", None, "", "", "").is_err());
         assert!(check_fields("x", "redis", "h", None, "", "zero", "").is_err());
         assert!(check_fields("x", "postgres", "h", Some(0), "", "", "").is_err());

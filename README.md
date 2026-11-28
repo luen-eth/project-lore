@@ -53,7 +53,7 @@ sequenceDiagram
 | | Finds | How |
 |---|---|---|
 | **Keywords** | exact names, identifiers, error strings | SQLite FTS5, prefix matching, BM25 ranking |
-| **Meaning** | the same idea in different words or another language | BGE-M3 embeddings computed in-process with ONNX Runtime |
+| **Meaning** | the same idea in different words or another language | embeddings (BGE-M3, multilingual E5, EmbeddingGemma or Bekko) computed in-process with ONNX Runtime |
 
 A question asked in Turkish finds an entry written in English, and the other way
 round. Embeddings are computed locally, so nothing you log is sent to a third party.
@@ -1409,6 +1409,36 @@ search index included. The vectors are reused when the instance runs the same
 embedding model as the one the backup came from; with a different model they are
 recomputed in the background, and the page redraws the links when that finishes.
 
+### Search model
+
+Under the backup menu, **Search model (embeddings)** lists the models lore can
+use, each with its memory use, download size, time per memory on 4 CPUs and the
+quality it reached on a Turkish/English retrieval benchmark of lore-like notes
+(nDCG@10; the numbers are in `src/embed.rs`, `Model::hints`). A user holding every
+permission chooses one with **Use** (after a warning and a fresh sign-in) or
+deletes the download of a model that is not in use (**Delete download**; choosing
+it again downloads it again).
+
+The choice is kept in the database (`meta.embedding_model_selected`) and wins over
+`LORE_EMBEDDING_MODEL`, which is only the default until a model is chosen. The
+switch runs while lore keeps serving:
+
+1. the new model is downloaded (the first time) and loaded next to the old one;
+   search keeps using the old model and its vectors;
+2. every memory and file version is embedded again into a second column
+   (`embedding_next`); the page shows *n of total* from `embedding` server-sent
+   events, and memories written meanwhile get a vector of each model;
+3. one database transaction moves the new vectors into place and records the new
+   model (`meta.embedding_model`); the old model is dropped and its memory given
+   back to the system (`malloc_trim`).
+
+Every vector is stored and compared only with vectors of the model that made it,
+so two models' vectors are never mixed, even for a search that started a moment
+before the switch. If lore stops during a switch, the old vectors are still in use;
+the switch resumes on the next start and keeps the new vectors already made.
+Choosing another model during a switch abandons it. While both models are loaded,
+memory use is the sum of the two (e5-small and EmbeddingGemma: about 1.3 GB).
+
 The JSON backup also carries the project aliases (`project_aliases`, and
 `project_alias_merges` for those left by a merge). A restore replaces the aliases
 with the backup's, after checking them: names trimmed, lowercase, not empty and at
@@ -1538,6 +1568,9 @@ Every admin route is mapped to exactly one access level in a table in
 | `POST` | `/admin/api/security/recovery-codes` (fresh) | signed in |
 | `DELETE` | `/admin/api/users/{id}/second-factors` (fresh) | `users` |
 | `GET` | `/admin/api/auth-events?account=…&limit=…` (the sign-in log, at most 200 rows) | `users` |
+| `GET` | `/admin/api/embeddings` (the models, the one in use, a switch's progress) | signed in |
+| `PUT` | `/admin/api/embeddings/model` (`{"model": "…"}`; fresh) | every permission |
+| `DELETE` | `/admin/api/embeddings/cache/{model}` (a downloaded model not in use) | every permission |
 | `GET` | `/admin/api/agents` | signed in |
 | `GET` | `/admin/api/oauth/requests/{id}` (the consent page; says so when `agents` is missing) | signed in |
 | `POST` | `/admin/api/oauth/requests/{id}/deny` | signed in |
@@ -3626,9 +3659,9 @@ only ask less, never more, than before.
 | `LORE_VAULT_INLINE_MAX_KIB` | `1024` | Largest content `vault_file_get` returns inline (non-text) and `vault_file_save` accepts |
 | `LORE_VAULT_LINK_MAX_HOURS` | `720` | Longest public link lifetime |
 | `LORE_DOKPLOY_PROTECTED` | | Comma-separated Dokploy ids of lore's own deployment (each at least 8 characters of `A-Z a-z 0-9 _ -`). Agents may read them but no non-GET `dokploy` call naming one is sent. Anything else refuses to start. |
-| `LORE_EMBEDDING_MODEL` | `bge-m3` | `bge-m3`, `e5-large`, `e5-base` or `e5-small`. Changing it re-embeds every entry. |
+| `LORE_EMBEDDING_MODEL` | `bge-m3` | `bge-m3`, `e5-large`, `e5-base`, `e5-small`, `embeddinggemma-300m` (also `embeddinggemma`, `gemma-300m`), `bekko-a25m` or `bekko-a8m`. The default until a model is chosen on the admin page (see *Search model*); changing it switches models in the background, keeping the old vectors until the new ones are ready. |
 | `LORE_EMBEDDINGS` | `on` | `off` gives keyword-only search with no model download. |
-| `LORE_MIN_SIMILARITY` | per model | Similarity below which a meaning-only match is dropped. |
+| `LORE_MIN_SIMILARITY` | per model | Similarity below which a meaning-only match is dropped; when set, it replaces every model's own value. |
 | `LORE_TOOL_STATUS_LANG` | `tr` | Language of the status texts ChatGPT shows while a tool runs (see *Connecting a chat web app*): `tr`, `en` or `off`. Anything else logs a warning and uses `tr`. Read at start-up. |
 | `LORE_SESSION_IDLE_HOURS` | `12` | Hours without activity after which an open session is closed. Whole number between 1 and 720. |
 | `LORE_ALLOWED_HOSTS` | any | Hostnames accepted in the `Host` header. Passkeys are bound to the host they were made at. |
@@ -3715,8 +3748,28 @@ back, and a run that was going is marked interrupted, as after any restart.
 ### Memory use
 
 The default model, BGE-M3, gives the best recall across languages and needs about
-2 GB of RAM. On a small server set `LORE_EMBEDDING_MODEL=e5-small`, which is
-much lighter, and accept weaker matching on meaning, or `LORE_EMBEDDINGS=off` for keywords only.
+2 GB of RAM. On a small server choose a lighter one; `LORE_EMBEDDINGS=off` gives
+keywords only. Measured on a mixed Turkish/English benchmark of lore-like notes
+(196 notes, 110 queries; resident memory of the loaded model, time per note on
+4 CPUs):
+
+| Model | Dimensions | Memory | Download | Per note | nDCG@10 | Licence |
+|---|---|---|---|---|---|---|
+| `bge-m3` | 1024 | 1.8 GB | 2.2 GB | 180 ms | 0.97 | MIT |
+| `embeddinggemma-300m` | 768 | 0.3–0.5 GB | 0.2 GB | 40 ms | 0.96 | [Gemma terms](https://ai.google.dev/gemma/terms) |
+| `bekko-a25m` | 384 | 0.4–0.8 GB | 0.2 GB | 12 ms | 0.95 | MIT |
+| `e5-large` | 1024 | 1.8 GB | 2.1 GB | 175 ms | 0.93 | MIT |
+| `bekko-a8m` | 384 | 0.5–0.7 GB | 0.2 GB | 4 ms | 0.92 | MIT |
+| `e5-base` | 768 | 1.8 GB | 1.1 GB | 30 ms | 0.90 | MIT |
+| `e5-small` | 384 | 1.0 GB | 0.5 GB | 50 ms | 0.83 | MIT |
+
+`embeddinggemma-300m` is Google's EmbeddingGemma in the 4-bit ONNX export of
+`onnx-community/embeddinggemma-300m-ONNX` (not gated on Hugging Face; the model is
+under the Gemma terms of use). It is given the model's task prompts
+(`task: search result | query: …` and `title: none | text: …`). The Bekko models
+are `hotchpotch/bekko-embedding-v1-a25m` and `-a8m`, loaded from their default ONNX
+export with mean pooling and no prefixes. Each model has its own thresholds for a
+meaningful match and for a link in the graph (`src/embed.rs`).
 
 The agent browser's container is capped at 1 GB; it uses about 3 MiB while no one
 holds it (browser-host alone, Chrome is not running) and about 90–160 MiB with one

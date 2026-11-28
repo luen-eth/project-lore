@@ -934,8 +934,6 @@ pub(super) mod tests {
                 None,
                 false,
                 vec!["claude".into(), "codex".into()],
-                None,
-                0.8,
                 Events::new(),
                 Embedder::disabled(),
                 12,

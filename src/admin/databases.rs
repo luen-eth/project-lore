@@ -22,13 +22,41 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/admin/databases.js", Access::Public),
     ("GET", "/admin/api/databases", Access::SignedIn),
     ("GET", "/admin/api/databases/queries", Access::SignedIn),
-    ("POST", "/admin/api/databases", Access::Needs(Perm::Integrations)),
-    ("PUT", "/admin/api/databases/{id}", Access::Needs(Perm::Integrations)),
-    ("DELETE", "/admin/api/databases/{id}", Access::Needs(Perm::Integrations)),
-    ("POST", "/admin/api/databases/{id}/test", Access::Needs(Perm::Integrations)),
-    ("PUT", "/admin/api/databases/{id}/access", Access::Needs(Perm::Integrations)),
-    ("GET", "/admin/api/databases/dokploy", Access::Needs(Perm::Integrations)),
-    ("POST", "/admin/api/databases/dokploy/import", Access::Needs(Perm::Integrations)),
+    (
+        "POST",
+        "/admin/api/databases",
+        Access::Needs(Perm::Integrations),
+    ),
+    (
+        "PUT",
+        "/admin/api/databases/{id}",
+        Access::Needs(Perm::Integrations),
+    ),
+    (
+        "DELETE",
+        "/admin/api/databases/{id}",
+        Access::Needs(Perm::Integrations),
+    ),
+    (
+        "POST",
+        "/admin/api/databases/{id}/test",
+        Access::Needs(Perm::Integrations),
+    ),
+    (
+        "PUT",
+        "/admin/api/databases/{id}/access",
+        Access::Needs(Perm::Integrations),
+    ),
+    (
+        "GET",
+        "/admin/api/databases/dokploy",
+        Access::Needs(Perm::Integrations),
+    ),
+    (
+        "POST",
+        "/admin/api/databases/dokploy/import",
+        Access::Needs(Perm::Integrations),
+    ),
 ];
 
 /// Routes that need a fresh authentication: storing a password (adding,
@@ -260,7 +288,11 @@ async fn add(
             note(
                 &state,
                 &me,
-                &format!("added database {} ({})", info.name, databases::address(info)),
+                &format!(
+                    "added database {} ({})",
+                    info.name,
+                    databases::address(info)
+                ),
             );
         }
         added
@@ -380,7 +412,11 @@ async fn remove(
             return Ok(Err(bad_request("type the connection's name to delete it")));
         }
         state.db.delete_db_connection(id)?;
-        note(&state, &me, &format!("deleted database {}", stored.info.name));
+        note(
+            &state,
+            &me,
+            &format!("deleted database {}", stored.info.name),
+        );
         Ok(Ok(()))
     })
     .await;
@@ -456,7 +492,9 @@ async fn test(
     let name = stored.info.name.clone();
     let _ = tokio::task::spawn_blocking(move || {
         let outcome = if ok { "ok" } else { "error" };
-        let _ = state.db.set_db_connection_test(id, &format!("{outcome}: {logged}"));
+        let _ = state
+            .db
+            .set_db_connection_test(id, &format!("{outcome}: {logged}"));
         let _ = state.db.log_db_query(&crate::db::DbQueryRow {
             connection_id: Some(id),
             connection_name: name.clone(),
@@ -513,7 +551,9 @@ async fn set_access(
         let Some(stored) = state.db.db_connection(id)? else {
             return anyhow::Ok(Err(StatusCode::NOT_FOUND.into_response()));
         };
-        state.db.set_db_access_level(id, &agent, &level, &me.username)?;
+        state
+            .db
+            .set_db_access_level(id, &agent, &level, &me.username)?;
         note(
             &state,
             &me,
@@ -587,7 +627,11 @@ async fn dokploy_access(admin: &Arc<Admin>) -> Result<(String, String, Secret), 
                  LORE_VAULT_KEY; enter it again"
                     .to_string()
             })?;
-        Ok((provider.api_base(&row.base_url), row.base_url.clone(), secret))
+        Ok((
+            provider.api_base(&row.base_url),
+            row.base_url.clone(),
+            secret,
+        ))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -637,9 +681,9 @@ async fn dokploy_get(
         let elapsed = started.elapsed().as_millis() as i64;
         let detail = detail.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            state
-                .db
-                .log_op(&label, None, "dokploy", "GET", &path, status, outcome, &detail, elapsed)
+            state.db.log_op(
+                &label, None, "dokploy", "GET", &path, status, outcome, &detail, elapsed,
+            )
         })
         .await;
     }
@@ -650,17 +694,24 @@ async fn dokploy_get(
     if response.truncated {
         return Err(format!("Dokploy's answer for {path} is too large"));
     }
-    serde_json::from_str(&response.body).map_err(|_| format!("Dokploy's answer for {path} is not JSON"))
+    serde_json::from_str(&response.body)
+        .map_err(|_| format!("Dokploy's answer for {path} is not JSON"))
 }
 
 /// The host part of the Dokploy server URL.
 fn url_host(url: &str) -> Option<String> {
-    reqwest::Url::parse(url).ok()?.host_str().map(|h| h.trim_matches(['[', ']']).to_string())
+    reqwest::Url::parse(url)
+        .ok()?
+        .host_str()
+        .map(|h| h.trim_matches(['[', ']']).to_string())
 }
 
 /// Dokploy's database services, with whether lore can reach each by its
 /// internal name, and which are imported already.
-async fn dokploy_list(State(admin): State<Arc<Admin>>, Extension(me): Extension<SignedIn>) -> Response {
+async fn dokploy_list(
+    State(admin): State<Arc<Admin>>,
+    Extension(me): Extension<SignedIn>,
+) -> Response {
     let (base, _, secret) = match dokploy_access(&admin).await {
         Ok(access) => access,
         Err(message) => return bad_request(&message),
@@ -754,10 +805,23 @@ async fn import_one(
     let (list, id_key, kind) = dokploy::id_key(item.dokploy_kind.trim())
         .ok_or("the Dokploy kind must be postgres, mysql, mariadb, mongo or redis")?;
     let id = item.id.trim();
-    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
         return Err("not a Dokploy id".into());
     }
-    let one = dokploy_get(admin, me, base, secret, &format!("/{list}.one"), Some((id_key, id))).await?;
+    let one = dokploy_get(
+        admin,
+        me,
+        base,
+        secret,
+        &format!("/{list}.one"),
+        Some((id_key, id)),
+    )
+    .await?;
     let imported = dokploy::imported(kind, &one)?;
     if imported.password.contains("[redacted]") {
         return Err("Dokploy's answer carried a redacted password; enter it by hand".into());
@@ -772,7 +836,15 @@ async fn import_one(
             .is_ok();
     let external_host = match &imported.server_id {
         Some(server_id) => {
-            let server = dokploy_get(admin, me, base, secret, "/server.one", Some(("serverId", server_id))).await?;
+            let server = dokploy_get(
+                admin,
+                me,
+                base,
+                secret,
+                "/server.one",
+                Some(("serverId", server_id)),
+            )
+            .await?;
             server
                 .get("ipAddress")
                 .and_then(|v| v.as_str())
@@ -782,7 +854,9 @@ async fn import_one(
         None => url_host(server_url).ok_or("the Dokploy server URL has no host")?,
     };
     let (host, port, route) = match (want.as_str(), internal_ok, imported.external_port) {
-        ("internal", true, _) | ("", true, _) => (imported.app_name.clone(), kind.default_port(), "internal"),
+        ("internal", true, _) | ("", true, _) => {
+            (imported.app_name.clone(), kind.default_port(), "internal")
+        }
         ("internal", false, _) => {
             return Err(format!(
                 "{} does not resolve from lore's container: put lore on dokploy-network (see the \
@@ -813,7 +887,10 @@ async fn import_one(
         username: imported.username.clone(),
         database: imported.database.clone(),
         auth_database: imported.auth_database.clone(),
-        notes: format!("Imported from Dokploy ({list} {}, {route} address).", imported.app_name),
+        notes: format!(
+            "Imported from Dokploy ({list} {}, {route} address).",
+            imported.app_name
+        ),
         tags: "dokploy".into(),
         password: String::new(),
         clear_password: false,
@@ -831,10 +908,18 @@ async fn import_one(
     let (list_s, id_s) = (list.to_string(), id.to_string());
     tokio::task::spawn_blocking(move || {
         let seal = |cid: i64| databases::seal(&key, cid, &password);
-        let seal_ref = (!password.is_empty()).then_some(&seal as &dyn Fn(i64) -> (Vec<u8>, Vec<u8>));
-        let info = match state.db.db_connection_by_dokploy(&list_s, &id_s).map_err(|e| e.to_string())? {
+        let seal_ref =
+            (!password.is_empty()).then_some(&seal as &dyn Fn(i64) -> (Vec<u8>, Vec<u8>));
+        let info = match state
+            .db
+            .db_connection_by_dokploy(&list_s, &id_s)
+            .map_err(|e| e.to_string())?
+        {
             Some(existing) => {
-                let current = state.db.db_connection(existing).map_err(|e| e.to_string())?;
+                let current = state
+                    .db
+                    .db_connection(existing)
+                    .map_err(|e| e.to_string())?;
                 // A re-import keeps the owner's name, notes and tags.
                 if let Some(current) = current {
                     fields.name = current.info.name.clone();

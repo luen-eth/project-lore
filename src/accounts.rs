@@ -767,7 +767,6 @@ mod tests {
         let mut lore = Lore::new(
             db,
             Embedder::disabled(),
-            0.5,
             Events::new(),
             12,
             None,

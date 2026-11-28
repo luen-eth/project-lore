@@ -209,7 +209,10 @@ async fn connect(target: &Target) -> Result<Client, String> {
         "client": { "application": { "name": "lore" }, "driver": { "name": "lore", "version": env!("CARGO_PKG_VERSION") }, "os": { "type": std::env::consts::OS } },
     };
     if !target.username.is_empty() {
-        hello.insert("saslSupportedMechs", format!("{auth_db}.{}", target.username));
+        hello.insert(
+            "saslSupportedMechs",
+            format!("{auth_db}.{}", target.username),
+        );
     }
     let signed_in = async {
         let reply = client.command(hello, "admin").await?;
@@ -221,7 +224,11 @@ async fn connect(target: &Target) -> Result<Client, String> {
         if !target.username.is_empty() {
             let mechs: Vec<String> = reply
                 .get_array("saslSupportedMechs")
-                .map(|a| a.iter().filter_map(|m| m.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|m| m.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default();
             let sha256 = mechs.is_empty() || mechs.iter().any(|m| m == "SCRAM-SHA-256");
             scram(
@@ -288,7 +295,11 @@ async fn scram(
     let nonce = b64(&nonce);
     let escaped = user.replace('=', "=3D").replace(',', "=2C");
     let first_bare = format!("n={escaped},r={nonce}");
-    let mechanism = if sha256 { "SCRAM-SHA-256" } else { "SCRAM-SHA-1" };
+    let mechanism = if sha256 {
+        "SCRAM-SHA-256"
+    } else {
+        "SCRAM-SHA-1"
+    };
     let reply = client
         .command(
             doc! {
@@ -302,7 +313,10 @@ async fn scram(
         )
         .await
         .map_err(|_| failed())?;
-    let conversation = reply.get("conversationId").cloned().unwrap_or(Bson::Int32(1));
+    let conversation = reply
+        .get("conversationId")
+        .cloned()
+        .unwrap_or(Bson::Int32(1));
     let server_first = payload(&reply)?;
     let mut server_nonce = "";
     let mut salt = "";
@@ -332,7 +346,12 @@ async fn scram(
         &'static digest::Algorithm,
         usize,
     ) = if sha256 {
-        (pbkdf2::PBKDF2_HMAC_SHA256, hmac::HMAC_SHA256, &digest::SHA256, 32)
+        (
+            pbkdf2::PBKDF2_HMAC_SHA256,
+            hmac::HMAC_SHA256,
+            &digest::SHA256,
+            32,
+        )
     } else {
         (
             pbkdf2::PBKDF2_HMAC_SHA1,
@@ -370,7 +389,10 @@ async fn scram(
     let stored_key = digest::digest(digest_alg, client_key.as_ref());
     let without_proof = format!("c=biws,r={server_nonce}");
     let auth_message = format!("{first_bare},{server_first},{without_proof}");
-    let signature = hmac::sign(&hmac::Key::new(hmac_alg, stored_key.as_ref()), auth_message.as_bytes());
+    let signature = hmac::sign(
+        &hmac::Key::new(hmac_alg, stored_key.as_ref()),
+        auth_message.as_bytes(),
+    );
     let proof: Vec<u8> = client_key
         .as_ref()
         .iter()
@@ -378,7 +400,10 @@ async fn scram(
         .map(|(a, b)| a ^ b)
         .collect();
     let server_key = hmac::sign(&salted_key, b"Server Key");
-    let expected = hmac::sign(&hmac::Key::new(hmac_alg, server_key.as_ref()), auth_message.as_bytes());
+    let expected = hmac::sign(
+        &hmac::Key::new(hmac_alg, server_key.as_ref()),
+        auth_message.as_bytes(),
+    );
     let reply = client
         .command(
             doc! {
@@ -440,7 +465,9 @@ fn to_json(value: Bson) -> Value {
     let mut stack: Vec<(&Bson, usize)> = vec![(&value, 1)];
     while let Some((item, depth)) = stack.pop() {
         if depth > MAX_DEPTH {
-            return json!(format!("[cut by lore: nested deeper than {MAX_DEPTH} levels]"));
+            return json!(format!(
+                "[cut by lore: nested deeper than {MAX_DEPTH} levels]"
+            ));
         }
         match item {
             Bson::Document(d) => stack.extend(d.values().map(|v| (v, depth + 1))),
@@ -455,7 +482,10 @@ fn to_json(value: Bson) -> Value {
 /// nothing the op ignores can pad the log.
 fn op_fields(op: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match op {
-        "find" => (&["filter", "options"], &["projection", "sort", "skip", "hint", "collation"]),
+        "find" => (
+            &["filter", "options"],
+            &["projection", "sort", "skip", "hint", "collation"],
+        ),
         "aggregate" => (&["pipeline", "options"], &["allowDiskUse"]),
         "count" => (&["filter"], &[]),
         "distinct" => (&["filter", "key", "options"], &["key"]),
@@ -490,7 +520,11 @@ pub fn check_fields(request: &MongoRequest) -> Result<(), String> {
             if !options.contains(&key.as_str()) {
                 return Err(format!(
                     "`{op}` takes no option `{key}` (it takes: {})",
-                    if options.is_empty() { "none".to_string() } else { options.join(", ") }
+                    if options.is_empty() {
+                        "none".to_string()
+                    } else {
+                        options.join(", ")
+                    }
                 ));
             }
         }
@@ -500,7 +534,10 @@ pub fn check_fields(request: &MongoRequest) -> Result<(), String> {
 
 /// Refuses the databases lore never queries.
 pub fn check_database(database: &str) -> Result<(), String> {
-    if SYSTEM_DATABASES.iter().any(|d| database.trim().eq_ignore_ascii_case(d)) {
+    if SYSTEM_DATABASES
+        .iter()
+        .any(|d| database.trim().eq_ignore_ascii_case(d))
+    {
         return Err(format!(
             "lore does not query MongoDB's `{}` database (users, roles, cluster configuration, \
              the replication log)",
@@ -518,7 +555,12 @@ pub fn check(request: &MongoRequest, level: Level) -> Result<(), String> {
     if !reads.contains(&op.as_str()) && !writes.contains(&op.as_str()) {
         return Err(format!(
             "`op` must be one of {}",
-            reads.iter().chain(writes.iter()).copied().collect::<Vec<_>>().join(", ")
+            reads
+                .iter()
+                .chain(writes.iter())
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     if request.collection.trim().is_empty() {
@@ -538,13 +580,17 @@ pub fn check(request: &MongoRequest, level: Level) -> Result<(), String> {
         if let Some(pipeline) = &request.pipeline
             && let Some(stage) = super::has_key(pipeline, WRITE_STAGES)
         {
-            return Err(format!("read access refuses the `{stage}` stage: it writes"));
+            return Err(format!(
+                "read access refuses the `{stage}` stage: it writes"
+            ));
         }
         for (name, value) in [("filter", &request.filter), ("options", &request.options)] {
             if let Some(value) = value
                 && let Some(stage) = super::has_key(value, WRITE_STAGES)
             {
-                return Err(format!("read access refuses `{stage}` in `{name}`: it writes"));
+                return Err(format!(
+                    "read access refuses `{stage}` in `{name}`: it writes"
+                ));
             }
         }
     }
@@ -593,14 +639,27 @@ pub async fn query(
             };
             for name in ["projection", "sort", "hint", "collation"] {
                 if let Some(value) = option(request, name) {
-                    command.insert(name, Bson::try_from(value.clone()).map_err(|e| format!("`options.{name}`: {e}"))?);
+                    command.insert(
+                        name,
+                        Bson::try_from(value.clone())
+                            .map_err(|e| format!("`options.{name}`: {e}"))?,
+                    );
                 }
             }
             if let Some(skip) = option(request, "skip").and_then(Value::as_i64) {
                 command.insert("skip", skip.max(0));
             }
             let reply = client.command(command, &database).await?;
-            drain(&mut client, reply, &database, &collection, limits, max_ms, &mut output).await?;
+            drain(
+                &mut client,
+                reply,
+                &database,
+                &collection,
+                limits,
+                max_ms,
+                &mut output,
+            )
+            .await?;
         }
         "aggregate" => {
             let mut pipeline = match &request.pipeline {
@@ -626,7 +685,16 @@ pub async fn query(
                 command.insert("allowDiskUse", value);
             }
             let reply = client.command(command, &database).await?;
-            drain(&mut client, reply, &database, &collection, limits, max_ms, &mut output).await?;
+            drain(
+                &mut client,
+                reply,
+                &database,
+                &collection,
+                limits,
+                max_ms,
+                &mut output,
+            )
+            .await?;
         }
         "count" => {
             let reply = client
@@ -641,7 +709,11 @@ pub async fn query(
             let key = request
                 .key
                 .clone()
-                .or_else(|| option(request, "key").and_then(Value::as_str).map(str::to_string))
+                .or_else(|| {
+                    option(request, "key")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
                 .ok_or("`distinct` needs `key`")?;
             let reply = client
                 .command(
@@ -657,26 +729,45 @@ pub async fn query(
         }
         "insert" => {
             let documents = match &request.documents {
-                Some(Value::Array(_)) => to_documents(request.documents.as_ref().unwrap(), "documents")?,
+                Some(Value::Array(_)) => {
+                    to_documents(request.documents.as_ref().unwrap(), "documents")?
+                }
                 Some(value @ Value::Object(_)) => vec![to_document(value, "documents")?],
-                _ => return Err("`insert` needs `documents` (an object or an array of them)".into()),
+                _ => {
+                    return Err("`insert` needs `documents` (an object or an array of them)".into());
+                }
             };
             if documents.is_empty() || documents.len() > 1000 {
                 return Err("`insert` takes 1 to 1000 documents".into());
             }
             let reply = client
-                .command(doc! { "insert": &collection, "documents": documents, "ordered": true }, &database)
+                .command(
+                    doc! { "insert": &collection, "documents": documents, "ordered": true },
+                    &database,
+                )
                 .await?;
             write_result(&reply, &mut output)?;
         }
         "update" => {
-            let update = request.update.as_ref().ok_or("`update` needs `update` (an update document or a pipeline)")?;
+            let update = request
+                .update
+                .as_ref()
+                .ok_or("`update` needs `update` (an update document or a pipeline)")?;
             let update = match update {
-                Value::Array(_) => Bson::Array(to_documents(update, "update")?.into_iter().map(Bson::Document).collect()),
+                Value::Array(_) => Bson::Array(
+                    to_documents(update, "update")?
+                        .into_iter()
+                        .map(Bson::Document)
+                        .collect(),
+                ),
                 other => Bson::Document(to_document(other, "update")?),
             };
-            let multi = option(request, "multi").and_then(Value::as_bool).unwrap_or(false);
-            let upsert = option(request, "upsert").and_then(Value::as_bool).unwrap_or(false);
+            let multi = option(request, "multi")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let upsert = option(request, "upsert")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let reply = client
                 .command(
                     doc! { "update": &collection, "updates": [ { "q": filter, "u": update, "multi": multi, "upsert": upsert } ], "ordered": true },
@@ -686,7 +777,9 @@ pub async fn query(
             write_result(&reply, &mut output)?;
         }
         "delete" => {
-            let multi = option(request, "multi").and_then(Value::as_bool).unwrap_or(false);
+            let multi = option(request, "multi")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let reply = client
                 .command(
                     doc! { "delete": &collection, "deletes": [ { "q": filter, "limit": if multi { 0 } else { 1 } } ], "ordered": true },
@@ -732,7 +825,10 @@ async fn drain(
     max_ms: i64,
     output: &mut Output,
 ) -> Result<(), String> {
-    let mut cursor = reply.get_document("cursor").cloned().map_err(|_| "no cursor in the reply")?;
+    let mut cursor = reply
+        .get_document("cursor")
+        .cloned()
+        .map_err(|_| "no cursor in the reply")?;
     let mut batch = cursor.get_array("firstBatch").cloned().unwrap_or_default();
     let mut rounds = 0;
     loop {
@@ -745,12 +841,17 @@ async fn drain(
         rounds += 1;
         if rounds > MAX_GET_MORE && id != 0 {
             output.truncated = true;
-            output.notes.push("lore stopped after 100 batches of the cursor".into());
+            output
+                .notes
+                .push("lore stopped after 100 batches of the cursor".into());
         }
         if output.truncated || id == 0 {
             if id != 0 {
                 let _ = client
-                    .command(doc! { "killCursors": collection, "cursors": [id] }, database)
+                    .command(
+                        doc! { "killCursors": collection, "cursors": [id] },
+                        database,
+                    )
                     .await;
             }
             return Ok(());
@@ -761,7 +862,10 @@ async fn drain(
                 database,
             )
             .await?;
-        cursor = reply.get_document("cursor").cloned().map_err(|_| "no cursor in the reply")?;
+        cursor = reply
+            .get_document("cursor")
+            .cloned()
+            .map_err(|_| "no cursor in the reply")?;
         batch = cursor.get_array("nextBatch").cloned().unwrap_or_default();
     }
 }
@@ -794,8 +898,10 @@ pub async fn schema(
                 &database,
             )
             .await?;
-        let mut fields: std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>> =
-            Default::default();
+        let mut fields: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<&'static str>,
+        > = Default::default();
         let documents = sample
             .get_document("cursor")
             .ok()
@@ -811,7 +917,13 @@ pub async fn schema(
             .command(doc! { "listIndexes": collection, "cursor": {} }, &database)
             .await
             .ok()
-            .and_then(|reply| reply.get_document("cursor").ok().and_then(|c| c.get_array("firstBatch").ok()).cloned())
+            .and_then(|reply| {
+                reply
+                    .get_document("cursor")
+                    .ok()
+                    .and_then(|c| c.get_array("firstBatch").ok())
+                    .cloned()
+            })
             .unwrap_or_default();
         let count = client
             .command(doc! { "count": collection, "maxTimeMS": max_ms }, &database)
@@ -843,7 +955,10 @@ pub async fn schema(
     let mut answer = json!({ "databases": databases });
     if !database.is_empty() {
         let reply = client
-            .command(doc! { "listCollections": 1, "nameOnly": true, "authorizedCollections": true }, &database)
+            .command(
+                doc! { "listCollections": 1, "nameOnly": true, "authorizedCollections": true },
+                &database,
+            )
             .await?;
         let mut names: Vec<String> = reply
             .get_document("cursor")
@@ -864,7 +979,9 @@ pub async fn schema(
         names.truncate(cap);
         answer["collections"] = json!(names);
     }
-    answer["hint"] = json!("pass `database` for its collections, and `object` (a collection) for its sampled fields and indexes");
+    answer["hint"] = json!(
+        "pass `database` for its collections, and `object` (a collection) for its sampled fields and indexes"
+    );
     Ok(answer)
 }
 
@@ -947,7 +1064,9 @@ mod tests {
         out.pipeline = Some(json!([{ "$match": {} }, { "$out": "copy" }]));
         assert!(check(&out, Level::Read).unwrap_err().contains("$out"));
         let mut nested = request("aggregate");
-        nested.pipeline = Some(json!([{ "$facet": { "a": [ { "$lookup": { "from": "x", "pipeline": [ { "$merge": "y" } ], "as": "z" } } ] } }]));
+        nested.pipeline = Some(
+            json!([{ "$facet": { "a": [ { "$lookup": { "from": "x", "pipeline": [ { "$merge": "y" } ], "as": "z" } } ] } }]),
+        );
         assert!(check(&nested, Level::Read).unwrap_err().contains("$merge"));
         assert_eq!(check(&out, Level::Write), Ok(()));
         let mut empty = request("find");
@@ -957,16 +1076,28 @@ mod tests {
 
     #[test]
     fn extended_json_becomes_bson_and_back() {
-        let document = to_document(&json!({ "_id": { "$oid": "65a1b2c3d4e5f60718293a4b" }, "n": 5 }), "filter").unwrap();
+        let document = to_document(
+            &json!({ "_id": { "$oid": "65a1b2c3d4e5f60718293a4b" }, "n": 5 }),
+            "filter",
+        )
+        .unwrap();
         assert!(matches!(document.get("_id"), Some(Bson::ObjectId(_))));
-        assert_eq!(to_json(Bson::Document(document))["_id"]["$oid"], json!("65a1b2c3d4e5f60718293a4b"));
+        assert_eq!(
+            to_json(Bson::Document(document))["_id"]["$oid"],
+            json!("65a1b2c3d4e5f60718293a4b")
+        );
         assert!(to_document(&json!([1]), "filter").is_err());
     }
 
     use crate::databases::{Kind, live};
 
     fn m(op: &str) -> MongoRequest {
-        MongoRequest { database: "shop".into(), collection: "orders".into(), op: op.into(), ..Default::default() }
+        MongoRequest {
+            database: "shop".into(),
+            collection: "orders".into(),
+            op: op.into(),
+            ..Default::default()
+        }
     }
 
     #[tokio::test]
@@ -978,42 +1109,102 @@ mod tests {
         let mut delete = m("delete");
         delete.filter = Some(json!({}));
         delete.options = Some(json!({"multi": true}));
-        query(&target, Level::Write, &delete, &live::limits()).await.unwrap();
+        query(&target, Level::Write, &delete, &live::limits())
+            .await
+            .unwrap();
         let mut insert = m("insert");
-        insert.documents = Some(Value::Array((0..150).map(|i| json!({"n": i, "tag": if i % 2 == 0 { "even" } else { "odd" }})).collect()));
-        let out = query(&target, Level::Write, &insert, &live::limits()).await.unwrap();
+        insert.documents = Some(Value::Array(
+            (0..150)
+                .map(|i| json!({"n": i, "tag": if i % 2 == 0 { "even" } else { "odd" }}))
+                .collect(),
+        ));
+        let out = query(&target, Level::Write, &insert, &live::limits())
+            .await
+            .unwrap();
         assert_eq!(out.affected, Some(150));
         let mut find = m("find");
         find.filter = Some(json!({"tag": "even"}));
         find.options = Some(json!({"sort": {"n": 1}, "projection": {"_id": 0}}));
-        let out = query(&target, Level::Read, &find, &live::limits()).await.unwrap();
+        let out = query(&target, Level::Read, &find, &live::limits())
+            .await
+            .unwrap();
         assert_eq!(out.documents.as_ref().unwrap().len(), 75);
-        assert_eq!(out.documents.as_ref().unwrap()[0], json!({"n": 0, "tag": "even"}));
+        assert_eq!(
+            out.documents.as_ref().unwrap()[0],
+            json!({"n": 0, "tag": "even"})
+        );
         assert!(!out.truncated);
-        let all = query(&target, Level::Read, &m("find"), &live::limits()).await.unwrap();
+        let all = query(&target, Level::Read, &m("find"), &live::limits())
+            .await
+            .unwrap();
         assert_eq!(all.documents.unwrap().len(), 100);
         assert!(all.truncated);
         let mut count = m("count");
         count.filter = Some(json!({"tag": "odd"}));
-        assert_eq!(query(&target, Level::Read, &count, &live::limits()).await.unwrap().value, Some(json!(75)));
+        assert_eq!(
+            query(&target, Level::Read, &count, &live::limits())
+                .await
+                .unwrap()
+                .value,
+            Some(json!(75))
+        );
         let mut distinct = m("distinct");
         distinct.key = Some("tag".into());
-        assert_eq!(query(&target, Level::Read, &distinct, &live::limits()).await.unwrap().documents.unwrap().len(), 2);
+        assert_eq!(
+            query(&target, Level::Read, &distinct, &live::limits())
+                .await
+                .unwrap()
+                .documents
+                .unwrap()
+                .len(),
+            2
+        );
         let mut agg = m("aggregate");
-        agg.pipeline = Some(json!([{"$group": {"_id": "$tag", "c": {"$sum": 1}}}, {"$sort": {"_id": 1}}]));
-        assert_eq!(query(&target, Level::Read, &agg, &live::limits()).await.unwrap().documents.unwrap()[0], json!({"_id": "even", "c": 75}));
+        agg.pipeline =
+            Some(json!([{"$group": {"_id": "$tag", "c": {"$sum": 1}}}, {"$sort": {"_id": 1}}]));
+        assert_eq!(
+            query(&target, Level::Read, &agg, &live::limits())
+                .await
+                .unwrap()
+                .documents
+                .unwrap()[0],
+            json!({"_id": "even", "c": 75})
+        );
         let mut out_stage = m("aggregate");
         out_stage.pipeline = Some(json!([{"$out": "copy"}]));
-        assert!(query(&target, Level::Read, &out_stage, &live::limits()).await.is_err());
-        assert!(query(&target, Level::Read, &insert, &live::limits()).await.is_err());
-        let schema = schema(&target, Some("shop"), None, &live::limits()).await.unwrap();
-        assert!(schema["collections"].as_array().unwrap().contains(&json!("orders")), "{schema}");
+        assert!(
+            query(&target, Level::Read, &out_stage, &live::limits())
+                .await
+                .is_err()
+        );
+        assert!(
+            query(&target, Level::Read, &insert, &live::limits())
+                .await
+                .is_err()
+        );
+        let schema = schema(&target, Some("shop"), None, &live::limits())
+            .await
+            .unwrap();
+        assert!(
+            schema["collections"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("orders")),
+            "{schema}"
+        );
         let fields = schema_fields(&target).await;
         assert!(fields.contains(&"tag".to_string()), "{fields:?}");
     }
 
     async fn schema_fields(target: &Target) -> Vec<String> {
-        let schema = schema(target, Some("shop"), Some("orders"), &live::limits()).await.unwrap();
-        schema["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect()
+        let schema = schema(target, Some("shop"), Some("orders"), &live::limits())
+            .await
+            .unwrap();
+        schema["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_string())
+            .collect()
     }
 }

@@ -119,13 +119,16 @@ async fn run() -> Result<()> {
     let trust_proxy = flag("LORE_TRUST_PROXY", false);
     let model_name = env_or("LORE_EMBEDDING_MODEL", Model::default().name());
     let Some(model) = Model::parse(&model_name) else {
-        bail!("LORE_EMBEDDING_MODEL must be one of: e5-small, e5-base, e5-large, bge-m3");
+        bail!("LORE_EMBEDDING_MODEL must be one of: {}", Model::names());
     };
-    let min_similarity: f32 = match env_or("LORE_MIN_SIMILARITY", "").as_str() {
-        "" => model.min_similarity(),
-        value => value
-            .parse()
-            .context("LORE_MIN_SIMILARITY must be a number between 0 and 1")?,
+    // Replaces every model's own threshold when set.
+    let min_similarity: Option<f32> = match env_or("LORE_MIN_SIMILARITY", "").as_str() {
+        "" => None,
+        value => Some(
+            value
+                .parse()
+                .context("LORE_MIN_SIMILARITY must be a number between 0 and 1")?,
+        ),
     };
     let idle_hours: u32 = match env_or("LORE_SESSION_IDLE_HOURS", "12").parse() {
         Ok(hours) if (1..=720).contains(&hours) => hours,
@@ -198,8 +201,9 @@ async fn run() -> Result<()> {
     toolui::set_lang(status_lang);
     let semantic = flag("LORE_EMBEDDINGS", true);
     let embedder = if semantic {
-        db.use_embedding_model(model.name())?;
-        Embedder::spawn(model, data_dir.join("models"), db.clone())
+        // The model chosen on the admin page wins over LORE_EMBEDDING_MODEL;
+        // the worker keeps the stored vectors until a switch replaces them.
+        Embedder::spawn(model, data_dir.join("models"), db.clone(), min_similarity)
     } else {
         tracing::info!("semantic search disabled (LORE_EMBEDDINGS=off)");
         Embedder::disabled()
@@ -243,7 +247,6 @@ async fn run() -> Result<()> {
     let lore = Lore::new(
         db.clone(),
         embedder.clone(),
-        min_similarity,
         events.clone(),
         idle_hours,
         vault.clone(),
@@ -274,7 +277,9 @@ async fn run() -> Result<()> {
     // Brokered database access: its limits (LORE_DB_*), the address rule
     // and the slots, shared by the page and the tools. Rows a stopped lore
     // left `running` are marked `interrupted`.
-    let db_vault = Arc::new(databases::DatabaseVault::new(databases::DbConfig::from_env()?));
+    let db_vault = Arc::new(databases::DatabaseVault::new(
+        databases::DbConfig::from_env()?,
+    ));
     match db.interrupt_running_db_queries() {
         Ok(0) => {}
         Ok(count) => tracing::warn!(count, "database queries were interrupted by the last stop"),
@@ -303,8 +308,6 @@ async fn run() -> Result<()> {
                     recaptcha,
                     trust_proxy,
                     configured_agents,
-                    semantic.then(|| model.name()),
-                    model.link_similarity(),
                     events.clone(),
                     embedder.clone(),
                     idle_hours,
@@ -1096,7 +1099,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.8,
             events.clone(),
             12,
             None,
@@ -1191,7 +1193,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.8,
             events.clone(),
             12,
             None,
@@ -1204,8 +1205,6 @@ mod tests {
             None,
             trust_proxy,
             vec!["claude".into()],
-            None,
-            0.8,
             events.clone(),
             Embedder::disabled(),
             12,
@@ -2067,7 +2066,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.8,
             events.clone(),
             12,
             None,
@@ -2193,7 +2191,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.8,
             events.clone(),
             12,
             None,
@@ -2435,7 +2432,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.8,
             events.clone(),
             12,
             None,

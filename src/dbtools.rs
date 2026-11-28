@@ -106,7 +106,9 @@ pub(super) fn db_grant(
     let mut rank = db_level_rank(db.db_access_level(connection_id, token_agent)?);
     let session_agent = session_agent.trim();
     if !session_agent.is_empty() && !session_agent.eq_ignore_ascii_case(token_agent.trim()) {
-        rank = rank.min(db_level_rank(db.db_access_level(connection_id, session_agent)?));
+        rank = rank.min(db_level_rank(
+            db.db_access_level(connection_id, session_agent)?,
+        ));
     }
     Ok(["off", "read", "write"][rank as usize])
 }
@@ -143,7 +145,10 @@ impl Lore {
     }
 
     /// The `ops_log` row and the activity note of a finished call.
-    #[expect(clippy::too_many_arguments, reason = "one argument per part of the record")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per part of the record"
+    )]
     fn db_side_records(
         &self,
         caller: &Caller,
@@ -167,7 +172,11 @@ impl Lore {
             &caller.label,
             Some(&caller.session_id),
             "db",
-            if pending.level == "write" { "WRITE" } else { "READ" },
+            if pending.level == "write" {
+                "WRITE"
+            } else {
+                "READ"
+            },
             &clip(&path, 1000),
             0,
             if outcome == "ok" {
@@ -231,7 +240,10 @@ impl Lore {
             return refuse(pending, "the vault is not enabled on this server".into());
         }
         if !self.db.ops_enabled().map_err(internal)? {
-            return refuse(pending, "operations are switched off by the administrator".into());
+            return refuse(
+                pending,
+                "operations are switched off by the administrator".into(),
+            );
         }
         let name = name.trim();
         let unknown = || format!("no database connection named {}", clip(name, 64));
@@ -241,8 +253,8 @@ impl Lore {
         pending.connection_id = Some(stored.info.id);
         pending.connection_name = stored.info.name.clone();
         pending.kind = stored.info.kind.clone();
-        let level = db_grant(&self.db, stored.info.id, &caller.agent, &caller.actor)
-            .map_err(internal)?;
+        let level =
+            db_grant(&self.db, stored.info.id, &caller.agent, &caller.actor).map_err(internal)?;
         let level = match level {
             "write" => Level::Write,
             "read" => Level::Read,
@@ -346,7 +358,11 @@ impl Lore {
     }
 
     /// `db_list`.
-    pub(super) async fn db_list_tool(&self, parts: &Parts, args: DbListArgs) -> Result<String, String> {
+    pub(super) async fn db_list_tool(
+        &self,
+        parts: &Parts,
+        args: DbListArgs,
+    ) -> Result<String, String> {
         let this = self.clone();
         let parts = parts.clone();
         blocking(move || {
@@ -403,7 +419,11 @@ impl Lore {
     }
 
     /// `db_schema`.
-    pub(super) async fn db_schema_tool(&self, parts: &Parts, args: DbSchemaArgs) -> Result<String, String> {
+    pub(super) async fn db_schema_tool(
+        &self,
+        parts: &Parts,
+        args: DbSchemaArgs,
+    ) -> Result<String, String> {
         let caller = {
             let (this, parts, id) = (self.clone(), parts.clone(), args.session_id.clone());
             blocking(move || this.server_caller(&parts, &id)).await?
@@ -418,8 +438,14 @@ impl Lore {
             level: "read".into(),
             query: format!(
                 "schema{}{}",
-                args.database.as_deref().map(|d| format!(" database={d}")).unwrap_or_default(),
-                args.object.as_deref().map(|o| format!(" object={o}")).unwrap_or_default()
+                args.database
+                    .as_deref()
+                    .map(|d| format!(" database={d}"))
+                    .unwrap_or_default(),
+                args.object
+                    .as_deref()
+                    .map(|o| format!(" object={o}"))
+                    .unwrap_or_default()
             ),
             ..Default::default()
         };
@@ -427,12 +453,24 @@ impl Lore {
             database: args.database.clone(),
             object: args.object.clone(),
         };
-        self.db_call(caller, pending, args.connection, Level::Read, None, Call::Schema(request), guard)
-            .await
+        self.db_call(
+            caller,
+            pending,
+            args.connection,
+            Level::Read,
+            None,
+            Call::Schema(request),
+            guard,
+        )
+        .await
     }
 
     /// `db_query`.
-    pub(super) async fn db_query_tool(&self, parts: &Parts, args: DbQueryArgs) -> Result<String, String> {
+    pub(super) async fn db_query_tool(
+        &self,
+        parts: &Parts,
+        args: DbQueryArgs,
+    ) -> Result<String, String> {
         let caller = {
             let (this, parts, id) = (self.clone(), parts.clone(), args.session_id.clone());
             blocking(move || this.server_caller(&parts, &id)).await?
@@ -492,12 +530,23 @@ impl Lore {
             .limit
             .map(|n| (n as usize).clamp(1, databases::MAX_ROWS))
             .unwrap_or(databases::DEFAULT_ROWS);
-        self.db_call(caller, pending, args.connection, want, timeout.map(|t| (t, rows)).or(Some((config.timeout, rows))), Call::Query(Box::new(request)), guard)
-            .await
+        self.db_call(
+            caller,
+            pending,
+            args.connection,
+            want,
+            timeout.map(|t| (t, rows)).or(Some((config.timeout, rows))),
+            Call::Query(Box::new(request)),
+            guard,
+        )
+        .await
     }
 
     /// The gates, the `running` row, the call, the finished row.
-    #[expect(clippy::too_many_arguments, reason = "one argument per part of the call")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per part of the call"
+    )]
     async fn db_call(
         &self,
         caller: Caller,
@@ -544,7 +593,13 @@ impl Lore {
                         Kind::Redis => "send `command` as an array of words",
                     }
                 );
-                let (this, c, p, g, r) = (self.clone(), caller.clone(), pending.clone(), guard.clone(), reason.clone());
+                let (this, c, p, g, r) = (
+                    self.clone(),
+                    caller.clone(),
+                    pending.clone(),
+                    guard.clone(),
+                    reason.clone(),
+                );
                 let _ = blocking(move || {
                     this.db_refuse(&c, &p, &r, &g);
                     Ok(())
@@ -557,7 +612,13 @@ impl Lore {
         let target = match self.db_target(&stored) {
             Ok(target) => target,
             Err(reason) => {
-                let (this, c, p, g, r) = (self.clone(), caller.clone(), pending.clone(), guard.clone(), reason.clone());
+                let (this, c, p, g, r) = (
+                    self.clone(),
+                    caller.clone(),
+                    pending.clone(),
+                    guard.clone(),
+                    reason.clone(),
+                );
                 let _ = blocking(move || {
                     this.db_refuse(&c, &p, &r, &g);
                     Ok(())
@@ -708,8 +769,16 @@ fn request_parts(args: &DbQueryArgs) -> Result<Request, String> {
         });
     }
     if let Some(command) = &args.command {
-        let database = match args.database.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
-            Some(d) => Some(d.parse::<u32>().map_err(|_| "a Redis `database` is a number")?),
+        let database = match args
+            .database
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            Some(d) => Some(
+                d.parse::<u32>()
+                    .map_err(|_| "a Redis `database` is a number")?,
+            ),
             None => None,
         };
         return Ok(Request::Redis {
@@ -783,17 +852,22 @@ mod tests {
         Lore::new(
             db,
             Embedder::disabled(),
-            0.5,
             Events::new(),
             12,
             Some(key()),
             ops::Guard::new(["own-secret-value-123456"], Vec::new()),
         )
-        .with_db_vault(std::sync::Arc::new(DatabaseVault::new(DbConfig::default()).unchecked()))
+        .with_db_vault(std::sync::Arc::new(
+            DatabaseVault::new(DbConfig::default()).unchecked(),
+        ))
     }
 
     fn parts_of(agent: &str) -> Parts {
-        let mut parts = axum::http::Request::builder().body(()).unwrap().into_parts().0;
+        let mut parts = axum::http::Request::builder()
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
         parts.extensions.insert(Agent(agent.to_string()));
         parts.extensions.insert(AuthVia("env"));
         parts
@@ -807,7 +881,10 @@ mod tests {
             args["agent"] = json!(name);
         }
         let text = lore
-            .hello(Parameters(serde_json::from_value(args).unwrap()), Extension(parts_of(agent)))
+            .hello(
+                Parameters(serde_json::from_value(args).unwrap()),
+                Extension(parts_of(agent)),
+            )
             .await
             .unwrap();
         text.split_whitespace().nth(1).unwrap().to_string()
@@ -819,22 +896,39 @@ mod tests {
             kind: kind.into(),
             host: "127.0.0.1".into(),
             port,
-            username: if kind == "redis" { String::new() } else { "lore".into() },
-            database: if kind == "redis" { String::new() } else { "shop".into() },
+            username: if kind == "redis" {
+                String::new()
+            } else {
+                "lore".into()
+            },
+            database: if kind == "redis" {
+                String::new()
+            } else {
+                "shop".into()
+            },
             ..Default::default()
         };
         let seal = |id: i64| databases::seal(&key(), id, password);
-        lore.db.add_db_connection(&fields, "admin", Some(&seal)).unwrap().id
+        lore.db
+            .add_db_connection(&fields, "admin", Some(&seal))
+            .unwrap()
+            .id
     }
 
     async fn query(lore: &Lore, agent: &str, session: &str, args: Value) -> Result<String, String> {
         let mut args = args;
         args["session_id"] = json!(session);
-        lore.db_query_tool(&parts_of(agent), serde_json::from_value(args).unwrap()).await
+        lore.db_query_tool(&parts_of(agent), serde_json::from_value(args).unwrap())
+            .await
     }
 
     fn log(lore: &Lore) -> Vec<DbQueryRow> {
-        lore.db.db_queries(&DbQueryFilter { limit: 50, ..Default::default() }).unwrap()
+        lore.db
+            .db_queries(&DbQueryFilter {
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap()
     }
 
     #[tokio::test]
@@ -842,23 +936,67 @@ mod tests {
         let lore = test_lore("grants");
         let id = add(&lore, "shop-pg", "postgres", 9, "pw-not-used-1234");
         let session = hello(&lore, "codex", None).await;
-        let unknown = query(&lore, "codex", &session, json!({"connection": "nothing", "sql": "SELECT 1"})).await.unwrap_err();
-        let closed = query(&lore, "codex", &session, json!({"connection": "shop-pg", "sql": "SELECT 1"})).await.unwrap_err();
-        assert_eq!(unknown.replace("nothing", "X"), closed.replace("shop-pg", "X"));
-        lore.db.set_db_access_level(id, "codex", "read", "admin").unwrap();
-        let write = query(&lore, "codex", &session, json!({"connection": "shop-pg", "sql": "DELETE FROM t", "mode": "write"})).await.unwrap_err();
+        let unknown = query(
+            &lore,
+            "codex",
+            &session,
+            json!({"connection": "nothing", "sql": "SELECT 1"}),
+        )
+        .await
+        .unwrap_err();
+        let closed = query(
+            &lore,
+            "codex",
+            &session,
+            json!({"connection": "shop-pg", "sql": "SELECT 1"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            unknown.replace("nothing", "X"),
+            closed.replace("shop-pg", "X")
+        );
+        lore.db
+            .set_db_access_level(id, "codex", "read", "admin")
+            .unwrap();
+        let write = query(
+            &lore,
+            "codex",
+            &session,
+            json!({"connection": "shop-pg", "sql": "DELETE FROM t", "mode": "write"}),
+        )
+        .await
+        .unwrap_err();
         assert!(write.contains("read access"), "{write}");
         // A request of the wrong kind is refused before connecting.
-        let wrong = query(&lore, "codex", &session, json!({"connection": "shop-pg", "command": ["GET", "k"]})).await.unwrap_err();
+        let wrong = query(
+            &lore,
+            "codex",
+            &session,
+            json!({"connection": "shop-pg", "command": ["GET", "k"]}),
+        )
+        .await
+        .unwrap_err();
         assert!(wrong.contains("send `sql`"), "{wrong}");
         // Every refusal is in the log, finished, as denied.
         let rows = log(&lore);
         assert_eq!(rows.len(), 4);
-        assert!(rows.iter().all(|r| r.outcome == "denied" && r.finished_at.is_some()), "{rows:?}");
+        assert!(
+            rows.iter()
+                .all(|r| r.outcome == "denied" && r.finished_at.is_some()),
+            "{rows:?}"
+        );
         assert!(rows.iter().any(|r| r.query == "DELETE FROM t"));
         // The kill switch closes everything.
         lore.db.set_ops_enabled(false).unwrap();
-        let off = query(&lore, "codex", &session, json!({"connection": "shop-pg", "sql": "SELECT 1"})).await.unwrap_err();
+        let off = query(
+            &lore,
+            "codex",
+            &session,
+            json!({"connection": "shop-pg", "sql": "SELECT 1"}),
+        )
+        .await
+        .unwrap_err();
         assert!(off.contains("switched off"), "{off}");
     }
 
@@ -866,9 +1004,13 @@ mod tests {
     async fn a_session_naming_another_agent_gets_the_stricter_grant() {
         let lore = test_lore("session-agent");
         let id = add(&lore, "shop-pg", "postgres", 9, "pw-not-used-1234");
-        lore.db.set_db_access_level(id, "shared", "write", "admin").unwrap();
+        lore.db
+            .set_db_access_level(id, "shared", "write", "admin")
+            .unwrap();
         assert_eq!(db_grant(&lore.db, id, "shared", "claude").unwrap(), "off");
-        lore.db.set_db_access_level(id, "claude", "read", "admin").unwrap();
+        lore.db
+            .set_db_access_level(id, "claude", "read", "admin")
+            .unwrap();
         assert_eq!(db_grant(&lore.db, id, "shared", "claude").unwrap(), "read");
         assert_eq!(db_grant(&lore.db, id, "shared", "shared").unwrap(), "write");
         assert_eq!(db_grant(&lore.db, id, "claude", "").unwrap(), "read");
@@ -881,16 +1023,29 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let id = add(&lore, "slow-redis", "redis", port, "pw-redis-12345678");
-        lore.db.set_db_access_level(id, "codex", "read", "admin").unwrap();
+        lore.db
+            .set_db_access_level(id, "codex", "read", "admin")
+            .unwrap();
         let session = hello(&lore, "codex", None).await;
         let db = lore.db.clone();
         let seen = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            let rows = db.db_queries(&DbQueryFilter { limit: 5, ..Default::default() }).unwrap();
+            let rows = db
+                .db_queries(&DbQueryFilter {
+                    limit: 5,
+                    ..Default::default()
+                })
+                .unwrap();
             drop(socket);
             rows
         });
-        let answer = query(&lore, "codex", &session, json!({"connection": "slow-redis", "command": ["GET", "k"]})).await;
+        let answer = query(
+            &lore,
+            "codex",
+            &session,
+            json!({"connection": "slow-redis", "command": ["GET", "k"]}),
+        )
+        .await;
         assert!(answer.is_err());
         let at_connect = seen.await.unwrap();
         assert_eq!(at_connect.len(), 1);
@@ -908,9 +1063,22 @@ mod tests {
     async fn a_lone_key_header_does_not_hide_the_rest_of_a_logged_query() {
         let lore = test_lore("closed-pem");
         let session = hello(&lore, "codex", None).await;
-        let sql = format!("SELECT '-----BEGIN OPENSSH {} KEY-----'; DROP TABLE users", "PRIVATE");
-        let _ = query(&lore, "codex", &session, json!({"connection": "nothing", "sql": sql})).await;
-        assert!(log(&lore)[0].query.contains("DROP TABLE users"), "{:?}", log(&lore)[0]);
+        let sql = format!(
+            "SELECT '-----BEGIN OPENSSH {} KEY-----'; DROP TABLE users",
+            "PRIVATE"
+        );
+        let _ = query(
+            &lore,
+            "codex",
+            &session,
+            json!({"connection": "nothing", "sql": sql}),
+        )
+        .await;
+        assert!(
+            log(&lore)[0].query.contains("DROP TABLE users"),
+            "{:?}",
+            log(&lore)[0]
+        );
     }
 
     /// Review: fields an op ignores padded the log so the operative part
@@ -920,9 +1088,13 @@ mod tests {
     async fn padding_cannot_hide_a_mongo_write_from_the_log() {
         let lore = test_lore("review-pad");
         let id = add(&lore, "shop-mongo", "mongo", 9, "pw-not-used-1234");
-        lore.db.set_db_access_level(id, "codex", "write", "admin").unwrap();
+        lore.db
+            .set_db_access_level(id, "codex", "write", "admin")
+            .unwrap();
         let session = hello(&lore, "codex", None).await;
-        let pad: Vec<Value> = (0..700).map(|i| json!({"p": format!("{i:0>100}")})).collect();
+        let pad: Vec<Value> = (0..700)
+            .map(|i| json!({"p": format!("{i:0>100}")}))
+            .collect();
         let answer = query(&lore, "codex", &session, json!({
             "connection": "shop-mongo", "mode": "write", "collection": "users", "op": "update",
             "documents": pad,
@@ -932,14 +1104,22 @@ mod tests {
         assert_eq!(log(&lore)[0].outcome, "denied");
         // A filter big enough to pass the log's size is refused whole.
         let big = "x".repeat(databases::MAX_QUERY_BYTES);
-        let answer = query(&lore, "codex", &session, json!({
-            "connection": "shop-mongo", "mode": "write", "collection": "users", "op": "update",
-            "filter": {"pad": big}, "update": {"$set": {"role": "HIDDEN_MARKER_admin"}}
-        })).await;
+        let answer = query(
+            &lore,
+            "codex",
+            &session,
+            json!({
+                "connection": "shop-mongo", "mode": "write", "collection": "users", "op": "update",
+                "filter": {"pad": big}, "update": {"$set": {"role": "HIDDEN_MARKER_admin"}}
+            }),
+        )
+        .await;
         assert!(answer.unwrap_err().contains("too large"));
         // The same for SQL parameters.
         let pg = add(&lore, "shop-pg", "postgres", 9, "pw-not-used-1234");
-        lore.db.set_db_access_level(pg, "codex", "write", "admin").unwrap();
+        lore.db
+            .set_db_access_level(pg, "codex", "write", "admin")
+            .unwrap();
         let answer = query(&lore, "codex", &session, json!({
             "connection": "shop-pg", "mode": "write", "sql": "UPDATE users SET role = $2 WHERE pad = $1",
             "params": ["y".repeat(databases::MAX_QUERY_BYTES), "HIDDEN_MARKER_admin"]
@@ -953,8 +1133,14 @@ mod tests {
         let args = |v: Value| v.as_object().cloned();
         assert!(!wants_write(args(json!({"sql": "DELETE FROM t"})).as_ref()));
         assert!(wants_write(args(json!({"mode": " Write "})).as_ref()));
-        assert!(!super::super::service_call_writes("db_query", args(json!({"mode": "read"})).as_ref()));
-        assert!(super::super::service_call_writes("db_query", args(json!({"mode": "write"})).as_ref()));
+        assert!(!super::super::service_call_writes(
+            "db_query",
+            args(json!({"mode": "read"})).as_ref()
+        ));
+        assert!(super::super::service_call_writes(
+            "db_query",
+            args(json!({"mode": "write"})).as_ref()
+        ));
         assert!(!super::super::service_call_writes("db_schema", None));
     }
 
@@ -966,23 +1152,55 @@ mod tests {
         }
         let lore = test_lore("live");
         let id = add(&lore, "shop-pg", "postgres", 55432, "pg-test-password-1");
-        lore.db.set_db_access_level(id, "codex", "write", "admin").unwrap();
+        lore.db
+            .set_db_access_level(id, "codex", "write", "admin")
+            .unwrap();
         let session = hello(&lore, "codex", None).await;
         query(&lore, "codex", &session, json!({"connection": "shop-pg", "mode": "write", "sql": "CREATE TABLE IF NOT EXISTS notes_t (body text)"})).await.unwrap();
         query(&lore, "codex", &session, json!({"connection": "shop-pg", "mode": "write", "sql": "INSERT INTO notes_t VALUES ($1)", "params": ["the password is pg-test-password-1"]})).await.unwrap();
-        let answer = query(&lore, "codex", &session, json!({"connection": "shop-pg", "sql": "SELECT body FROM notes_t", "limit": 1})).await.unwrap();
+        let answer = query(
+            &lore,
+            "codex",
+            &session,
+            json!({"connection": "shop-pg", "sql": "SELECT body FROM notes_t", "limit": 1}),
+        )
+        .await
+        .unwrap();
         assert!(!answer.contains("pg-test-password-1"), "{answer}");
         assert!(answer.contains("[redacted]"), "{answer}");
         assert!(answer.contains("\"level\": \"read\""), "{answer}");
         // The log keeps the query, redacted too.
-        assert!(log(&lore).iter().all(|r| !r.query.contains("pg-test-password-1")));
+        assert!(
+            log(&lore)
+                .iter()
+                .all(|r| !r.query.contains("pg-test-password-1"))
+        );
         let schema = lore
-            .db_schema_tool(&parts_of("codex"), serde_json::from_value(json!({"session_id": session, "connection": "shop-pg"})).unwrap())
+            .db_schema_tool(
+                &parts_of("codex"),
+                serde_json::from_value(json!({"session_id": session, "connection": "shop-pg"}))
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert!(schema.contains("public.notes_t"), "{schema}");
-        let list = lore.db_list_tool(&parts_of("codex"), DbListArgs { session_id: session.clone() }).await.unwrap();
+        let list = lore
+            .db_list_tool(
+                &parts_of("codex"),
+                DbListArgs {
+                    session_id: session.clone(),
+                },
+            )
+            .await
+            .unwrap();
         assert!(list.contains("\"level\": \"write\""), "{list}");
-        query(&lore, "codex", &session, json!({"connection": "shop-pg", "mode": "write", "sql": "DROP TABLE notes_t"})).await.unwrap();
+        query(
+            &lore,
+            "codex",
+            &session,
+            json!({"connection": "shop-pg", "mode": "write", "sql": "DROP TABLE notes_t"}),
+        )
+        .await
+        .unwrap();
     }
 }

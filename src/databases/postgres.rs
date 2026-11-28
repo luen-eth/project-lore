@@ -165,7 +165,12 @@ pub async fn query(
     Ok(output)
 }
 
-async fn run(client: &Client, sql: &str, params: &[Value], limits: &Limits) -> Result<Output, String> {
+async fn run(
+    client: &Client,
+    sql: &str,
+    params: &[Value],
+    limits: &Limits,
+) -> Result<Output, String> {
     let statement = client.prepare(sql).await.map_err(describe)?;
     if statement.params().len() != params.len() {
         return Err(format!(
@@ -231,7 +236,11 @@ pub async fn schema(
     Ok(answer)
 }
 
-async fn schema_in(client: &Client, object: Option<&str>, limits: &Limits) -> Result<Value, String> {
+async fn schema_in(
+    client: &Client,
+    object: Option<&str>,
+    limits: &Limits,
+) -> Result<Value, String> {
     let current: String = client
         .query_one("SELECT current_database()", &[])
         .await
@@ -341,7 +350,8 @@ impl<'a> FromSql<'a> for Cell {
 }
 
 fn be_i16(raw: &[u8], at: usize) -> Option<i16> {
-    raw.get(at..at + 2).map(|b| i16::from_be_bytes([b[0], b[1]]))
+    raw.get(at..at + 2)
+        .map(|b| i16::from_be_bytes([b[0], b[1]]))
 }
 fn be_i32(raw: &[u8], at: usize) -> Option<i32> {
     raw.get(at..at + 4)
@@ -372,7 +382,12 @@ fn decode(ty: &Type, raw: &[u8]) -> Value {
         Type::FLOAT8 => be_i64(raw, 0)
             .map(|n| f64::from_bits(n as u64))
             .map_or_else(unknown, float),
-        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::UNKNOWN | Type::XML
+        Type::TEXT
+        | Type::VARCHAR
+        | Type::BPCHAR
+        | Type::NAME
+        | Type::UNKNOWN
+        | Type::XML
         | Type::CHAR => bytes_value(raw),
         Type::JSON => super::json_cell(raw),
         Type::JSONB => raw
@@ -394,7 +409,10 @@ fn decode(ty: &Type, raw: &[u8]) -> Value {
             let shown = &raw[..raw.len().min(super::MAX_CELL_CHARS / 2)];
             let hex: String = shown.iter().map(|b| format!("{b:02x}")).collect();
             if shown.len() < raw.len() {
-                json!(format!("\\x{hex}… [cut by lore: {} bytes in all]", raw.len()))
+                json!(format!(
+                    "\\x{hex}… [cut by lore: {} bytes in all]",
+                    raw.len()
+                ))
             } else {
                 json!(format!("\\x{hex}"))
             }
@@ -653,7 +671,10 @@ mod tests {
         assert_eq!(decode(&Type::BOOL, &[1]), json!(true));
         assert_eq!(decode(&Type::TEXT, b"hi"), json!("hi"));
         assert_eq!(decode(&Type::JSONB, b"\x01{\"a\":1}"), json!({"a": 1}));
-        assert_eq!(decode(&Type::DATE, &0i32.to_be_bytes()), json!("2000-01-01"));
+        assert_eq!(
+            decode(&Type::DATE, &0i32.to_be_bytes()),
+            json!("2000-01-01")
+        );
         assert_eq!(
             decode(&Type::TIMESTAMPTZ, &86_400_000_000i64.to_be_bytes()),
             json!("2000-01-02T00:00:00Z")
@@ -661,7 +682,12 @@ mod tests {
         // numeric 123.45: ndigits 2, weight 0, sign 0, dscale 2, digits 123, 4500
         let raw = [0, 2, 0, 0, 0, 0, 0, 2, 0, 123, 0x11, 0x94];
         assert_eq!(decode(&Type::NUMERIC, &raw), json!("123.45"));
-        assert!(decode(&Type::INTERVAL, &[0; 16]).as_str().unwrap().contains("::text"));
+        assert!(
+            decode(&Type::INTERVAL, &[0; 16])
+                .as_str()
+                .unwrap()
+                .contains("::text")
+        );
     }
 
     use crate::databases::{Kind, live};
@@ -673,7 +699,14 @@ mod tests {
             "CREATE TABLE orders (id serial PRIMARY KEY, item text, price numeric(10,2), meta jsonb, at timestamptz DEFAULT '2026-01-02 03:04:05+00')",
             "INSERT INTO orders (item, price, meta) SELECT 'item ' || g, g * 1.5, jsonb_build_object('n', g) FROM generate_series(1, 150) g",
         ] {
-            super::super::execute(&target, Level::Write, &live::sql(statement), &live::limits()).await.unwrap();
+            super::super::execute(
+                &target,
+                Level::Write,
+                &live::sql(statement),
+                &live::limits(),
+            )
+            .await
+            .unwrap();
         }
     }
 
@@ -685,14 +718,47 @@ mod tests {
         let _table = live::PG_TABLE.lock().await;
         setup().await;
         let target = live::target(Kind::Postgres);
-        let out = query(&target, Level::Read, "SELECT id, item, price, meta, at FROM orders WHERE id <= $1 ORDER BY id", &[json!(3)], &live::limits()).await.unwrap();
+        let out = query(
+            &target,
+            Level::Read,
+            "SELECT id, item, price, meta, at FROM orders WHERE id <= $1 ORDER BY id",
+            &[json!(3)],
+            &live::limits(),
+        )
+        .await
+        .unwrap();
         assert_eq!(out.columns, ["id", "item", "price", "meta", "at"]);
-        assert_eq!(out.rows[0], vec![json!(1), json!("item 1"), json!("1.50"), json!({"n": 1}), json!("2026-01-02T03:04:05Z")]);
-        let all = query(&target, Level::Read, "SELECT * FROM orders", &[], &live::limits()).await.unwrap();
+        assert_eq!(
+            out.rows[0],
+            vec![
+                json!(1),
+                json!("item 1"),
+                json!("1.50"),
+                json!({"n": 1}),
+                json!("2026-01-02T03:04:05Z")
+            ]
+        );
+        let all = query(
+            &target,
+            Level::Read,
+            "SELECT * FROM orders",
+            &[],
+            &live::limits(),
+        )
+        .await
+        .unwrap();
         assert_eq!(all.rows.len(), 100);
         assert!(all.truncated);
         // The superuser reads as pg_read_all_data.
-        let who = query(&target, Level::Read, "SELECT current_user", &[], &live::limits()).await.unwrap();
+        let who = query(
+            &target,
+            Level::Read,
+            "SELECT current_user",
+            &[],
+            &live::limits(),
+        )
+        .await
+        .unwrap();
         assert_eq!(who.rows[0][0], json!("pg_read_all_data"));
     }
 
@@ -705,26 +771,56 @@ mod tests {
         setup().await;
         let target = live::target(Kind::Postgres);
         // sqlguard lets a WITH through; the read-only transaction stops it.
-        let error = query(&target, Level::Read, "WITH d AS (DELETE FROM orders RETURNING id) SELECT count(*) FROM d", &[], &live::limits()).await.unwrap_err();
+        let error = query(
+            &target,
+            Level::Read,
+            "WITH d AS (DELETE FROM orders RETURNING id) SELECT count(*) FROM d",
+            &[],
+            &live::limits(),
+        )
+        .await
+        .unwrap_err();
         assert!(error.contains("read-only"), "{error}");
         // Past lore's checks (called directly), the role and the
         // transaction still refuse what a superuser could do.
         let client = connect(&target, &live::limits()).await.unwrap();
         begin_read_only(&client, &live::limits()).await.unwrap();
-        let error = run(&client, "SELECT pg_read_file('/etc/hostname')", &[], &live::limits()).await.unwrap_err();
+        let error = run(
+            &client,
+            "SELECT pg_read_file('/etc/hostname')",
+            &[],
+            &live::limits(),
+        )
+        .await
+        .unwrap_err();
         assert!(error.contains("permission denied"), "{error}");
         let _ = client.batch_execute("ROLLBACK").await;
         let client = connect(&target, &live::limits()).await.unwrap();
         begin_read_only(&client, &live::limits()).await.unwrap();
-        let error = run(&client, "CREATE TABLE x (a int)", &[], &live::limits()).await.unwrap_err();
-        assert!(error.contains("read-only") || error.contains("permission denied"), "{error}");
+        let error = run(&client, "CREATE TABLE x (a int)", &[], &live::limits())
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("read-only") || error.contains("permission denied"),
+            "{error}"
+        );
         drop(client);
         // A multi-statement text is refused by the server's prepare as well.
         let client = connect(&target, &live::limits()).await.unwrap();
-        let error = run(&client, "SELECT 1; SELECT 2", &[], &live::limits()).await.unwrap_err();
+        let error = run(&client, "SELECT 1; SELECT 2", &[], &live::limits())
+            .await
+            .unwrap_err();
         assert!(error.contains("multiple commands"), "{error}");
         // The rows are all still there.
-        let count = query(&target, Level::Read, "SELECT count(*) FROM orders", &[], &live::limits()).await.unwrap();
+        let count = query(
+            &target,
+            Level::Read,
+            "SELECT count(*) FROM orders",
+            &[],
+            &live::limits(),
+        )
+        .await
+        .unwrap();
         assert_eq!(count.rows[0][0], json!(150));
     }
 
@@ -734,8 +830,13 @@ mod tests {
             return;
         }
         let target = live::target(Kind::Postgres);
-        let limits = Limits { timeout: std::time::Duration::from_secs(1), ..live::limits() };
-        let error = query(&target, Level::Read, "SELECT pg_sleep(5)", &[], &limits).await.unwrap_err();
+        let limits = Limits {
+            timeout: std::time::Duration::from_secs(1),
+            ..live::limits()
+        };
+        let error = query(&target, Level::Read, "SELECT pg_sleep(5)", &[], &limits)
+            .await
+            .unwrap_err();
         assert!(error.contains("statement timeout"), "{error}");
     }
 
@@ -747,11 +848,28 @@ mod tests {
         let _table = live::PG_TABLE.lock().await;
         setup().await;
         let target = live::target(Kind::Postgres);
-        let out = query(&target, Level::Write, "UPDATE orders SET item = $1 WHERE id = $2", &[json!("renamed"), json!(1)], &live::limits()).await.unwrap();
+        let out = query(
+            &target,
+            Level::Write,
+            "UPDATE orders SET item = $1 WHERE id = $2",
+            &[json!("renamed"), json!(1)],
+            &live::limits(),
+        )
+        .await
+        .unwrap();
         assert_eq!(out.affected, Some(1));
         let schema = schema(&target, None, None, &live::limits()).await.unwrap();
-        assert!(schema["tables"].as_array().unwrap().iter().any(|t| t["name"] == "public.orders"), "{schema}");
-        let table = super::schema(&target, None, Some("orders"), &live::limits()).await.unwrap();
+        assert!(
+            schema["tables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "public.orders"),
+            "{schema}"
+        );
+        let table = super::schema(&target, None, Some("orders"), &live::limits())
+            .await
+            .unwrap();
         assert_eq!(table["columns"][0]["name"], "id");
     }
 }

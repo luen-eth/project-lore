@@ -69,7 +69,12 @@ pub fn candidates(answer: &Value) -> Vec<Candidate> {
         }
         for (environment, holder) in holders {
             for (list, id_key, _) in KINDS {
-                for service in holder.get(*list).and_then(Value::as_array).into_iter().flatten() {
+                for service in holder
+                    .get(*list)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
                     let id = text(service, id_key);
                     if id.is_empty() || out.iter().any(|c: &Candidate| c.id == id) {
                         continue;
@@ -132,7 +137,11 @@ pub fn imported(kind: Kind, one: &Value) -> Result<Imported, String> {
             text(one, "databaseName"),
             String::new(),
         ),
-        Kind::Mongo => (text(one, "databaseUser"), String::new(), "admin".to_string()),
+        Kind::Mongo => (
+            text(one, "databaseUser"),
+            String::new(),
+            "admin".to_string(),
+        ),
         Kind::Redis => (String::new(), String::new(), String::new()),
     };
     Ok(Imported {
@@ -162,15 +171,31 @@ pub fn id_key(dokploy_kind: &str) -> Option<(&'static str, &'static str, Kind)> 
 /// A connection name from a Dokploy service: its app name, lowercased,
 /// made to fit `servers::check_name`.
 pub fn connection_name(candidate_name: &str, app_name: &str) -> String {
-    let base = if app_name.is_empty() { candidate_name } else { app_name };
+    let base = if app_name.is_empty() {
+        candidate_name
+    } else {
+        app_name
+    };
     let mut name: String = base
         .to_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
-    name = name.trim_start_matches(|c: char| !c.is_ascii_alphanumeric()).to_string();
+    name = name
+        .trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
+        .to_string();
     name.truncate(63);
-    if name.is_empty() { "dokploy-db".into() } else { name }
+    if name.is_empty() {
+        "dokploy-db".into()
+    } else {
+        name
+    }
 }
 
 /// A candidate as the page shows it (with what lore found about reaching
@@ -212,9 +237,27 @@ mod tests {
         let found = candidates(&answer);
         assert_eq!(found.len(), 3);
         let mongo = found.iter().find(|c| c.id == "m1").unwrap();
-        assert_eq!((mongo.dokploy_kind.as_str(), mongo.external_port, mongo.environment.as_str()), ("mongo", Some(27018), "production"));
-        assert_eq!(found.iter().find(|c| c.id == "pg1").unwrap().external_port, None);
-        assert_eq!(found.iter().find(|c| c.id == "r1").unwrap().server_id.as_deref(), Some("srv1"));
+        assert_eq!(
+            (
+                mongo.dokploy_kind.as_str(),
+                mongo.external_port,
+                mongo.environment.as_str()
+            ),
+            ("mongo", Some(27018), "production")
+        );
+        assert_eq!(
+            found.iter().find(|c| c.id == "pg1").unwrap().external_port,
+            None
+        );
+        assert_eq!(
+            found
+                .iter()
+                .find(|c| c.id == "r1")
+                .unwrap()
+                .server_id
+                .as_deref(),
+            Some("srv1")
+        );
     }
 
     #[test]
@@ -223,7 +266,10 @@ mod tests {
         let password = ["pw", "123456789"].join("-");
         let one = json!({ "appName": "shop-orders-x1", "databaseUser": "mongo", "databasePassword": password, "externalPort": 27018 });
         let mongo = imported(Kind::Mongo, &one).unwrap();
-        assert_eq!((mongo.username.as_str(), mongo.auth_database.as_str()), ("mongo", "admin"));
+        assert_eq!(
+            (mongo.username.as_str(), mongo.auth_database.as_str()),
+            ("mongo", "admin")
+        );
         assert!(!format!("{mongo:?}").contains("pw-123456789"));
         let pg = imported(Kind::Postgres, &json!({ "appName": "a", "databaseUser": "u", "databaseName": "d", "databasePassword": "p" })).unwrap();
         assert_eq!(pg.database, "d");

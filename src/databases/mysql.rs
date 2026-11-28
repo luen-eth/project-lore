@@ -81,26 +81,27 @@ pub async fn query(
             .map_err(describe)?;
     }
     let id = conn.id();
-    let answer = match tokio::time::timeout(limits.timeout, run(&mut conn, sql, params, limits)).await {
-        Ok(answer) => answer,
-        Err(_) => {
-            // The server's own limit may not apply (older servers, or a
-            // statement it does not cover): stop it from a second
-            // connection, so it does not run on after lore gave up.
-            let target = target.clone();
-            let limits = *limits;
-            tokio::spawn(async move {
-                if let Ok(mut killer) = connect(&target, &limits).await {
-                    let _ = killer.query_drop(format!("KILL QUERY {id}")).await;
-                    let _ = killer.disconnect().await;
-                }
-            });
-            return Err(format!(
-                "timeout: the query did not finish within {} s and was stopped",
-                limits.timeout.as_secs()
-            ));
-        }
-    };
+    let answer =
+        match tokio::time::timeout(limits.timeout, run(&mut conn, sql, params, limits)).await {
+            Ok(answer) => answer,
+            Err(_) => {
+                // The server's own limit may not apply (older servers, or a
+                // statement it does not cover): stop it from a second
+                // connection, so it does not run on after lore gave up.
+                let target = target.clone();
+                let limits = *limits;
+                tokio::spawn(async move {
+                    if let Ok(mut killer) = connect(&target, &limits).await {
+                        let _ = killer.query_drop(format!("KILL QUERY {id}")).await;
+                        let _ = killer.disconnect().await;
+                    }
+                });
+                return Err(format!(
+                    "timeout: the query did not finish within {} s and was stopped",
+                    limits.timeout.as_secs()
+                ));
+            }
+        };
     if level == Level::Read {
         let _ = conn.query_drop("ROLLBACK").await;
     }
@@ -122,7 +123,12 @@ fn param(value: &Value) -> MyValue {
     }
 }
 
-async fn run(conn: &mut Conn, sql: &str, params: &[Value], limits: &Limits) -> Result<Output, String> {
+async fn run(
+    conn: &mut Conn,
+    sql: &str,
+    params: &[Value],
+    limits: &Limits,
+) -> Result<Output, String> {
     let params = if params.is_empty() {
         Params::Empty
     } else {
@@ -197,7 +203,9 @@ fn cell(value: MyValue, ty: ColumnType, charset: u16) -> Value {
             if ty == ColumnType::MYSQL_TYPE_DATE {
                 json!(format!("{y:04}-{m:02}-{d:02}"))
             } else if us > 0 {
-                json!(format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}.{us:06}"))
+                json!(format!(
+                    "{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}.{us:06}"
+                ))
             } else {
                 json!(format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}"))
             }
@@ -247,7 +255,9 @@ async fn schema_in(
         let (schema, table) = match object.split_once('.') {
             Some((s, t)) => (s.to_string(), t.to_string()),
             None => (
-                database.clone().ok_or("name the database (`database`) or pass db.table")?,
+                database
+                    .clone()
+                    .ok_or("name the database (`database`) or pass db.table")?,
                 object.to_string(),
             ),
         };
@@ -322,21 +332,40 @@ mod tests {
 
     #[test]
     fn values_become_json() {
-        assert_eq!(cell(MyValue::Int(-3), ColumnType::MYSQL_TYPE_LONG, 33), json!(-3));
         assert_eq!(
-            cell(MyValue::Bytes(b"abc".to_vec()), ColumnType::MYSQL_TYPE_VAR_STRING, 45),
+            cell(MyValue::Int(-3), ColumnType::MYSQL_TYPE_LONG, 33),
+            json!(-3)
+        );
+        assert_eq!(
+            cell(
+                MyValue::Bytes(b"abc".to_vec()),
+                ColumnType::MYSQL_TYPE_VAR_STRING,
+                45
+            ),
             json!("abc")
         );
         assert_eq!(
-            cell(MyValue::Bytes(vec![0xde, 0xad]), ColumnType::MYSQL_TYPE_BLOB, 63),
+            cell(
+                MyValue::Bytes(vec![0xde, 0xad]),
+                ColumnType::MYSQL_TYPE_BLOB,
+                63
+            ),
             json!("\\xdead")
         );
         assert_eq!(
-            cell(MyValue::Date(2026, 11, 28, 0, 0, 0, 0), ColumnType::MYSQL_TYPE_DATE, 63),
+            cell(
+                MyValue::Date(2026, 11, 28, 0, 0, 0, 0),
+                ColumnType::MYSQL_TYPE_DATE,
+                63
+            ),
             json!("2026-11-28")
         );
         assert_eq!(
-            cell(MyValue::Bytes(b"{\"a\":1}".to_vec()), ColumnType::MYSQL_TYPE_JSON, 63),
+            cell(
+                MyValue::Bytes(b"{\"a\":1}".to_vec()),
+                ColumnType::MYSQL_TYPE_JSON,
+                63
+            ),
             json!({"a": 1})
         );
         assert_eq!(param(&json!(true)), MyValue::Int(1));
@@ -351,7 +380,9 @@ mod tests {
             "CREATE TABLE orders (id int PRIMARY KEY AUTO_INCREMENT, item varchar(50), price decimal(10,2), made date)",
             "INSERT INTO orders (item, price, made) VALUES ('a', 1.50, '2026-11-28'), ('b', 2.25, NULL)",
         ] {
-            query(&target, Level::Write, statement, &[], &live::limits()).await.unwrap();
+            query(&target, Level::Write, statement, &[], &live::limits())
+                .await
+                .unwrap();
         }
     }
 
@@ -363,20 +394,59 @@ mod tests {
         for kind in [Kind::Mysql, Kind::Mariadb] {
             setup(kind).await;
             let target = live::target(kind);
-            let out = query(&target, Level::Read, "SELECT id, item, price, made FROM orders WHERE id = ?", &[json!(1)], &live::limits()).await.unwrap();
-            assert_eq!(out.rows[0], vec![json!(1), json!("a"), json!("1.50"), json!("2026-11-28")], "{kind:?}");
+            let out = query(
+                &target,
+                Level::Read,
+                "SELECT id, item, price, made FROM orders WHERE id = ?",
+                &[json!(1)],
+                &live::limits(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                out.rows[0],
+                vec![json!(1), json!("a"), json!("1.50"), json!("2026-11-28")],
+                "{kind:?}"
+            );
             // Past lore's checks, the READ ONLY transaction refuses a write.
             let mut conn = connect(&target, &live::limits()).await.unwrap();
-            conn.query_drop("START TRANSACTION READ ONLY").await.unwrap();
-            let error = run(&mut conn, "INSERT INTO orders (item) VALUES ('x')", &[], &live::limits()).await.unwrap_err();
-            assert!(error.to_lowercase().contains("read only"), "{kind:?}: {error}");
+            conn.query_drop("START TRANSACTION READ ONLY")
+                .await
+                .unwrap();
+            let error = run(
+                &mut conn,
+                "INSERT INTO orders (item) VALUES ('x')",
+                &[],
+                &live::limits(),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error.to_lowercase().contains("read only"),
+                "{kind:?}: {error}"
+            );
             // One statement per prepared statement.
-            let error = run(&mut conn, "SELECT 1; SELECT 2", &[], &live::limits()).await.unwrap_err();
-            assert!(error.contains("syntax") || error.contains("1064"), "{kind:?}: {error}");
+            let error = run(&mut conn, "SELECT 1; SELECT 2", &[], &live::limits())
+                .await
+                .unwrap_err();
+            assert!(
+                error.contains("syntax") || error.contains("1064"),
+                "{kind:?}: {error}"
+            );
             drop(conn);
-            let schema = schema(&target, None, Some("orders"), &live::limits()).await.unwrap();
+            let schema = schema(&target, None, Some("orders"), &live::limits())
+                .await
+                .unwrap();
             assert_eq!(schema["columns"][0]["name"], "id", "{kind:?}");
-            let out = query(&target, Level::Write, "DELETE FROM orders WHERE id = ?", &[json!(2)], &live::limits()).await.unwrap();
+            let out = query(
+                &target,
+                Level::Write,
+                "DELETE FROM orders WHERE id = ?",
+                &[json!(2)],
+                &live::limits(),
+            )
+            .await
+            .unwrap();
             assert_eq!(out.affected, Some(1), "{kind:?}");
         }
     }

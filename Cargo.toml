@@ -17,6 +17,12 @@ base64 = "0.22"
 # already in the lock).
 chacha20poly1305 = { version = "0.10", features = ["stream"] }
 fastembed = "7"
+# Already built through fastembed (same features); named here to download
+# the models fastembed does not know (Bekko) into the same cache.
+hf-hub = { version = "0.5", default-features = false, features = ["ureq"] }
+# Already built; named here for malloc_trim, which gives the memory of an
+# unloaded embedding model back to the system.
+libc = "0.2"
 flate2 = "1"
 getrandom = "0.3"
 regex = "1"

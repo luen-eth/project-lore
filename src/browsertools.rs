@@ -493,7 +493,6 @@ mod tests {
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
-            0.5,
             Events::new(),
             12,
             None,
