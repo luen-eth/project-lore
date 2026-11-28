@@ -5,8 +5,9 @@
 //! control).
 //!
 //! Changing anything needs `agents` (the terminal's permission); anyone
-//! signed in reads the state, the allowlist and the log. Allowlist changes
-//! are not fresh-gated: the browser holds no credentials.
+//! signed in reads the state, the allowlist and the log. Adding an
+//! allowlist entry needs a recent sign-in (`FRESH_ROUTES`), as does giving
+//! an agent the browser; removing one does not (it only narrows).
 
 use super::*;
 use axum::extract::ws::{
@@ -292,17 +293,6 @@ struct AllowForm {
     note: String,
 }
 
-/// Checks an optional range: `None` when empty.
-fn cidr_field(text: &str, name: &str) -> Result<Option<crate::auth::Cidr>, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    crate::auth::Cidr::parse(text)
-        .map(Some)
-        .ok_or_else(|| format!("{name} must be a range like 203.0.113.7/32"))
-}
-
 async fn add_allow(
     State(admin): State<Arc<Admin>>,
     Extension(me): Extension<SignedIn>,
@@ -319,30 +309,10 @@ async fn add_allow(
         Ok(ports) => ports,
         Err(why) => return bad_request(&why),
     };
-    let resolve = match cidr_field(&form.resolve_cidr, "the resolve range") {
-        Ok(range) => range,
+    let (resolve, private) = match proxy::check_ranges(&form.resolve_cidr, &form.private_cidr) {
+        Ok(ranges) => ranges,
         Err(why) => return bad_request(&why),
     };
-    let private = match cidr_field(&form.private_cidr, "the private range") {
-        Ok(range) => range,
-        Err(why) => return bad_request(&why),
-    };
-    if let Some(range) = resolve
-        && !crate::runner::proxy::is_public(range.net())
-    {
-        return bad_request(
-            "the resolve range must be public; use the private range for a LAN host",
-        );
-    }
-    if let Some(range) = private {
-        let net = range.net();
-        if crate::runner::proxy::is_public(net) || net.is_loopback() || range.prefix() < 8 {
-            return bad_request(
-                "the private range must be a private network (10/8, 172.16/12, 192.168/16, fd00::/8), \
-                 at least a /8",
-            );
-        }
-    }
     if let Some(found) = browser
         .deny_list()
         .iter()

@@ -219,8 +219,9 @@
         target.removeEventListener("pointerup", end);
         target.removeEventListener("pointercancel", end);
         cancelAnimationFrame(frame);
-        if (!this.shown) return;
+        // Even when the window was hidden meanwhile: it may be shown again.
         this.root.classList.remove("moving");
+        if (!this.shown) return;
         this.place(latest);
         if (narrowScreen.matches) this.narrowH = latest.h;
         else this.geo = latest;

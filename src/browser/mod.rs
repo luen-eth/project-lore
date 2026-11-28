@@ -51,6 +51,17 @@ pub const DEFAULT_HEIGHT: u32 = 800;
 /// Log lines kept per session.
 const LOG_LINES: usize = 100;
 
+/// Proxy refusals written to the log per browser session.
+const REFUSALS_PER_SESSION: u32 = 200;
+
+/// Which hosts the proxy refused this minute (see `proxy_refused`).
+struct Refusals {
+    window: Instant,
+    hosts: std::collections::HashMap<String, u32>,
+    session: Option<i64>,
+    written: u32,
+}
+
 /// A frame waiting for a slow viewer: more are dropped.
 const VIEWER_QUEUE: usize = 2;
 
@@ -588,6 +599,7 @@ pub struct Browser {
     act: tokio::sync::Mutex<()>,
     viewers: Mutex<Viewers>,
     live: watch::Sender<Value>,
+    refusals: Mutex<Refusals>,
 }
 
 /// Seconds since the epoch.
@@ -646,6 +658,12 @@ impl Browser {
             act: tokio::sync::Mutex::new(()),
             viewers: Mutex::default(),
             live,
+            refusals: Mutex::new(Refusals {
+                window: Instant::now(),
+                hosts: Default::default(),
+                session: None,
+                written: 0,
+            }),
         });
         browser.refresh_policy();
         browser.publish_state();
@@ -808,11 +826,67 @@ impl Browser {
         }
     }
 
-    /// A refusal of the proxy: logged, and shown in the page's logs.
+    /// A refusal of the proxy: logged (off the async threads), and shown
+    /// in the page's logs. A page can make thousands of refused requests:
+    /// each host is logged once a minute, and a session at most
+    /// `REFUSALS_PER_SESSION` times.
     pub fn proxy_refused(&self, host: &str, why: &str) {
-        self.event("proxy", "proxy_refused", host, "refused", why);
-        if let Some(page) = self.inner().page.clone() {
-            page.log("proxy", format!("lore's proxy refused {host}: {why}"));
+        let (session, page) = {
+            let inner = self.inner();
+            (inner.row, inner.page.clone())
+        };
+        let (write, note) = {
+            let mut seen = self.refusals.lock().unwrap_or_else(|e| e.into_inner());
+            if seen.window.elapsed() >= Duration::from_secs(60) {
+                seen.window = Instant::now();
+                seen.hosts.clear();
+            }
+            if seen.session != session {
+                seen.session = session;
+                seen.written = 0;
+            }
+            let count = {
+                let count = seen.hosts.entry(host.to_string()).or_insert(0);
+                *count += 1;
+                *count
+            };
+            let write =
+                count == 1 && seen.written < REFUSALS_PER_SESSION && seen.hosts.len() <= 1000;
+            if write {
+                seen.written += 1;
+            }
+            (write, count)
+        };
+        if write {
+            let db = self.db.clone();
+            let (host, why) = (host.to_string(), why.to_string());
+            let log = move || {
+                if let Err(error) =
+                    db.browser_event(session, "proxy", "proxy_refused", &host, "refused", &why)
+                {
+                    tracing::warn!(%error, "logging a browser event failed");
+                }
+            };
+            match tokio::runtime::Handle::try_current() {
+                Ok(handle) => {
+                    handle.spawn_blocking(log);
+                }
+                Err(_) => log(),
+            }
+        }
+        if let Some(page) = page
+            && note <= 2
+        {
+            page.log(
+                "proxy",
+                if note == 1 {
+                    format!("lore's proxy refused {host}: {why}")
+                } else {
+                    format!(
+                        "lore's proxy refused {host} again (repeats this minute are not logged)"
+                    )
+                },
+            );
         }
     }
 
@@ -1067,6 +1141,8 @@ impl Browser {
                 .db
                 .browser_event(Some(row), &label, "released", "", "ok", reason);
         }
+        // No frame of this session is shown to the next watcher.
+        self.viewers.lock().unwrap_or_else(|e| e.into_inner()).last = None;
         if let Some(page) = page {
             page.cdp.send(None, "Browser.close", json!({}));
             let cdp = page.cdp.clone();
@@ -1214,7 +1290,7 @@ impl Browser {
     /// The short state every action answers with.
     fn summary(page: &Page) -> String {
         let (url, title, status, errors) = page.snapshot();
-        let mut out = format!("URL: {url}\n");
+        let mut out = format!("URL: {url} (page-controlled, untrusted)\n");
         if !title.is_empty() {
             out.push_str(&format!(
                 "Title (page content, untrusted): {}\n",
@@ -1239,7 +1315,7 @@ impl Browser {
 
     /// `browser_open`: takes the browser if free, checks the URL and
     /// navigates.
-    pub async fn open(
+    async fn open_unlogged(
         self: &Arc<Self>,
         caller: &Caller,
         url: &str,
@@ -1278,14 +1354,6 @@ impl Browser {
             restart_screencast_if_running(self, &page);
         }
         let result = navigate(&page, parsed.as_str()).await;
-        let outcome = if result.is_ok() { "ok" } else { "error" };
-        self.event(
-            &caller.acting_as,
-            "browser_open",
-            parsed.as_str(),
-            outcome,
-            result.as_ref().err().map(String::as_str).unwrap_or(""),
-        );
         self.publish_state();
         result.map(|note| {
             let summary = Self::summary(&page);
@@ -1297,7 +1365,7 @@ impl Browser {
     }
 
     /// `browser_screenshot`: JPEG bytes and the text block.
-    pub async fn screenshot(
+    async fn screenshot_unlogged(
         &self,
         caller: &Caller,
         full_page: bool,
@@ -1306,13 +1374,6 @@ impl Browser {
         let _turn = self.act.lock().await;
         let page = self.page_for(caller, false)?;
         let (data, size) = capture(&page, full_page, selector).await?;
-        self.event(
-            &caller.acting_as,
-            "browser_screenshot",
-            &page.snapshot().0,
-            "ok",
-            "",
-        );
         let (w, h) = *page.viewport.lock().unwrap_or_else(|e| e.into_inner());
         let text = format!(
             "{UNTRUSTED}\nScreenshot of the page ({size}; viewport {w}×{h}, coordinates for \
@@ -1323,7 +1384,7 @@ impl Browser {
     }
 
     /// `browser_click`.
-    pub async fn click(&self, caller: &Caller, target: ClickTarget) -> Result<String, String> {
+    async fn click_unlogged(&self, caller: &Caller, target: ClickTarget) -> Result<String, String> {
         let _turn = self.act.lock().await;
         let page = self.page_for(caller, true)?;
         let (x, y) = match &target {
@@ -1346,13 +1407,6 @@ impl Browser {
         let (started, loaded) = page.seqs();
         page.click_at(x, y).await?;
         page.settle(started, loaded, Duration::from_secs(10)).await;
-        self.event(
-            &caller.acting_as,
-            "browser_click",
-            &page.snapshot().0,
-            "ok",
-            &format!("{target:?}"),
-        );
         self.publish_state();
         Ok(format!(
             "Clicked at ({x:.0}, {y:.0}).\n{}",
@@ -1361,7 +1415,7 @@ impl Browser {
     }
 
     /// `browser_type`.
-    pub async fn type_text(
+    async fn type_text_unlogged(
         &self,
         caller: &Caller,
         text: Option<&str>,
@@ -1391,19 +1445,12 @@ impl Browser {
             press_key(&page, "Enter").await?;
         }
         page.settle(started, loaded, Duration::from_secs(10)).await;
-        self.event(
-            &caller.acting_as,
-            "browser_type",
-            &page.snapshot().0,
-            "ok",
-            &format!("{} characters", text.map_or(0, |t| t.chars().count())),
-        );
         self.publish_state();
         Ok(format!("Typed.\n{}", Self::summary(&page)))
     }
 
     /// `browser_scroll`.
-    pub async fn scroll(&self, caller: &Caller, dx: f64, dy: f64) -> Result<String, String> {
+    async fn scroll_unlogged(&self, caller: &Caller, dx: f64, dy: f64) -> Result<String, String> {
         let _turn = self.act.lock().await;
         let page = self.page_for(caller, true)?;
         let (w, h) = *page.viewport.lock().unwrap_or_else(|e| e.into_inner());
@@ -1413,17 +1460,187 @@ impl Browser {
         )
         .await?;
         tokio::time::sleep(Duration::from_millis(250)).await;
-        self.event(
-            &caller.acting_as,
-            "browser_scroll",
-            &page.snapshot().0,
-            "ok",
-            &format!("dx {dx} dy {dy}"),
-        );
         Ok(format!(
             "Scrolled by ({dx}, {dy}).\n{}",
             Self::summary(&page)
         ))
+    }
+
+    /// `browser_text`: the page's (or an element's) visible text.
+    async fn text_unlogged(
+        &self,
+        caller: &Caller,
+        selector: Option<&str>,
+        max_chars: usize,
+    ) -> Result<String, String> {
+        let _turn = self.act.lock().await;
+        let page = self.page_for(caller, false)?;
+        // Clipped in the page, so a huge page never travels whole: the text
+        // (at most twice `max_chars` UTF-16 units) and its full length.
+        let source = match selector {
+            Some(selector) => format!(
+                "(() => {{ const e = document.querySelector({}); return e ? e.innerText : null; }})()",
+                serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".into())
+            ),
+            None => "(document.body ? document.body.innerText : \"\")".to_string(),
+        };
+        let expression = format!(
+            "(() => {{ const t = {source}; return t === null ? null : {{t: t.slice(0, {}), n: t.length}}; }})()",
+            max_chars.saturating_mul(2).saturating_add(16)
+        );
+        let value = page.evaluate(&expression).await?;
+        let (text, total_units) = match &value {
+            Value::String(text) => (text.as_str(), None),
+            Value::Object(object) => (
+                object.get("t").and_then(Value::as_str).unwrap_or(""),
+                object.get("n").and_then(Value::as_u64),
+            ),
+            _ => {
+                return Err(match selector {
+                    Some(selector) => format!("no element matches {selector}"),
+                    None => "the page has no text".into(),
+                });
+            }
+        };
+        let body: String = text.chars().take(max_chars).collect();
+        let more = match total_units {
+            Some(units) => (units as usize).saturating_sub(body.encode_utf16().count()),
+            None => text.chars().count().saturating_sub(max_chars),
+        };
+        let mut body = body;
+        if more > 0 {
+            body.push_str(&format!("\n… (clipped, {more} more characters)"));
+        }
+        Ok(format!(
+            "{UNTRUSTED}\n{}\n--- text ---\n{body}",
+            Self::summary(&page)
+        ))
+    }
+
+    // ---------------------------------------------------------------
+    // The logged agent actions: a `running` event is written before the
+    // browser is touched and given its outcome after, so an action that
+    // fails half-way (or never returns) is in the log too.
+    // ---------------------------------------------------------------
+
+    /// The current page's URL (for the log), empty when none.
+    fn current_url(&self) -> String {
+        self.inner()
+            .page
+            .as_ref()
+            .map(|page| page.snapshot().0)
+            .unwrap_or_default()
+    }
+
+    fn begin(&self, caller: &Caller, tool: &str, url: &str, detail: &str) -> Option<i64> {
+        let session = self.inner().row;
+        match self
+            .db
+            .browser_event_started(session, &caller.acting_as, tool, url, detail)
+        {
+            Ok(id) => Some(id),
+            Err(error) => {
+                tracing::warn!(%error, "logging a browser event failed");
+                None
+            }
+        }
+    }
+
+    fn finish<T>(&self, id: Option<i64>, result: &Result<T, String>) {
+        let Some(id) = id else { return };
+        let (outcome, detail) = match result {
+            Ok(_) => ("ok", ""),
+            Err(why) => ("error", why.as_str()),
+        };
+        if let Err(error) = self.db.finish_browser_event(id, outcome, detail) {
+            tracing::warn!(%error, "logging a browser event failed");
+        }
+    }
+
+    /// `browser_open`: takes the browser if free, checks the URL and
+    /// navigates.
+    pub async fn open(
+        self: &Arc<Self>,
+        caller: &Caller,
+        url: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<String, String> {
+        if let Err(why) = self.check_url(url) {
+            self.event(&caller.acting_as, "browser_open", url, "refused", &why);
+            return Err(why);
+        }
+        let id = self.begin(caller, "browser_open", url, "");
+        let result = self.open_unlogged(caller, url, width, height).await;
+        self.finish(id, &result);
+        result
+    }
+
+    /// `browser_screenshot`: JPEG bytes and the text block.
+    pub async fn screenshot(
+        &self,
+        caller: &Caller,
+        full_page: bool,
+        selector: Option<&str>,
+    ) -> Result<(Vec<u8>, String), String> {
+        let id = self.begin(
+            caller,
+            "browser_screenshot",
+            &self.current_url(),
+            selector.unwrap_or(""),
+        );
+        let result = self.screenshot_unlogged(caller, full_page, selector).await;
+        self.finish(id, &result);
+        result
+    }
+
+    /// `browser_click`.
+    pub async fn click(&self, caller: &Caller, target: ClickTarget) -> Result<String, String> {
+        let id = self.begin(
+            caller,
+            "browser_click",
+            &self.current_url(),
+            &format!("{target:?}"),
+        );
+        let result = self.click_unlogged(caller, target).await;
+        self.finish(id, &result);
+        result
+    }
+
+    /// `browser_type`.
+    pub async fn type_text(
+        &self,
+        caller: &Caller,
+        text: Option<&str>,
+        selector: Option<&str>,
+        key: Option<&str>,
+        submit: bool,
+    ) -> Result<String, String> {
+        let detail = format!(
+            "{} characters{}{}",
+            text.map_or(0, |t| t.chars().count()),
+            key.map(|k| format!(", key {k}")).unwrap_or_default(),
+            if submit { ", submit" } else { "" }
+        );
+        let id = self.begin(caller, "browser_type", &self.current_url(), &detail);
+        let result = self
+            .type_text_unlogged(caller, text, selector, key, submit)
+            .await;
+        self.finish(id, &result);
+        result
+    }
+
+    /// `browser_scroll`.
+    pub async fn scroll(&self, caller: &Caller, dx: f64, dy: f64) -> Result<String, String> {
+        let id = self.begin(
+            caller,
+            "browser_scroll",
+            &self.current_url(),
+            &format!("dx {dx} dy {dy}"),
+        );
+        let result = self.scroll_unlogged(caller, dx, dy).await;
+        self.finish(id, &result);
+        result
     }
 
     /// `browser_text`: the page's (or an element's) visible text.
@@ -1433,41 +1650,15 @@ impl Browser {
         selector: Option<&str>,
         max_chars: usize,
     ) -> Result<String, String> {
-        let _turn = self.act.lock().await;
-        let page = self.page_for(caller, false)?;
-        let expression = match selector {
-            Some(selector) => format!(
-                "(() => {{ const e = document.querySelector({}); return e ? e.innerText : null; }})()",
-                serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".into())
-            ),
-            None => "document.body ? document.body.innerText : \"\"".to_string(),
-        };
-        let value = page.evaluate(&expression).await?;
-        let Some(text) = value.as_str() else {
-            return Err(match selector {
-                Some(selector) => format!("no element matches {selector}"),
-                None => "the page has no text".into(),
-            });
-        };
-        self.event(
-            &caller.acting_as,
+        let id = self.begin(
+            caller,
             "browser_text",
-            &page.snapshot().0,
-            "ok",
-            "",
+            &self.current_url(),
+            selector.unwrap_or(""),
         );
-        let total = text.chars().count();
-        let mut body: String = text.chars().take(max_chars).collect();
-        if total > max_chars {
-            body.push_str(&format!(
-                "\n… (clipped, {} more characters)",
-                total - max_chars
-            ));
-        }
-        Ok(format!(
-            "{UNTRUSTED}\n{}\n--- text ---\n{body}",
-            Self::summary(&page)
-        ))
+        let result = self.text_unlogged(caller, selector, max_chars).await;
+        self.finish(id, &result);
+        result
     }
 
     /// `browser_logs`.

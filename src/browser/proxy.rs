@@ -156,7 +156,8 @@ pub fn normalize_host(host: &str) -> String {
 
 /// Whether `host` (normalised) is a plausible DNS name.
 fn is_name(host: &str) -> bool {
-    !host.is_empty()
+    !numeric_tail(host)
+        && !host.is_empty()
         && host.len() <= 253
         && host.parse::<IpAddr>().is_err()
         && host
@@ -165,6 +166,67 @@ fn is_name(host: &str) -> bool {
         && host
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+}
+
+/// Whether the last label is all digits (`0177.0.0.1`, `2130706433`):
+/// what resolvers may read as an address, never a host name.
+fn numeric_tail(host: &str) -> bool {
+    host.rsplit('.')
+        .next()
+        .is_some_and(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The ranges of an entry as the page and a backup import accept them:
+/// a resolve range must be public, a private range private (not
+/// loopback, at least a /8).
+pub fn check_ranges(resolve: &str, private: &str) -> Result<(Option<Cidr>, Option<Cidr>), String> {
+    let field = |text: &str, name: &str| -> Result<Option<Cidr>, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        Cidr::parse(text)
+            .map(Some)
+            .ok_or_else(|| format!("{name} must be a range like 203.0.113.7/32"))
+    };
+    let resolve = field(resolve, "the resolve range")?;
+    let private = field(private, "the private range")?;
+    if let Some(range) = resolve
+        && !is_public(range.net())
+    {
+        return Err(
+            "the resolve range must be public; use the private range for a LAN host".into(),
+        );
+    }
+    if let Some(range) = private {
+        let net = range.net();
+        if is_public(net) || net.is_loopback() || range.prefix() < 8 {
+            return Err(
+                "the private range must be a private network (10/8, 172.16/12, \
+                 192.168/16, fd00::/8), at least a /8"
+                    .into(),
+            );
+        }
+    }
+    Ok((resolve, private))
+}
+
+/// One stored entry checked as the page checks a new one (a backup
+/// import goes through this): the normalised pattern, ports and ranges.
+pub fn validate_entry(
+    pattern: &str,
+    ports: &str,
+    resolve: &str,
+    private: &str,
+) -> Result<(String, String, Option<Cidr>, Option<Cidr>), String> {
+    let pattern = validate_pattern(pattern)?;
+    let ports = parse_ports(ports)?
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let (resolve, private) = check_ranges(resolve, private)?;
+    Ok((pattern, ports, resolve, private))
 }
 
 /// Whether a pattern (normalised) matches a host name (normalised).
@@ -269,7 +331,7 @@ impl Policy {
     /// or the refusal.
     pub fn check_name(&self, host: &str, port: u16) -> Result<&AllowEntry, Refusal> {
         let host = normalize_host(host);
-        if host.parse::<IpAddr>().is_ok() {
+        if host.parse::<IpAddr>().is_ok() || numeric_tail(&host) {
             return Err(Refusal::Address { host });
         }
         if !is_name(&host) {
@@ -543,14 +605,30 @@ async fn handle(
         client
             .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
             .await?;
-        if head.len() > end {
-            upstream.write_all(&head[end..]).await?;
-        }
+        // The tunnel must speak to the host it was opened for: the TLS
+        // ClientHello's SNI (or a plain request's Host) must name it, so
+        // an allowed host's address cannot carry another site's traffic.
+        let first = match tunnel_names_host(&mut client, &head[end..], &host, &entry).await {
+            Ok(first) => first,
+            Err(why) => {
+                refuse(Refusal::Resolves {
+                    host: normalize_host(&host),
+                    why,
+                });
+                return Ok(());
+            }
+        };
+        upstream.write_all(&first).await?;
         return relay(client, upstream, idle).await;
     }
     // Plain HTTP: one request, rewritten to origin form, without the
     // proxy's own headers, on a connection closed after the answer.
-    let request = rewrite_request(&text, method, &path);
+    let authority = if port == 80 {
+        normalize_host(&host)
+    } else {
+        format!("{}:{port}", normalize_host(&host))
+    };
+    let request = rewrite_request(&text, method, &path, &authority);
     upstream.write_all(request.as_bytes()).await?;
     if head.len() > end {
         upstream.write_all(&head[end..]).await?;
@@ -572,6 +650,126 @@ async fn handle(
     relay(client, upstream, idle).await
 }
 
+/// The largest TLS record a ClientHello is read from.
+const CLIENT_HELLO_MAX: usize = 5 + 16 * 1024;
+
+/// Reads the start of a tunnel (after `already`, what came with the
+/// CONNECT head) and checks that it names `host`: a TLS ClientHello's
+/// server name, or a plain request's Host (a `ws://` upgrade). A
+/// ClientHello without a server name is accepted only for an entry that
+/// is an exact name (it can reach that one name only); anything else is
+/// refused. The bytes read, to send on.
+async fn tunnel_names_host(
+    client: &mut TcpStream,
+    already: &[u8],
+    host: &str,
+    entry: &AllowEntry,
+) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncReadExt;
+    let want = normalize_host(host);
+    let mut buffer = already.to_vec();
+    let mut chunk = [0u8; 4096];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(&first) = buffer.first() {
+            if first == 0x16 {
+                if buffer.len() >= 5 {
+                    let length = usize::from(u16::from_be_bytes([buffer[3], buffer[4]]));
+                    if 5 + length > CLIENT_HELLO_MAX {
+                        return Err("the TLS record is too large".into());
+                    }
+                    if buffer.len() >= 5 + length {
+                        return match client_hello_sni(&buffer[5..5 + length]) {
+                            Some(name) if normalize_host(&name) == want => Ok(buffer),
+                            Some(name) => Err(format!(
+                                "the TLS connection names {} instead",
+                                name.chars().take(100).collect::<String>()
+                            )),
+                            None if !entry.pattern.starts_with(['.', '*']) => Ok(buffer),
+                            None => Err("the TLS connection names no server; an entry with \
+                                 `.` or `*` needs one"
+                                .into()),
+                        };
+                    }
+                }
+            } else if let Some(end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buffer[..end]).into_owned();
+                let named = head.split("\r\n").skip(1).find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("host")
+                        .then(|| value.trim().to_string())
+                });
+                let named =
+                    named.map(|value| split_authority(&value, 80).map(|(h, _)| normalize_host(&h)));
+                return match named {
+                    Some(Some(name)) if name == want => Ok(buffer),
+                    _ => Err("the request in the tunnel names another host".into()),
+                };
+            } else if buffer.len() > HEAD_BYTES {
+                return Err("the tunnel's first request is too large".into());
+            }
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let n = tokio::time::timeout(left, client.read(&mut chunk))
+            .await
+            .map_err(|_| "the tunnel sent nothing in time".to_string())?
+            .map_err(|error| error.to_string())?;
+        if n == 0 {
+            return Err("the tunnel closed before it named a host".into());
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// The server name (SNI) of a TLS handshake record's ClientHello, if it
+/// has one.
+fn client_hello_sni(record: &[u8]) -> Option<String> {
+    let mut at = 0usize;
+    let take = |at: &mut usize, n: usize| -> Option<&[u8]> {
+        let slice = record.get(*at..*at + n)?;
+        *at += n;
+        Some(slice)
+    };
+    if take(&mut at, 1)? != [0x01] {
+        return None;
+    }
+    take(&mut at, 3)?; // handshake length
+    take(&mut at, 2 + 32)?; // version, random
+    let session = usize::from(take(&mut at, 1)?[0]);
+    take(&mut at, session)?;
+    let suites = take(&mut at, 2)?;
+    take(
+        &mut at,
+        usize::from(u16::from_be_bytes([suites[0], suites[1]])),
+    )?;
+    let compression = usize::from(take(&mut at, 1)?[0]);
+    take(&mut at, compression)?;
+    let total = take(&mut at, 2)?;
+    let end = at + usize::from(u16::from_be_bytes([total[0], total[1]]));
+    while at + 4 <= end {
+        let kind = take(&mut at, 2)?;
+        let length = take(&mut at, 2)?;
+        let length = usize::from(u16::from_be_bytes([length[0], length[1]]));
+        let body = take(&mut at, length)?;
+        if kind == [0, 0] {
+            // server_name_list: length(2), then name_type(1) length(2) name.
+            let mut i = 2;
+            while i + 3 <= body.len() {
+                let name_type = body[i];
+                let len = usize::from(u16::from_be_bytes([body[i + 1], body[i + 2]]));
+                let name = body.get(i + 3..i + 3 + len)?;
+                if name_type == 0 {
+                    return String::from_utf8(name.to_vec()).ok();
+                }
+                i += 3 + len;
+            }
+            return None;
+        }
+    }
+    None
+}
+
 /// Whether a header line is one of the hop-by-hop headers lore replaces.
 fn hop_header(line: &str) -> bool {
     let name = line
@@ -583,10 +781,14 @@ fn hop_header(line: &str) -> bool {
 
 /// A forwarded request's head: origin-form target, `Proxy-*`,
 /// `Connection` and `Keep-Alive` dropped, `Connection: close` added.
-fn rewrite_request(head: &str, method: &str, path: &str) -> String {
-    let mut out = format!("{method} {path} HTTP/1.1\r\n");
+fn rewrite_request(head: &str, method: &str, path: &str, authority: &str) -> String {
+    // The Host is the checked target's, whatever the request said.
+    let mut out = format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\n");
     for line in head.split("\r\n").skip(1) {
-        if line.is_empty() || hop_header(line) {
+        let is_host = line
+            .split_once(':')
+            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("host"));
+        if line.is_empty() || hop_header(line) || is_host {
             continue;
         }
         out.push_str(line);
@@ -858,7 +1060,7 @@ mod tests {
         let reply = ask(
             proxy.addr,
             &format!(
-                "GET http://localhost:{port}/a/b?c=1 HTTP/1.1\r\nHost: localhost:{port}\r\n\
+                "GET http://localhost:{port}/a/b?c=1 HTTP/1.1\r\nHost: evil.test\r\n\
                  Proxy-Authorization: Basic eDp5\r\nProxy-Connection: keep-alive\r\n\
                  Connection: keep-alive\r\nAccept: */*\r\n\r\n"
             ),
@@ -873,7 +1075,12 @@ mod tests {
         );
         let seen = server.await.unwrap();
         assert!(seen.starts_with("GET /a/b?c=1 HTTP/1.1\r\n"), "{seen}");
-        assert!(seen.contains("Host: localhost:"), "{seen}");
+        // The Host is the checked target's, not what the request said.
+        assert!(
+            seen.contains(&format!("Host: localhost:{port}\r\n")),
+            "{seen}"
+        );
+        assert!(!seen.contains("evil.test"), "{seen}");
         assert!(seen.contains("Accept: */*"), "{seen}");
         assert!(seen.contains("Connection: close"), "{seen}");
         let lower = seen.to_ascii_lowercase();
@@ -934,5 +1141,112 @@ mod tests {
             ""
         );
         assert!(proxy.refused.lock().unwrap().is_empty());
+    }
+
+    /// A minimal TLS ClientHello record naming `name` (none when empty).
+    fn client_hello(name: &str) -> Vec<u8> {
+        let mut ext = Vec::new();
+        if !name.is_empty() {
+            let n = name.len() as u16;
+            ext.extend_from_slice(&[0, 0]);
+            ext.extend_from_slice(&(n + 5).to_be_bytes());
+            ext.extend_from_slice(&(n + 3).to_be_bytes());
+            ext.push(0);
+            ext.extend_from_slice(&n.to_be_bytes());
+            ext.extend_from_slice(name.as_bytes());
+        }
+        let mut body = vec![3, 3];
+        body.extend_from_slice(&[0u8; 32]);
+        body.extend_from_slice(&[0, 0, 2, 0x13, 0x01, 1, 0]);
+        body.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+        body.extend_from_slice(&ext);
+        let mut hello = vec![1];
+        hello.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        hello.extend_from_slice(&body);
+        let mut record = vec![0x16, 3, 1];
+        record.extend_from_slice(&(hello.len() as u16).to_be_bytes());
+        record.extend_from_slice(&hello);
+        record
+    }
+
+    /// Review L3: a tunnel must name the host it was opened for.
+    #[tokio::test]
+    async fn a_tunnel_must_name_its_host() {
+        assert_eq!(
+            client_hello_sni(&client_hello("Shop.test")[5..]).as_deref(),
+            Some("Shop.test")
+        );
+        assert_eq!(client_hello_sni(&client_hello("")[5..]), None);
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = echo.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 4096];
+                    while let Ok(n) = socket.read(&mut buffer).await {
+                        if n == 0 || socket.write_all(&buffer[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let mut policy = local_policy(port);
+        let mut wild = entry(".localhost");
+        wild.ports = vec![port];
+        policy.allow.push(wild);
+        let proxy = start(policy).await;
+        let tunnel = |host: &'static str, first: Vec<u8>| async move {
+            let mut stream = TcpStream::connect(proxy.addr).await.unwrap();
+            stream
+                .write_all(format!("CONNECT {host}:{port} HTTP/1.1\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut reply = [0u8; 64];
+            let n = stream.read(&mut reply).await.unwrap();
+            assert!(String::from_utf8_lossy(&reply[..n]).starts_with("HTTP/1.1 200"));
+            stream.write_all(&first).await.unwrap();
+            let mut echoed = vec![0u8; first.len()];
+            tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut echoed))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|_| echoed == first)
+                .unwrap_or(false)
+        };
+        assert!(tunnel("localhost", client_hello("localhost")).await);
+        assert!(!tunnel("localhost", client_hello("evil.test")).await);
+        // No server name: only for an exact entry.
+        assert!(tunnel("localhost", client_hello("")).await);
+        assert!(!tunnel("a.localhost", client_hello("")).await);
+        assert!(tunnel("a.localhost", client_hello("a.localhost")).await);
+        // A plain request in the tunnel (ws://) must name the host too.
+        assert!(
+            tunnel(
+                "localhost",
+                b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec()
+            )
+            .await
+        );
+        assert!(
+            !tunnel(
+                "localhost",
+                b"GET / HTTP/1.1\r\nHost: evil.test\r\n\r\n".to_vec()
+            )
+            .await
+        );
+        assert!(
+            proxy
+                .refused
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|h| h.contains("localhost"))
+                .count()
+                >= 3
+        );
     }
 }

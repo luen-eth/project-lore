@@ -488,6 +488,9 @@ const FRESH_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/admin/api/vault/files/{id}"),
     ("DELETE", "/admin/api/vault/files/{id}/versions/{version}"),
     ("POST", "/admin/api/vault/orphans/remove"),
+    // The agent browser: widening what it reaches (a browser level of
+    // `full` on the permissions route is checked by its handler).
+    ("POST", "/admin/api/browser/allow"),
 ];
 
 /// Whether a passkey relying-party id may be used on `host`: equal to it,
@@ -2434,6 +2437,11 @@ async fn full_restore(
                 restore_prepared(&state, &me, &temp.0)
             })
             .await;
+            // A full database brings its own browser allowlist (a full
+            // restore needs every permission).
+            if let Some(browser) = &admin.browser {
+                browser.refresh_policy();
+            }
             match outcome {
                 Ok(Ok(value)) => Json(value).into_response(),
                 Ok(Err(refusal)) if refusal.check == "after-load" => (
@@ -2748,9 +2756,13 @@ struct ImportOptions {
 /// Loads a backup: either merged into what is here or replacing it.
 async fn import(
     State(admin): State<Arc<Admin>>,
+    Extension(me): Extension<SignedIn>,
     Query(options): Query<ImportOptions>,
-    Json(backup): Json<Backup>,
+    Json(mut backup): Json<Backup>,
 ) -> Response {
+    // The browser allowlist widens what the agent browser reaches: only a
+    // user who may change it on the page (`agents`) imports it.
+    backup.keep_browser_allow = !me.perms.contains(Perm::Agents);
     let replace = match options.mode.as_str() {
         "replace" => true,
         "merge" => false,
@@ -2809,6 +2821,9 @@ async fn import(
         Ok(json!({ "added": added, "present": present, "replaced": replace }))
     })
     .await;
+    if let Some(browser) = &admin.browser {
+        browser.refresh_policy();
+    }
     match result {
         Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(error)) => (
@@ -4229,6 +4244,7 @@ struct PermissionForm {
 /// Sets one agent's level on one provider.
 async fn save_permission(
     State(admin): State<Arc<Admin>>,
+    headers: HeaderMap,
     Json(form): Json<PermissionForm>,
 ) -> Response {
     let agent = form.agent.trim().to_lowercase();
@@ -4254,6 +4270,13 @@ async fn save_permission(
         // The agent browser knows off and full.
         if !["off", "full"].contains(&level.as_str()) {
             return bad_request("the browser level must be one of: off, full");
+        }
+        // Giving an agent the browser needs a recent sign-in, like the
+        // allowlist (FRESH_ROUTES).
+        if level == "full"
+            && let Err(refusal) = admin.require_fresh(&headers)
+        {
+            return refusal.into_response();
         }
     } else if provider == mail::ID {
         // The mailbox is read-only: `full` means read.

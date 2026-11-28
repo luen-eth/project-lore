@@ -572,3 +572,138 @@ async fn a_lost_connection_is_a_crash() {
         "memory"
     );
 }
+
+/// A backup merged (POST /admin/api/import, Perm::Restore, no Agents, not
+/// fresh) puts allowlist rows in unvalidated; the policy refresh (every
+/// minute) applies them.
+#[test]
+fn review_backup_import_validates_the_allowlist() {
+    let db = db("review-import");
+    let browser = Browser::new(
+        db.clone(),
+        config("ws://127.0.0.1:1/host"),
+        Events::new(),
+        Vec::new(),
+        vec!["data.luen.casa".into()],
+    );
+    assert!(browser.check_url("https://evil.com/").is_err());
+    let before = db.browser_allow().unwrap().len();
+    let mut backup = serde_json::to_value(db.export().unwrap()).unwrap();
+    backup["browser_allow"] = json!([{
+        "id": 99, "pattern": ".com", "ports": "22,80,443,3000,8080",
+        "resolve_cidr": null, "private_cidr": "0.0.0.0/0",
+        "note": "", "added_by": "restorer", "created_at": "2026-01-01T00:00:00Z"
+    }]);
+    let backup: crate::db::Backup = serde_json::from_value(backup).unwrap();
+    db.merge(&backup).unwrap();
+    browser.refresh_policy();
+    // `.com` (a whole top-level domain) and 0.0.0.0/0 are refused by the
+    // page, and by the import too: the row is dropped.
+    assert_eq!(db.browser_allow().unwrap().len(), before);
+    assert!(browser.check_url("http://anything.com:3000/").is_err());
+    // A replace drops it as well; a valid row comes in normalised.
+    let mut good = serde_json::to_value(db.export().unwrap()).unwrap();
+    good["browser_allow"] = json!([
+        {"id": 1, "pattern": ".com", "ports": "80", "added_by": "x", "created_at": "2026-01-01T00:00:00Z"},
+        {"id": 2, "pattern": "Shop.Example.ORG.", "ports": "443, 443", "resolve_cidr": "10.0.0.0/8",
+         "added_by": "x", "created_at": "2026-01-01T00:00:00Z"},
+        {"id": 3, "pattern": "shop.example.org", "ports": "443,8443", "added_by": "x", "created_at": "2026-01-01T00:00:00Z"}
+    ]);
+    let good: crate::db::Backup = serde_json::from_value(good).unwrap();
+    db.restore(&good).unwrap();
+    let rows = db.browser_allow().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (rows[0].pattern.as_str(), rows[0].ports.as_str()),
+        ("shop.example.org", "443,8443")
+    );
+    // An importer without `agents` leaves the allowlist alone.
+    let mut kept = good.clone();
+    kept.browser_allow.clear();
+    kept.keep_browser_allow = true;
+    db.restore(&kept).unwrap();
+    assert_eq!(db.browser_allow().unwrap().len(), 1);
+}
+
+/// Bare numeric names pass `is_name` (only the address rule stops them).
+#[test]
+fn review_numeric_hosts_are_not_names() {
+    let policy = Policy {
+        allow: vec![proxy::AllowEntry {
+            pattern: ".0.0.1".into(),
+            ports: vec![80],
+            resolve_cidr: None,
+            private_cidr: None,
+        }],
+        ..Default::default()
+    };
+    // Review: names whose last label is all digits are addresses to some
+    // resolvers (0177.0.0.1 is 127.0.0.1): refused as patterns and hosts.
+    assert!(proxy::validate_pattern(".0.0.1").is_err());
+    assert!(proxy::validate_pattern("example.123").is_err());
+    assert!(matches!(
+        policy.check_name("0177.0.0.1", 80),
+        Err(proxy::Refusal::Address { .. })
+    ));
+    assert!(matches!(
+        policy.check_name("2130706433", 80),
+        Err(proxy::Refusal::Address { .. })
+    ));
+}
+
+/// Review L1 and L2: proxy refusals are logged once per host and minute;
+/// every action is logged before it runs and gets its outcome, failures
+/// included.
+#[tokio::test]
+async fn refusals_are_rate_limited_and_actions_logged_with_outcomes() {
+    let (browser, _fake) = browser("review-log").await;
+    let a = caller("claude-builtin", "s_a");
+    browser
+        .open(&a, "https://app.test/", 1280, 800)
+        .await
+        .unwrap();
+    for _ in 0..50 {
+        browser.proxy_refused("evil.example", "not allowed");
+    }
+    browser.proxy_refused("other.example", "not allowed");
+    until("the refusals written", || {
+        browser
+            .db
+            .browser_events(None, 500)
+            .unwrap()
+            .iter()
+            .filter(|e| e.tool == "proxy_refused")
+            .count()
+            == 2
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let refused: Vec<String> = browser
+        .db
+        .browser_events(None, 500)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.tool == "proxy_refused")
+        .map(|e| e.url)
+        .collect();
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    let logs = browser.logs(&a, false).await.unwrap();
+    assert_eq!(logs.matches("evil.example").count(), 2, "{logs}");
+    assert!(
+        browser
+            .click(&a, ClickTarget::Selector("#missing".into()))
+            .await
+            .is_err()
+    );
+    browser.scroll(&a, 0.0, 100.0).await.unwrap();
+    let events = browser.db.browser_events(None, 500).unwrap();
+    let click = events.iter().find(|e| e.tool == "browser_click").unwrap();
+    assert_eq!(click.outcome, "error");
+    assert!(
+        click.detail.contains("no element matches #missing"),
+        "{click:?}"
+    );
+    let scroll = events.iter().find(|e| e.tool == "browser_scroll").unwrap();
+    assert_eq!(scroll.outcome, "ok");
+    assert!(events.iter().all(|e| e.outcome != "running"));
+}

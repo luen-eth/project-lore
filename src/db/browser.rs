@@ -173,12 +173,37 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BrowserSession>
 
 /// Inserts allowlist entries of a backup, keeping what is there: an
 /// entry whose pattern is already listed is skipped. The count added.
+///
+/// Each row is checked as the page checks a new entry (pattern, ports,
+/// ranges); a row that fails is dropped with a warning, never stored.
 pub(super) fn insert_backup_allow(
     tx: &rusqlite::Transaction<'_>,
     rows: &[BrowserAllow],
 ) -> Result<usize> {
     let mut added = 0;
     for row in rows {
+        let (pattern, ports, resolve, private) = match crate::browser::proxy::validate_entry(
+            &row.pattern,
+            &row.ports,
+            row.resolve_cidr.as_deref().unwrap_or(""),
+            row.private_cidr.as_deref().unwrap_or(""),
+        ) {
+            Ok(checked) => checked,
+            Err(why) => {
+                tracing::warn!(pattern = %row.pattern.chars().take(100).collect::<String>(), %why,
+                    "a browser allowlist entry of a backup was dropped");
+                continue;
+            }
+        };
+        let row = BrowserAllow {
+            pattern,
+            ports,
+            resolve_cidr: resolve.map(|r| r.to_string()),
+            private_cidr: private.map(|r| r.to_string()),
+            note: clip_chars(&row.note, 500),
+            added_by: clip_chars(&row.added_by, 100),
+            ..row.clone()
+        };
         added += tx.execute(
             "INSERT OR IGNORE INTO browser_allow
                  (pattern, ports, resolve_cidr, private_cidr, note, added_by, created_at)
@@ -346,6 +371,55 @@ impl Db {
                 clip_chars(url, BROWSER_URL_MAX),
                 outcome,
                 clip_chars(detail, BROWSER_DETAIL_MAX)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Logs a call about to run (outcome `running`); its id, for
+    /// `finish_browser_event`.
+    pub fn browser_event_started(
+        &self,
+        session: Option<i64>,
+        actor: &str,
+        tool: &str,
+        url: &str,
+        detail: &str,
+    ) -> Result<i64> {
+        let conn = self.lock();
+        conn.execute(
+            &format!(
+                "INSERT INTO browser_events (session, actor, tool, url, outcome, detail, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'running', ?5, {NOW})"
+            ),
+            params![
+                session,
+                clip_chars(actor, 200),
+                clip_chars(tool, 60),
+                clip_chars(url, BROWSER_URL_MAX),
+                clip_chars(detail, BROWSER_DETAIL_MAX)
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Gives a `running` event its outcome; an error's sentence is added
+    /// to the detail.
+    pub fn finish_browser_event(&self, id: i64, outcome: &str, error: &str) -> Result<()> {
+        if !["ok", "refused", "error"].contains(&outcome) {
+            bail!("unknown outcome {outcome}");
+        }
+        self.lock().execute(
+            "UPDATE browser_events SET outcome = ?2,
+                 detail = CASE WHEN ?3 = '' THEN detail
+                               WHEN detail = '' THEN ?3
+                               ELSE substr(detail || ' | ' || ?3, 1, ?4) END
+             WHERE id = ?1 AND outcome = 'running'",
+            params![
+                id,
+                outcome,
+                clip_chars(error, BROWSER_DETAIL_MAX),
+                BROWSER_DETAIL_MAX as i64
             ],
         )?;
         Ok(())

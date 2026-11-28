@@ -1419,6 +1419,11 @@ pub struct Backup {
     /// The agent browser's allowlist (owner configuration, no secrets).
     #[serde(default)]
     pub browser_allow: Vec<BrowserAllow>,
+    /// Set by the importer (never read from a file): leave the browser
+    /// allowlist as it is, whatever `browser_allow` says. An import by a
+    /// user without the `agents` permission sets it.
+    #[serde(skip)]
+    pub keep_browser_allow: bool,
 }
 
 /// The backup version this build writes.
@@ -2254,6 +2259,7 @@ impl Db {
             project_aliases,
             project_alias_merges,
             browser_allow,
+            keep_browser_allow: false,
         })
     }
 
@@ -2562,7 +2568,7 @@ impl Db {
         }
         // Backups older than version 6 carry no allowlist: the one kept
         // here stays.
-        if backup.version >= 6 {
+        if backup.version >= 6 && !backup.keep_browser_allow {
             tx.execute_batch(
                 "DELETE FROM browser_allow; DELETE FROM sqlite_sequence WHERE name = 'browser_allow';",
             )?;
@@ -2848,7 +2854,9 @@ impl Db {
             }
         }
         // Allowlist entries not listed yet are added.
-        browser::insert_backup_allow(&tx, &backup.browser_allow)?;
+        if !backup.keep_browser_allow {
+            browser::insert_backup_allow(&tx, &backup.browser_allow)?;
+        }
         tx.commit()?;
         Ok((added, present))
     }

@@ -25,6 +25,9 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
+/// Largest event parsed; screencast frames are well under it.
+pub const EVENT_MAX: usize = 2 * 1024 * 1024;
+
 /// How long a command may take.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -90,6 +93,13 @@ impl Cdp {
                         }
                         continue;
                     };
+                    // An event (a console message, an exception) is the page's to
+                    // size: one over EVENT_MAX is dropped unparsed. Answers to
+                    // lore's own calls (a screenshot) may be larger.
+                    if text.len() > EVENT_MAX && !text.as_str().starts_with("{\"id\":") {
+                        tracing::warn!(bytes = text.len(), "a browser event too large was dropped");
+                        continue;
+                    }
                     let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
                         continue;
                     };
