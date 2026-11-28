@@ -88,6 +88,9 @@ const BACKDROP: &[u8] = include_bytes!("../assets/backdrop.jpg");
 
 const PAGE: &str = include_str!("../assets/admin.html");
 const SCRIPT: &str = include_str!("../assets/admin.js");
+/// The memory graph's force layout, run in a Web Worker off the page's main
+/// thread.
+const GRAPH_WORKER: &str = include_str!("../assets/graph-worker.js");
 const STYLE: &str = include_str!("../assets/admin.css");
 const CONSENT_SCRIPT: &str = include_str!("../assets/consent.js");
 /// Passkeys and the second step of a sign-in, shared by the admin and the
@@ -97,7 +100,7 @@ const CONSENT_STYLE: &str = include_str!("../assets/consent.css");
 
 /// The page's Content Security Policy; the OAuth consent page uses it too.
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self' https://www.google.com/recaptcha/ \
-https://www.gstatic.com/recaptcha/; style-src 'self'; img-src 'self' data:; connect-src 'self'; \
+https://www.gstatic.com/recaptcha/; worker-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; \
 frame-src 'self' https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -228,6 +231,7 @@ enum Access {
 const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/admin", Access::Public),
     ("GET", "/admin/app.js", Access::Public),
+    ("GET", "/admin/graph-worker.js", Access::Public),
     ("GET", "/admin/app.css", Access::Public),
     ("GET", "/admin/icon.svg", Access::Public),
     ("GET", "/admin/backdrop.jpg", Access::Public),
@@ -861,6 +865,10 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
             get(|| async { asset("text/javascript; charset=utf-8", SCRIPT) }),
         )
         .route(
+            "/admin/graph-worker.js",
+            get(|| async { asset("text/javascript; charset=utf-8", GRAPH_WORKER) }),
+        )
+        .route(
             "/admin/app.css",
             get(|| async { asset("text/css; charset=utf-8", STYLE) }),
         )
@@ -1131,6 +1139,7 @@ fn build_id() -> String {
     (
         PAGE,
         SCRIPT,
+        GRAPH_WORKER,
         STYLE,
         SIGNIN_SCRIPT,
         builtin::SCRIPT,

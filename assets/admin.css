@@ -99,6 +99,35 @@ html, body {
 #graph.dragging { cursor: grabbing; }
 #graph.pointing { cursor: pointer; }
 
+/* The 3D graph's labels and the avatars of agents at work, placed over the
+   canvas by the renderer. */
+.graph-labels {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.glabel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  translate: -50% -100%;
+  white-space: nowrap;
+  will-change: transform, opacity;
+  text-shadow: 0 0 6px rgba(3, 5, 11, 0.9);
+}
+.glabel.hub { font: 600 12.5px ui-sans-serif, system-ui, sans-serif; color: #e9eefb; }
+.glabel.agent { font: 700 11px ui-monospace, Menlo, Consolas, monospace; translate: -50% 0; }
+.glabel.memory { font: 10.5px ui-sans-serif, system-ui, sans-serif; color: #c5cee0; translate: -50% 0; }
+.work-avatar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 24px;
+  height: 24px;
+  will-change: transform;
+}
+
 h1, h2 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 h2 {
   font-size: 11px;

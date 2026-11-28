@@ -102,11 +102,14 @@ function avatarNode(name, className, id) {
   return holder;
 }
 
-/* ---------- Graph ---------- */
+/* ---------- Graph (flat, 2D canvas) ---------- */
 
-class Graph {
+/* The renderer for browsers without WebGL: the graph flat on a 2D canvas,
+   its layout on the main thread. Graph3D below is the usual one. */
+class FlatGraph {
   constructor(canvas) {
     this.canvas = canvas;
+    this.mode = "2d";
     this.ctx = canvas.getContext("2d");
     this.nodes = [];
     this.links = [];
@@ -636,6 +639,1319 @@ class Graph {
   }
 }
 
+/* ---------- Graph in 3D (WebGL) ---------- */
+
+/* The memory graph as a slowly turning 3D cloud: every project's memories
+   cluster around their hub, the clusters spread over a ball. Drawn with
+   WebGL (2, or 1 where that is all there is) by hand: nodes are point
+   sprites with an additive glow, links are GL lines, outlines (projects,
+   todos, agents' diamonds, the selection, rings) are shapes drawn in a
+   point sprite's fragment shader. The layout runs in a worker
+   (graph-worker.js). Without WebGL the page uses FlatGraph above. */
+
+const FOV = 0.8; // vertical field of view, radians
+const IDLE_FRAME_MS = 33; // ~30 fps while only turning and breathing
+const SPIN = 0.055; // idle rotation, radians per second
+const MAX_PULSES = 60;
+const MAX_FX = 160; // pulses and beam heads
+const KIND_CODE = { neuron: 0, hub: 1, agent: 2 };
+const LINK_CODE = { hub: 0, synapse: 1, agent: 2 };
+
+const NODE_VS = `
+attribute vec3 aPos;
+attribute vec3 aColor;
+attribute vec4 aInfo; // glow radius (world), phase, brightness, scale
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform float uPx;
+uniform float uTime;
+uniform float uBreath;
+uniform vec2 uFog;
+uniform float uMaxSize;
+uniform float uFade;
+varying vec3 vColor;
+varying float vAlpha;
+void main() {
+  vec4 view = uView * vec4(aPos, 1.0);
+  gl_Position = uProj * view;
+  float depth = max(-view.z, 1.0);
+  float fog = clamp((depth - uFog.x) / (uFog.y - uFog.x), 0.0, 1.0);
+  float breath = 1.0 + sin(uTime / 0.9 + aInfo.y) * 0.07 * uBreath;
+  float size = 2.0 * aInfo.x * aInfo.w * breath * uPx / depth;
+  gl_PointSize = clamp(size * (1.0 - 0.3 * fog), 1.5, uMaxSize);
+  vColor = aColor;
+  vAlpha = view.z > -1.0 ? 0.0 : aInfo.z * (1.0 - 0.72 * fog) * uFade;
+}`;
+
+const NODE_FS = `
+precision mediump float;
+uniform sampler2D uSprite;
+varying vec3 vColor;
+varying float vAlpha;
+void main() {
+  vec4 t = texture2D(uSprite, gl_PointCoord);
+  float a = t.a * vAlpha;
+  gl_FragColor = vec4(mix(vColor, vec3(1.0), t.r) * a, a);
+}`;
+
+const LINE_VS = `
+attribute vec4 aPos;   // xyz, the link's length
+attribute vec4 aColor; // rgb, alpha
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec2 uFog;
+uniform float uReach;
+uniform float uFade;
+varying vec4 vColor;
+void main() {
+  vec4 view = uView * vec4(aPos.xyz, 1.0);
+  gl_Position = uProj * view;
+  float fog = clamp((-view.z - uFog.x) / (uFog.y - uFog.x), 0.0, 1.0);
+  float reach = uReach > 0.0 ? clamp(1.25 - aPos.w / uReach, 0.3, 1.0) : 1.0;
+  vColor = vec4(aColor.rgb, aColor.a * (1.0 - 0.8 * fog) * reach * uFade);
+}`;
+
+const LINE_FS = `
+precision mediump float;
+varying vec4 vColor;
+void main() {
+  gl_FragColor = vec4(vColor.rgb * vColor.a, vColor.a);
+}`;
+
+const MARK_VS = `
+attribute vec3 aPos;
+attribute vec4 aColor; // rgb, alpha
+attribute vec4 aShape; // radius (world), shape (0 ring, 1 diamond, 2 arc), arc start, extra pixels
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform float uPx;
+uniform float uRatio;
+uniform vec2 uFog;
+uniform float uMaxSize;
+uniform float uFade;
+varying vec4 vColor;
+varying float vSize;
+varying float vRadius;
+varying float vShape;
+varying float vAngle;
+void main() {
+  vec4 view = uView * vec4(aPos, 1.0);
+  gl_Position = uProj * view;
+  float depth = max(-view.z, 1.0);
+  float fog = clamp((depth - uFog.x) / (uFog.y - uFog.x), 0.0, 1.0);
+  float radius = aShape.x * uPx / depth + aShape.w * uRatio;
+  gl_PointSize = min(2.0 * radius + 6.0 * uRatio, uMaxSize);
+  vSize = gl_PointSize;
+  vRadius = min(radius, vSize * 0.5 - 3.0 * uRatio);
+  vShape = aShape.y;
+  vAngle = aShape.z;
+  vColor = vec4(aColor.rgb, view.z > -1.0 ? 0.0 : aColor.a * (1.0 - 0.7 * fog) * uFade);
+}`;
+
+const MARK_FS = `
+precision mediump float;
+uniform float uLine;
+varying vec4 vColor;
+varying float vSize;
+varying float vRadius;
+varying float vShape;
+varying float vAngle;
+void main() {
+  vec2 p = (gl_PointCoord - 0.5) * vSize;
+  float d;
+  float w = uLine;
+  if (vShape < 0.5) {
+    d = abs(length(p) - vRadius);
+  } else if (vShape < 1.5) {
+    d = abs(abs(p.x) + abs(p.y) - vRadius) * 0.7071;
+  } else {
+    d = abs(length(p) - vRadius);
+    w = uLine * 2.2;
+    if (mod(atan(p.y, p.x) - vAngle, 6.2831853) > 3.9269908) d = 1000.0;
+  }
+  float a = (1.0 - smoothstep(w - 0.6, w + 0.6, d)) * vColor.a;
+  if (a <= 0.004) discard;
+  gl_FragColor = vec4(vColor.rgb * a, a);
+}`;
+
+const colorCache = new Map();
+function rgb(hex) {
+  let value = colorCache.get(hex);
+  if (!value) {
+    const n = parseInt(String(hex || "#ffffff").slice(1, 7), 16);
+    value = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+    colorCache.set(hex, value);
+  }
+  return value;
+}
+
+function perspective(out, fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  out.fill(0);
+  out[0] = f / aspect; out[5] = f;
+  out[10] = (far + near) * nf; out[11] = -1; out[14] = 2 * far * near * nf;
+}
+
+function multiply(out, a, b) {
+  for (let c = 0; c < 4; c++) {
+    const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+    out[c * 4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+    out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+    out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+    out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+  }
+}
+
+class Graph3D {
+  constructor(canvas) {
+    const options = { alpha: true, premultipliedAlpha: true, antialias: true, depth: false, stencil: false, powerPreference: "high-performance" };
+    const gl = canvas.getContext("webgl2", options) || canvas.getContext("webgl", options);
+    if (!gl) throw new Error("WebGL is not available");
+    this.gl = gl;
+    this.canvas = canvas;
+    this.mode = typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext ? "webgl2" : "webgl";
+    try {
+      this.setup();
+    } catch (error) {
+      error.contextTaken = true;
+      throw error;
+    }
+
+    this.nodes = [];
+    this.links = [];
+    this.byId = new Map();
+    this.neighbours = new Map();
+    this.working = new Map();
+    this.rings = [];
+    this.beams = [];
+    this.hover = null;
+    this._selected = null;
+    this._focus = null;
+    this._showLabels = true;
+    this._feedHidden = false;
+    this._chrome = false;
+    this.onCamera = () => {};
+    this.onHover = () => {};
+    this.onSelect = () => {};
+    this.pointer = { down: false, moved: false, node: null, x: 0, y: 0, pan: false, depth: 0 };
+    this.touched = false;
+    this.generation = 0;
+    this.ready = false;
+    this.settling = false;
+    this.fadeStart = 0;
+    this.lastInteraction = -1e9;
+    this.spin = REDUCED_MOTION ? 0 : 1;
+    this.hidden = document.hidden;
+
+    this.camera = { yaw: 0.6, pitch: 0.22, dist: 900, target: new Float32Array(3), shiftX: 0, shiftY: 0 };
+    this.goal = null; // where auto-fit wants the camera
+    this.tween = null; // a camera move to a node
+    this.view = new Float32Array(16);
+    this.proj = new Float32Array(16);
+    this.viewProj = new Float32Array(16);
+    this.eye = new Float32Array(3);
+    this.right = new Float32Array(3);
+    this.up = new Float32Array(3);
+    this.back = new Float32Array(3);
+    this.center = new Float32Array(3);
+    this.radius = 1;
+    this.fog = new Float32Array(2);
+    this.stamp = 0; this.screenStamp = -1;
+
+    this.count = 0;
+    this.pos = new Float32Array(0);
+    this.screen = new Float32Array(0);
+    this.linkA = new Int32Array(0); this.linkB = new Int32Array(0);
+    this.linkBase = new Float32Array(0);
+    this.linePos = new Float32Array(0); this.lineColor = new Float32Array(0);
+    this.nodeColor = new Float32Array(0); this.nodeInfo = new Float32Array(0);
+    this.markNodes = new Int32Array(0);
+    this.marks = new Float32Array(0); this.markCount = 0;
+    this.fx = new Float32Array(MAX_FX * 10); this.fxCount = 0;
+    this.fxLines = new Float32Array(64 * 16); this.fxLineCount = 0;
+    this.synapses = new Int32Array(0);
+    this.pulseLink = new Int32Array(MAX_PULSES); this.pulseT = new Float32Array(MAX_PULSES);
+    this.pulseSpeed = new Float32Array(MAX_PULSES); this.pulseReverse = new Uint8Array(MAX_PULSES);
+    this.pulseCount = 0;
+
+    // Labels and the avatars of agents at work are DOM over the canvas.
+    this.labelLayer = el("div", "graph-labels");
+    this.labelLayer.setAttribute("aria-hidden", "true");
+    canvas.after(this.labelLayer);
+    this.fixedLabels = []; // hubs and agents: { node, element, x, y, o, shown }
+    this.memoryLabels = [];
+    for (let i = 0; i < 24; i++) {
+      const element = el("span", "glabel memory");
+      element.hidden = true;
+      this.labelLayer.append(element);
+      this.memoryLabels.push({ node: null, element, x: 0, y: 0, o: -1, shown: false });
+    }
+    this.memoryPickedAt = 0;
+
+    this.startWorker();
+    this.frameRequested = false;
+    this.idleTimer = 0;
+    this.frameCallback = (time) => this.frame(time);
+    this.resize();
+    window.addEventListener("resize", () => this.resize());
+    document.addEventListener("visibilitychange", () => this.visibility());
+    canvas.addEventListener("webglcontextlost", (event) => { event.preventDefault(); this.lost = true; });
+    canvas.addEventListener("webglcontextrestored", () => {
+      this.lost = false;
+      try { this.setup(); this.uploadStatic(); } catch (_) { return; }
+      this.styleDirty = true; this.posDirty = true;
+      this.invalidate();
+    });
+    this.bind();
+  }
+
+  /* Programs, buffers and the glow texture; again after a lost context. */
+  setup() {
+    const gl = this.gl;
+    const compile = (type, source) => {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) || "shader");
+      return shader;
+    };
+    const program = (vs, fs) => {
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || "program");
+      const info = { program: p, a: {}, u: {} };
+      for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_ATTRIBUTES); i < n; i++) {
+        const name = gl.getActiveAttrib(p, i).name;
+        info.a[name] = gl.getAttribLocation(p, name);
+      }
+      for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) {
+        const name = gl.getActiveUniform(p, i).name;
+        info.u[name] = gl.getUniformLocation(p, name);
+      }
+      return info;
+    };
+    this.nodeProgram = program(NODE_VS, NODE_FS);
+    this.lineProgram = program(LINE_VS, LINE_FS);
+    this.markProgram = program(MARK_VS, MARK_FS);
+    this.buffers = {};
+    for (const name of ["pos", "color", "info", "linePos", "lineColor", "marks", "fx", "fxLines"]) this.buffers[name] = gl.createBuffer();
+
+    // The glow, computed once: alpha is the glow, red how white the core is.
+    const size = 64, data = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const r = Math.min(Math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) / (size / 2), 1);
+        let a;
+        if (r < 0.16) a = 1;
+        else if (r < 0.3) a = 1 - ((r - 0.16) / 0.14) * 0.6;
+        else a = 0.4 * Math.pow(1 - (r - 0.3) / 0.7, 1.7);
+        const white = r < 0.16 ? 1 - r / 0.16 : 0;
+        const o = (y * size + x) * 4;
+        data[o] = Math.round(white * white * 255); data[o + 1] = 0; data[o + 2] = 0; data[o + 3] = Math.round(a * 255);
+      }
+    }
+    this.sprite = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.sprite);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.maxPoint = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1] || 64;
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+  }
+
+  startWorker() {
+    this.worker = null;
+    try {
+      this.worker = new Worker("/admin/graph-worker.js");
+    } catch (_) {
+      return; // the layout stays where it was seeded
+    }
+    this.worker.onmessage = (event) => this.positions(event.data);
+    this.worker.onerror = () => { this.worker = null; this.settling = false; this.ready = true; this.invalidate(); };
+  }
+
+  /* ---- Properties the page sets ---- */
+
+  get selected() { return this._selected; }
+  set selected(node) { this._selected = node || null; this.restyle(); }
+  get focus() { return this._focus; }
+  set focus(set) { this._focus = set || null; this.restyle(); }
+  get showLabels() { return this._showLabels; }
+  set showLabels(show) { this._showLabels = !!show; this.memoryPickedAt = 0; this.invalidate(); }
+  get feedHidden() { return this._feedHidden; }
+  set feedHidden(hidden) { this._feedHidden = !!hidden; }
+  get chrome() { return this._chrome; }
+  set chrome(on) { this._chrome = !!on; if (!this.touched) this.fit(true); this.invalidate(); }
+
+  restyle() { this.styleDirty = true; this.invalidate(); }
+
+  resize() {
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    this.ratio = ratio;
+    this.width = window.innerWidth;
+    this.height = window.innerHeight;
+    this.canvas.width = Math.round(this.width * ratio);
+    this.canvas.height = Math.round(this.height * ratio);
+    if (!this.touched) this.fit(true);
+    this.invalidate();
+  }
+
+  visibility() {
+    this.hidden = document.hidden;
+    if (this.worker) this.worker.postMessage({ type: this.hidden ? "pause" : "resume" });
+    if (this.hidden) { clearTimeout(this.idleTimer); this.idleTimer = 0; }
+    else { this.last = 0; this.invalidate(); }
+  }
+
+  /* ---- Data ---- */
+
+  /* nodes: [{key, kind:'hub'|'neuron'|'agent', color, radius, label, hub, data}]
+     links: [{source, target, kind:'hub'|'synapse'|'agent', strength}] */
+  setData(nodes, links, { fireNew = false } = {}) {
+    const previous = this.byId, previousPos = this.pos;
+    const hadNodes = previous.size > 0 && this.nodes.length > 0;
+    const count = nodes.length;
+    const pos = new Float32Array(count * 3);
+    this.byId = new Map();
+    this.nodes = nodes.map((node, i) => {
+      const placed = { ...node, i };
+      this.byId.set(node.key, placed);
+      return placed;
+    });
+    let fresh = 0;
+    const random = Math.random;
+    const gauss = () => (random() + random() + random() - 1.5) * 1.15;
+    const hubs = this.nodes.filter((node) => node.kind === "hub");
+    const agents = this.nodes.filter((node) => node.kind === "agent");
+    const seed = (node) => {
+      const old = previous.get(node.key);
+      const o = node.i * 3;
+      if (old && old.i !== undefined && old.i * 3 + 2 < previousPos.length) {
+        pos[o] = previousPos[old.i * 3]; pos[o + 1] = previousPos[old.i * 3 + 1]; pos[o + 2] = previousPos[old.i * 3 + 2];
+        return;
+      }
+      fresh++;
+      if (node.kind === "hub") {
+        // A Fibonacci sphere spreads the projects evenly.
+        const h = hubs.indexOf(node), n = Math.max(hubs.length, 1);
+        const phi = Math.acos(1 - (2 * (h + 0.5)) / n), theta = Math.PI * (1 + Math.sqrt(5)) * h;
+        const r = 220 + Math.sqrt(n) * 18;
+        pos[o] = r * Math.sin(phi) * Math.cos(theta); pos[o + 1] = r * Math.cos(phi) * 0.8; pos[o + 2] = r * Math.sin(phi) * Math.sin(theta);
+      } else if (node.kind === "agent") {
+        const a = (agents.indexOf(node) / Math.max(agents.length, 1)) * Math.PI * 2 + random() * 0.4;
+        pos[o] = Math.cos(a) * 460; pos[o + 1] = (random() - 0.5) * 220; pos[o + 2] = Math.sin(a) * 460;
+      } else {
+        const anchor = node.hub ? this.byId.get(node.hub) : null;
+        const ax = anchor ? pos[anchor.i * 3] : 0, ay = anchor ? pos[anchor.i * 3 + 1] : 0, az = anchor ? pos[anchor.i * 3 + 2] : 0;
+        pos[o] = ax + gauss() * 45; pos[o + 1] = ay + gauss() * 45; pos[o + 2] = az + gauss() * 45;
+        if (fireNew && hadNodes) this.rings.push({ key: node.key, age: 0, color: null });
+      }
+    };
+    for (const node of hubs) seed(node);
+    for (const node of this.nodes) if (node.kind !== "hub") seed(node);
+
+    this.links = [];
+    this.neighbours = new Map();
+    const linkA = [], linkB = [], linkKind = [], linkStrength = [];
+    for (const link of links) {
+      const a = this.byId.get(link.source), b = this.byId.get(link.target);
+      if (!a || !b) continue;
+      this.links.push({ ...link, a, b });
+      linkA.push(a.i); linkB.push(b.i); linkKind.push(LINK_CODE[link.kind] || 0); linkStrength.push(link.strength || 0);
+      if (link.kind === "synapse") {
+        if (!this.neighbours.has(a.key)) this.neighbours.set(a.key, []);
+        if (!this.neighbours.has(b.key)) this.neighbours.set(b.key, []);
+        this.neighbours.get(a.key).push({ node: b, strength: link.strength });
+        this.neighbours.get(b.key).push({ node: a, strength: link.strength });
+      }
+    }
+    for (const node of this.nodes) {
+      if (node.kind === "neuron") {
+        const degree = (this.neighbours.get(node.key) || []).length;
+        node.radius = node.baseRadius + Math.min(degree, 6) * 0.45;
+      }
+    }
+    const linksChanged = linkA.length !== this.linkA.length;
+    this.count = count;
+    this.pos = pos;
+    this.screen = new Float32Array(count * 3);
+    this.linkA = Int32Array.from(linkA);
+    this.linkB = Int32Array.from(linkB);
+    this.linkKind = Uint8Array.from(linkKind);
+    this.linkStrength = Float32Array.from(linkStrength);
+    this.synapses = Int32Array.from(this.links.map((link, l) => (link.kind === "synapse" ? l : -1)).filter((l) => l >= 0));
+    this.pulseCount = 0;
+    this.markNodes = Int32Array.from(this.nodes.filter((n) => n.kind !== "neuron" || n.hollow).map((n) => n.i));
+    this.marks = new Float32Array((this.markNodes.length * 2 + 96) * 11);
+    this.linePos = new Float32Array(this.linkA.length * 8);
+    this.lineColor = new Float32Array(this.linkA.length * 8);
+    this.nodeColor = new Float32Array(count * 3);
+    this.nodeInfo = new Float32Array(count * 4);
+    this.linkBase = new Float32Array(this.linkA.length);
+    this.uploadStatic();
+
+    if (this._selected) this._selected = this.byId.get(this._selected.key) || null;
+    this.hover = null;
+    this.beams = this.beams.filter((beam) => this.byId.has(beam.a.key) && this.byId.has(beam.b.key))
+      .map((beam) => ({ ...beam, a: this.byId.get(beam.a.key), b: this.byId.get(beam.b.key) }));
+    this.rings = this.rings.filter((ring) => this.byId.has(ring.key));
+    this.buildLabels();
+    this.styleDirty = true;
+    this.posDirty = true;
+    this.generation++;
+
+    const alpha = !hadNodes ? 1 : fresh ? 0.45 : linksChanged ? 0.15 : 0;
+    if (!hadNodes) { this.ready = !count || !this.worker; this.touched = false; this.fadeStart = 0; }
+    this.settling = !!this.worker && count > 0;
+    if (this.worker) {
+      const copy = pos.slice();
+      const message = {
+        type: "data", generation: this.generation, positions: copy,
+        kind: Uint8Array.from(this.nodes, (n) => KIND_CODE[n.kind] || 0),
+        members: Float32Array.from(this.nodes, (n) => n.members || 0),
+        group: Int32Array.from(this.nodes, (n) => (n.kind === "hub" ? n.i : n.hub && this.byId.has(n.hub) ? this.byId.get(n.hub).i : -1)),
+        linkA: this.linkA.slice(), linkB: this.linkB.slice(), linkKind: this.linkKind.slice(), linkStrength: this.linkStrength.slice(),
+        alpha, warmup: hadNodes ? 0 : 140,
+      };
+      this.worker.postMessage(message, [copy.buffer, message.kind.buffer, message.members.buffer, message.group.buffer, message.linkA.buffer,
+        message.linkB.buffer, message.linkKind.buffer, message.linkStrength.buffer]);
+    }
+    this.bounds();
+    if (!hadNodes || !this.touched) this.fit(!hadNodes);
+    this.invalidate();
+  }
+
+  /* Positions from the worker; the buffer goes back for the next ones. */
+  positions(message) {
+    if (message.type !== "positions") return;
+    const buffer = message.positions;
+    if (message.generation === this.generation && buffer.length === this.pos.length) {
+      // The node being dragged stays where the pointer holds it.
+      const held = this.pointer.node;
+      let hx = 0, hy = 0, hz = 0;
+      if (held) { hx = this.pos[held.i * 3]; hy = this.pos[held.i * 3 + 1]; hz = this.pos[held.i * 3 + 2]; }
+      this.pos.set(buffer);
+      if (held) { this.pos[held.i * 3] = hx; this.pos[held.i * 3 + 1] = hy; this.pos[held.i * 3 + 2] = hz; }
+      this.posDirty = true;
+      this.settling = !message.settled;
+      this.bounds();
+      if (!this.ready) {
+        this.ready = true;
+        this.fadeStart = performance.now();
+        if (!this.touched) this.fit(true);
+      } else if (!this.touched) {
+        this.fit(false);
+      }
+      this.invalidate();
+    }
+    if (this.worker) this.worker.postMessage({ type: "return", positions: buffer }, [buffer.buffer]);
+  }
+
+  uploadStatic() {
+    const gl = this.gl;
+    for (const node of this.nodes) {
+      const c = rgb(node.color), o = node.i * 3;
+      this.nodeColor[o] = c[0]; this.nodeColor[o + 1] = c[1]; this.nodeColor[o + 2] = c[2];
+    }
+    for (let l = 0; l < this.linkA.length; l++) {
+      const kind = this.linkKind[l];
+      const source = this.nodes[kind === LINK_CODE.synapse ? this.linkB[l] : this.linkA[l]];
+      const c = rgb(source.color);
+      this.linkBase[l] = kind === LINK_CODE.hub ? 0.15 : kind === LINK_CODE.agent ? 0.1 : 0.16 + this.linkStrength[l] * 0.34;
+      for (let v = 0; v < 2; v++) {
+        const o = l * 8 + v * 4;
+        this.lineColor[o] = c[0]; this.lineColor[o + 1] = c[1]; this.lineColor[o + 2] = c[2];
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.color);
+    gl.bufferData(gl.ARRAY_BUFFER, this.nodeColor, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.pos);
+    gl.bufferData(gl.ARRAY_BUFFER, this.pos.byteLength, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.info);
+    gl.bufferData(gl.ARRAY_BUFFER, this.nodeInfo.byteLength, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.linePos);
+    gl.bufferData(gl.ARRAY_BUFFER, this.linePos.byteLength, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.lineColor);
+    gl.bufferData(gl.ARRAY_BUFFER, this.lineColor.byteLength, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.marks);
+    gl.bufferData(gl.ARRAY_BUFFER, this.marks.byteLength, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.fx);
+    gl.bufferData(gl.ARRAY_BUFFER, this.fx.byteLength, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.fxLines);
+    gl.bufferData(gl.ARRAY_BUFFER, this.fxLines.byteLength, gl.DYNAMIC_DRAW);
+  }
+
+  bright(node) {
+    if (this.hover) {
+      if (node === this.hover) return true;
+      if (this.hover.kind === "hub") return node.hub === this.hover.key;
+      if (this.hover.kind === "agent") return node.data && node.data.agent === this.hover.label;
+      return (this.neighbours.get(this.hover.key) || []).some((n) => n.node === node)
+        || node.key === this.hover.hub;
+    }
+    if (this._focus) return this._focus.has(node.key);
+    return true;
+  }
+
+  /* Brightness and size per node and line, after hover, focus or
+     selection change. */
+  applyStyle() {
+    this.styleDirty = false;
+    const dimming = !!(this.hover || this._focus);
+    const lit = this.litScratch && this.litScratch.length === this.count ? this.litScratch : (this.litScratch = new Uint8Array(this.count));
+    for (const node of this.nodes) {
+      const on = !dimming || this.bright(node);
+      lit[node.i] = on ? 1 : 0;
+      const o = node.i * 4;
+      this.nodeInfo[o] = node.radius * (node.kind === "neuron" ? 3.2 : 2.5);
+      this.nodeInfo[o + 1] = node.phase || 0;
+      this.nodeInfo[o + 2] = on ? (node.hollow ? 0.55 : 1) : 0.1;
+      this.nodeInfo[o + 3] = node === this.hover || node === this._selected ? 1.5 : 1;
+    }
+    for (let l = 0; l < this.linkA.length; l++) {
+      const alpha = !dimming || (lit[this.linkA[l]] && lit[this.linkB[l]]) ? this.linkBase[l] : 0.025;
+      this.lineColor[l * 8 + 3] = alpha; this.lineColor[l * 8 + 7] = alpha;
+    }
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.info);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.nodeInfo);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.lineColor);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.lineColor);
+  }
+
+  uploadPositions() {
+    this.posDirty = false;
+    const pos = this.pos, line = this.linePos;
+    for (let l = 0; l < this.linkA.length; l++) {
+      const a = this.linkA[l] * 3, b = this.linkB[l] * 3, o = l * 8;
+      const dx = pos[b] - pos[a], dy = pos[b + 1] - pos[a + 1], dz = pos[b + 2] - pos[a + 2];
+      const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      line[o] = pos[a]; line[o + 1] = pos[a + 1]; line[o + 2] = pos[a + 2]; line[o + 3] = length;
+      line[o + 4] = pos[b]; line[o + 5] = pos[b + 1]; line[o + 6] = pos[b + 2]; line[o + 7] = length;
+    }
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.pos);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, pos);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.linePos);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, line);
+  }
+
+  /* The cloud's bounding sphere. */
+  bounds() {
+    const pos = this.pos, n = this.count;
+    if (!n) { this.center.fill(0); this.radius = 200; return; }
+    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, cz = (minZ + maxZ) / 2;
+    let r2 = 0;
+    for (let i = 0; i < n; i++) {
+      const dx = pos[i * 3] - cx, dy = pos[i * 3 + 1] - cy, dz = pos[i * 3 + 2] - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > r2) r2 = d2;
+    }
+    this.center[0] = cx; this.center[1] = cy; this.center[2] = cz;
+    this.radius = Math.max(Math.sqrt(r2), 120);
+  }
+
+  /* The free part of the screen, between the side columns. */
+  freeArea() {
+    const padLeft = this._chrome && this.width > 760 ? 336 : 24;
+    const padRight = this._chrome && this.width > 1180 && !this._feedHidden ? 380 : 24;
+    const padTop = this._chrome ? 76 : 24, padBottom = this._chrome ? 70 : 32;
+    return {
+      x: padLeft, y: padTop,
+      w: Math.max(this.width - padLeft - padRight, 100), h: Math.max(this.height - padTop - padBottom, 100),
+    };
+  }
+
+  /* Frame the whole cloud in the free area; `snap` jumps there. */
+  fit(snap) {
+    const area = this.freeArea();
+    const t = Math.tan(FOV / 2);
+    const tight = Math.min((t * area.h) / this.height, (t * area.w) / this.height);
+    const dist = (this.radius / Math.sin(Math.atan(tight))) * 0.94;
+    this.goal = {
+      target: [this.center[0], this.center[1], this.center[2]], dist,
+      shiftX: (area.x + area.w / 2 - this.width / 2) / (this.width / 2),
+      shiftY: -(area.y + area.h / 2 - this.height / 2) / (this.height / 2),
+    };
+    this.fitDist = dist;
+    if (snap) {
+      const c = this.camera;
+      c.target.set(this.goal.target); c.dist = dist; c.shiftX = this.goal.shiftX; c.shiftY = this.goal.shiftY;
+    }
+  }
+
+  /* ---- Effects the page triggers ---- */
+
+  /* An agent reaching for an entry: a streak of light from a to b. */
+  beam(fromKey, toKey, color) {
+    const a = this.byId.get(fromKey), b = this.byId.get(toKey);
+    if (!b) return;
+    if (!a || REDUCED_MOTION) { this.rings.push({ key: b.key, age: 0, color }); this.invalidate(); return; }
+    if (this.beams.length < 48) this.beams.push({ a, b, color, t: 0, landed: false });
+    this.invalidate();
+  }
+
+  /* A built-in agent's run on a project: `run` is { project, agent,
+     avatar, color }, or null to end the one on `project`. */
+  work(project, run) {
+    const old = this.working.get(project);
+    if (old && old.image) old.image.remove();
+    if (!run) { this.working.delete(project); this.invalidate(); return; }
+    const image = el("img", "work-avatar");
+    image.alt = "";
+    image.src = `/admin/avatars/${encodeURIComponent(run.avatar || "orbit")}.svg`;
+    image.hidden = true;
+    this.labelLayer.append(image);
+    this.working.set(project, { ...run, image });
+    this.invalidate();
+  }
+
+  ring(key, color) {
+    if (this.byId.has(key)) { this.rings.push({ key, age: 0, color }); this.invalidate(); }
+  }
+
+  /* ---- Camera ---- */
+
+  updateCamera() {
+    const c = this.camera, cp = Math.cos(c.pitch);
+    const e = this.eye, t = c.target;
+    e[0] = t[0] + c.dist * cp * Math.sin(c.yaw);
+    e[1] = t[1] + c.dist * Math.sin(c.pitch);
+    e[2] = t[2] + c.dist * cp * Math.cos(c.yaw);
+    // back = normalize(eye - target), right = up × back, up = back × right
+    const b = this.back, r = this.right, u = this.up;
+    b[0] = e[0] - t[0]; b[1] = e[1] - t[1]; b[2] = e[2] - t[2];
+    let len = Math.hypot(b[0], b[1], b[2]) || 1;
+    b[0] /= len; b[1] /= len; b[2] /= len;
+    r[0] = b[2]; r[1] = 0; r[2] = -b[0];
+    len = Math.hypot(r[0], r[2]) || 1;
+    r[0] /= len; r[2] /= len;
+    u[0] = b[1] * r[2] - b[2] * r[1]; u[1] = b[2] * r[0] - b[0] * r[2]; u[2] = b[0] * r[1] - b[1] * r[0];
+    const v = this.view;
+    v[0] = r[0]; v[1] = u[0]; v[2] = b[0]; v[3] = 0;
+    v[4] = r[1]; v[5] = u[1]; v[6] = b[1]; v[7] = 0;
+    v[8] = r[2]; v[9] = u[2]; v[10] = b[2]; v[11] = 0;
+    v[12] = -(r[0] * e[0] + r[1] * e[1] + r[2] * e[2]);
+    v[13] = -(u[0] * e[0] + u[1] * e[1] + u[2] * e[2]);
+    v[14] = -(b[0] * e[0] + b[1] * e[1] + b[2] * e[2]);
+    v[15] = 1;
+    const toCenter = Math.hypot(e[0] - this.center[0], e[1] - this.center[1], e[2] - this.center[2]);
+    const near = Math.max(1, c.dist * 0.02), far = toCenter + this.radius * 3 + 2000;
+    perspective(this.proj, FOV, this.width / this.height, near, far);
+    // Lens shift: the cloud's centre sits in the middle of the free area.
+    this.proj[8] = -c.shiftX; this.proj[9] = -c.shiftY;
+    multiply(this.viewProj, this.proj, v);
+    this.fog[0] = Math.max(toCenter - this.radius * 0.35, 1);
+    this.fog[1] = toCenter + this.radius * 1.1;
+    this.stamp++;
+  }
+
+  /* Screen position (CSS pixels) and depth of world point i, into out. */
+  project(i, out) {
+    const m = this.viewProj, p = this.pos, x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2];
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (w < 1) { out[0] = -1e5; out[1] = -1e5; out[2] = -1; return out; }
+    out[0] = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / w + 1) * 0.5 * this.width;
+    out[1] = (1 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / w) * 0.5 * this.height;
+    out[2] = w;
+    return out;
+  }
+
+  projectAll() {
+    if (this.screenStamp === this.stamp) return;
+    this.screenStamp = this.stamp;
+    const out = this.scratch3 || (this.scratch3 = new Float32Array(3));
+    for (let i = 0; i < this.count; i++) {
+      this.project(i, out);
+      this.screen[i * 3] = out[0]; this.screen[i * 3 + 1] = out[1]; this.screen[i * 3 + 2] = out[2];
+    }
+  }
+
+  /* CSS pixels per world unit at depth 1. */
+  pixelsPerUnit() { return this.height / 2 / Math.tan(FOV / 2); }
+
+  toScreen(node) {
+    if (!node || node.i === undefined || !this.byId.has(node.key)) return null;
+    const out = this.project(node.i, new Float32Array(3));
+    return out[2] > 0 ? { x: out[0], y: out[1] } : null;
+  }
+
+  nodeAt(px, py, slop = 9) {
+    if (!this.count || !this.ready) return null;
+    this.projectAll();
+    const unit = this.pixelsPerUnit();
+    let best = null, bestScore = Infinity;
+    for (let i = 0; i < this.count; i++) {
+      const w = this.screen[i * 3 + 2];
+      if (w <= 0) continue;
+      const dx = this.screen[i * 3] - px, dy = this.screen[i * 3 + 1] - py;
+      const node = this.nodes[i];
+      const reach = Math.max((node.radius * 1.9 * unit) / w, slop);
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d >= reach) continue;
+      // The nearer of two overlapping nodes wins.
+      const score = d / reach + w / (this.camera.dist * 4);
+      if (score < bestScore) { best = node; bestScore = score; }
+    }
+    return best;
+  }
+
+  centerOn(node) {
+    if (!node || node.i === undefined) return;
+    this.touched = true;
+    const c = this.camera;
+    const targetX = this.width > 760 ? (336 + this.width - 450) / 2 : this.width / 2;
+    const to = {
+      target: [this.pos[node.i * 3], this.pos[node.i * 3 + 1], this.pos[node.i * 3 + 2]],
+      dist: Math.min(c.dist, Math.max((this.fitDist || c.dist) * 0.42, 140)),
+      shiftX: (targetX - this.width / 2) / (this.width / 2), shiftY: 0,
+    };
+    if (REDUCED_MOTION) {
+      c.target.set(to.target); c.dist = to.dist; c.shiftX = to.shiftX; c.shiftY = to.shiftY;
+      this.invalidate();
+      return;
+    }
+    this.tween = {
+      started: performance.now(), to,
+      from: { target: [c.target[0], c.target[1], c.target[2]], dist: c.dist, shiftX: c.shiftX, shiftY: c.shiftY },
+    };
+    this.invalidate();
+  }
+
+  /* ---- Frames ---- */
+
+  invalidate() {
+    if (this.frameRequested || this.hidden) return;
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = 0; }
+    this.frameRequested = true;
+    requestAnimationFrame(this.frameCallback);
+  }
+
+  /* Something is moving that should move at the display's rate. */
+  busy(now) {
+    return this.settling || this.pointer.down || !!this.tween || this.beams.length > 0 || this.rings.length > 0
+      || (this.ready && this.fadeStart && now - this.fadeStart < 700) || now - this.lastInteraction < 400
+      || (!this.touched && this.goal && Math.abs(this.goal.dist - this.camera.dist) > 1);
+  }
+
+  frame(now) {
+    this.frameRequested = false;
+    if (this.hidden || this.lost) return;
+    const dt = this.last ? Math.min((now - this.last) / 1000, 0.1) : 0;
+    this.last = now;
+    this.advance(now, dt);
+    this.draw(now);
+    if (this.hidden || !this.count) return;
+    if (this.busy(now)) this.invalidate();
+    else if (!REDUCED_MOTION) {
+      // Only turning, breathing and pulses: about 30 frames a second.
+      this.idleTimer = setTimeout(() => { this.idleTimer = 0; this.invalidate(); }, Math.max(0, IDLE_FRAME_MS - (performance.now() - now) - 4));
+    }
+  }
+
+  advance(now, dt) {
+    const c = this.camera;
+    // Turn slowly while nobody is looking at something in particular.
+    const still = REDUCED_MOTION || this.hover || this._selected || this.pointer.down || now - this.lastInteraction < 2500;
+    this.spin += ((still ? 0 : 1) - this.spin) * Math.min(dt * 1.5, 1);
+    if (!REDUCED_MOTION) c.yaw += SPIN * this.spin * dt;
+    if (this.tween) {
+      const p = Math.min((now - this.tween.started) / 450, 1), e = 1 - Math.pow(1 - p, 3);
+      const { from, to } = this.tween;
+      for (let k = 0; k < 3; k++) c.target[k] = from.target[k] + (to.target[k] - from.target[k]) * e;
+      c.dist = from.dist + (to.dist - from.dist) * e;
+      c.shiftX = from.shiftX + (to.shiftX - from.shiftX) * e;
+      c.shiftY = from.shiftY + (to.shiftY - from.shiftY) * e;
+      if (p >= 1) this.tween = null;
+    } else if (!this.touched && this.goal) {
+      // Until the user moves the camera, keep the whole cloud framed.
+      const k = REDUCED_MOTION ? 1 : Math.min(dt * 4, 1);
+      for (let i = 0; i < 3; i++) c.target[i] += (this.goal.target[i] - c.target[i]) * k;
+      c.dist += (this.goal.dist - c.dist) * k;
+      c.shiftX += (this.goal.shiftX - c.shiftX) * k;
+      c.shiftY += (this.goal.shiftY - c.shiftY) * k;
+    }
+    // Signals travelling along synapses.
+    if (!REDUCED_MOTION && this.synapses.length) {
+      const wanted = Math.min(MAX_PULSES, Math.ceil(this.synapses.length / 6));
+      for (let p = 0; p < this.pulseCount; p++) {
+        this.pulseT[p] += dt * this.pulseSpeed[p];
+        if (this.pulseT[p] >= 1) {
+          this.pulseCount--;
+          this.pulseLink[p] = this.pulseLink[this.pulseCount]; this.pulseT[p] = this.pulseT[this.pulseCount];
+          this.pulseSpeed[p] = this.pulseSpeed[this.pulseCount]; this.pulseReverse[p] = this.pulseReverse[this.pulseCount];
+          p--;
+        }
+      }
+      while (this.pulseCount < wanted) {
+        const p = this.pulseCount++;
+        this.pulseLink[p] = this.synapses[Math.floor(Math.random() * this.synapses.length)];
+        this.pulseT[p] = 0; this.pulseSpeed[p] = 0.35 + Math.random() * 0.5; this.pulseReverse[p] = Math.random() < 0.5 ? 1 : 0;
+      }
+    }
+    for (const beam of this.beams) {
+      beam.t += dt / 0.85;
+      if (beam.t >= 1 && !beam.landed) { beam.landed = true; this.rings.push({ key: beam.b.key, age: 0, color: beam.color }); }
+    }
+    if (this.beams.length) this.beams = this.beams.filter((beam) => beam.t < 1.35);
+    for (const ring of this.rings) ring.age += dt;
+    if (this.rings.length) this.rings = this.rings.filter((ring) => ring.age <= 2.2);
+  }
+
+  attribute(info, name, buffer, size, stride, offset) {
+    const gl = this.gl, location = info.a[name];
+    if (location === undefined || location < 0) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.enableVertexAttribArray(location);
+    gl.vertexAttribPointer(location, size, gl.FLOAT, false, stride * 4, offset * 4);
+  }
+
+  release(info) {
+    for (const name in info.a) this.gl.disableVertexAttribArray(info.a[name]);
+  }
+
+  common(info, fade) {
+    const gl = this.gl, u = info.u;
+    gl.useProgram(info.program);
+    gl.uniformMatrix4fv(u.uView, false, this.view);
+    gl.uniformMatrix4fv(u.uProj, false, this.proj);
+    if (u.uFog) gl.uniform2f(u.uFog, this.fog[0], this.fog[1]);
+    if (u.uFade) gl.uniform1f(u.uFade, fade);
+    if (u.uPx) gl.uniform1f(u.uPx, this.pixelsPerUnit() * this.ratio);
+    if (u.uMaxSize) gl.uniform1f(u.uMaxSize, this.maxPoint);
+    if (u.uRatio) gl.uniform1f(u.uRatio, this.ratio);
+  }
+
+  draw(now) {
+    const gl = this.gl;
+    if (this.styleDirty) this.applyStyle();
+    if (this.posDirty) this.uploadPositions();
+    this.updateCamera();
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (!this.count || !this.ready) { this.hideLabels(); return; }
+    const fade = REDUCED_MOTION || !this.fadeStart ? 1 : Math.min((now - this.fadeStart) / 600, 1);
+    const time = now / 1000;
+
+    // Lines: additive, fading with depth and length.
+    gl.blendFunc(gl.ONE, gl.ONE);
+    const lines = this.lineProgram;
+    this.common(lines, fade);
+    gl.uniform1f(lines.u.uReach, this.radius * 0.9);
+    this.attribute(lines, "aPos", this.buffers.linePos, 4, 4, 0);
+    this.attribute(lines, "aColor", this.buffers.lineColor, 4, 4, 0);
+    gl.drawArrays(gl.LINES, 0, this.linkA.length * 2);
+    this.release(lines);
+    // Beams from agents to the entries they touch.
+    this.fxLineCount = 0; this.fxCount = 0;
+    const ease = (v) => 1 - (1 - v) * (1 - v);
+    for (const beam of this.beams) {
+      if (this.fxLineCount >= 64) break;
+      const head = Math.min(beam.t, 1), tail = Math.max(0, head - 0.35);
+      const alphaFade = beam.t > 1 ? Math.max(0, 1 - (beam.t - 1) * 3) : 1;
+      const a = beam.a.i * 3, b = beam.b.i * 3, c = rgb(beam.color);
+      const o = this.fxLineCount * 16;
+      for (let v = 0; v < 2; v++) {
+        const s = ease(v ? head : tail);
+        const q = o + v * 8;
+        for (let k = 0; k < 3; k++) this.fxLines[q + k] = this.pos[a + k] + (this.pos[b + k] - this.pos[a + k]) * s;
+        this.fxLines[q + 3] = 0;
+        this.fxLines[q + 4] = c[0]; this.fxLines[q + 5] = c[1]; this.fxLines[q + 6] = c[2];
+        this.fxLines[q + 7] = v ? alphaFade : 0;
+      }
+      this.fxLineCount++;
+      this.pushFx(this.fxLines[o + 8], this.fxLines[o + 9], this.fxLines[o + 10], 1, 1, 1, 7, alphaFade);
+    }
+    if (this.fxLineCount) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.fxLines);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.fxLines.subarray(0, this.fxLineCount * 16));
+      this.common(lines, 1);
+      gl.uniform1f(lines.u.uReach, 0);
+      this.attribute(lines, "aPos", this.buffers.fxLines, 4, 8, 0);
+      this.attribute(lines, "aColor", this.buffers.fxLines, 4, 8, 4);
+      gl.drawArrays(gl.LINES, 0, this.fxLineCount * 2);
+      this.release(lines);
+    }
+
+    // Nodes: glowing sprites, additive.
+    const nodes = this.nodeProgram;
+    this.common(nodes, fade);
+    gl.uniform1f(nodes.u.uTime, time);
+    gl.uniform1f(nodes.u.uBreath, REDUCED_MOTION ? 0 : 1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.sprite);
+    gl.uniform1i(nodes.u.uSprite, 0);
+    this.attribute(nodes, "aPos", this.buffers.pos, 3, 3, 0);
+    this.attribute(nodes, "aColor", this.buffers.color, 3, 3, 0);
+    this.attribute(nodes, "aInfo", this.buffers.info, 4, 4, 0);
+    gl.drawArrays(gl.POINTS, 0, this.count);
+    this.release(nodes);
+
+    // Pulses on synapses (dimmed ones stay hidden).
+    const dimming = this.hover || this._focus;
+    for (let p = 0; p < this.pulseCount && this.fxCount < MAX_FX; p++) {
+      const l = this.pulseLink[p], a = this.linkA[l], b = this.linkB[l];
+      if (dimming && !(this.nodeInfo[a * 4 + 2] > 0.2 && this.nodeInfo[b * 4 + 2] > 0.2)) continue;
+      const t = this.pulseReverse[p] ? 1 - this.pulseT[p] : this.pulseT[p];
+      const pa = a * 3, pb = b * 3;
+      this.pushFx(this.pos[pa] + (this.pos[pb] - this.pos[pa]) * t, this.pos[pa + 1] + (this.pos[pb + 1] - this.pos[pa + 1]) * t,
+        this.pos[pa + 2] + (this.pos[pb + 2] - this.pos[pa + 2]) * t, 1, 1, 1, 4.2, Math.sin(this.pulseT[p] * Math.PI) * 0.85);
+    }
+    if (this.fxCount) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.fx);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.fx.subarray(0, this.fxCount * 10));
+      this.common(nodes, fade);
+      gl.uniform1f(nodes.u.uBreath, 0);
+      this.attribute(nodes, "aPos", this.buffers.fx, 3, 10, 0);
+      this.attribute(nodes, "aColor", this.buffers.fx, 3, 10, 3);
+      this.attribute(nodes, "aInfo", this.buffers.fx, 4, 10, 6);
+      gl.drawArrays(gl.POINTS, 0, this.fxCount);
+      this.release(nodes);
+    }
+
+    // Outlines: blended over.
+    this.buildMarks(time);
+    if (this.markCount) {
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      const marks = this.markProgram;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.marks);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.marks.subarray(0, this.markCount * 11));
+      this.common(marks, fade);
+      gl.uniform1f(marks.u.uLine, 0.65 * this.ratio);
+      this.attribute(marks, "aPos", this.buffers.marks, 3, 11, 0);
+      this.attribute(marks, "aColor", this.buffers.marks, 4, 11, 3);
+      this.attribute(marks, "aShape", this.buffers.marks, 4, 11, 7);
+      gl.drawArrays(gl.POINTS, 0, this.markCount);
+      this.release(marks);
+    }
+
+    this.placeLabels(now, fade);
+    const c = this.camera;
+    this.onCamera(this.width / 2 + Math.sin(c.yaw) * 260 - c.shiftX * 120, this.height / 2 + c.pitch * 160, (this.fitDist || c.dist) / c.dist);
+  }
+
+  pushFx(x, y, z, r, g, b, radius, alpha) {
+    if (this.fxCount >= MAX_FX) return;
+    const o = this.fxCount++ * 10, f = this.fx;
+    f[o] = x; f[o + 1] = y; f[o + 2] = z; f[o + 3] = r; f[o + 4] = g; f[o + 5] = b;
+    f[o + 6] = radius; f[o + 7] = 0; f[o + 8] = alpha; f[o + 9] = 1;
+  }
+
+  pushMark(i, color, alpha, radius, shape, angle, extra) {
+    if ((this.markCount + 1) * 11 > this.marks.length) return;
+    const o = this.markCount++ * 11, m = this.marks, c = rgb(color);
+    m[o] = this.pos[i * 3]; m[o + 1] = this.pos[i * 3 + 1]; m[o + 2] = this.pos[i * 3 + 2];
+    m[o + 3] = c[0]; m[o + 4] = c[1]; m[o + 5] = c[2]; m[o + 6] = alpha;
+    m[o + 7] = radius; m[o + 8] = shape; m[o + 9] = angle; m[o + 10] = extra;
+  }
+
+  /* Selection, open todos, project hubs, agents, work arcs and rings. */
+  buildMarks(time) {
+    this.markCount = 0;
+    for (let k = 0; k < this.markNodes.length; k++) {
+      const node = this.nodes[this.markNodes[k]];
+      const lit = this.nodeInfo[node.i * 4 + 2] > 0.2;
+      if (node === this._selected) continue;
+      if (node.kind === "agent") {
+        const s = node.radius * 1.9;
+        this.pushMark(node.i, node.color, lit ? 0.9 : 0.12, s, 1, 0, 0);
+        if (node.online && !REDUCED_MOTION) {
+          const p = (time / 1.6 + node.phase) % 1;
+          this.pushMark(node.i, node.color, (1 - p) * (lit ? 0.5 : 0.08), s, 0, 0, p * 16);
+        }
+      } else if (node.kind === "hub") {
+        this.pushMark(node.i, node.color, lit ? 0.5 : 0.08, node.radius * 1.7, 0, 0, 0);
+      } else {
+        this.pushMark(node.i, node.color, lit ? 0.8 : 0.08, node.radius * 1.5, 0, 0, 0);
+      }
+    }
+    if (this._selected) this.pushMark(this._selected.i, "#ffffff", 0.95, this._selected.radius * 2.4, 0, 0, 0);
+    for (const [project, work] of this.working) {
+      const node = this.byId.get("p:" + project);
+      if (!node) continue;
+      if (REDUCED_MOTION) this.pushMark(node.i, work.color, 0.95, node.radius * 2.5, 0, 0, 5);
+      else this.pushMark(node.i, work.color, 0.95, node.radius * 2.5, 2, (time / 0.52) % (Math.PI * 2), 5);
+    }
+    for (const ring of this.rings) {
+      const node = this.byId.get(ring.key);
+      if (!node) continue;
+      const p = ring.age / 2.2;
+      this.pushMark(node.i, ring.color || node.color, (1 - p) * 0.9, node.radius + p * 46, 0, 0, 0);
+    }
+  }
+
+  /* ---- Labels (DOM) ---- */
+
+  buildLabels() {
+    for (const label of this.fixedLabels) label.element.remove();
+    this.fixedLabels = [];
+    for (const node of this.nodes) {
+      if (node.kind === "neuron" || !node.label) continue;
+      const element = el("span", "glabel " + node.kind, node.label);
+      if (node.kind === "agent") element.style.color = node.color;
+      element.hidden = true;
+      this.labelLayer.prepend(element);
+      this.fixedLabels.push({ node, element, x: NaN, y: NaN, o: -1, shown: false });
+    }
+    for (const label of this.memoryLabels) label.node = null;
+    this.memoryPickedAt = 0;
+  }
+
+  hideLabels() {
+    for (const label of this.fixedLabels) this.showLabel(label, false);
+    for (const label of this.memoryLabels) this.showLabel(label, false);
+    for (const work of this.working.values()) work.image.hidden = true;
+  }
+
+  showLabel(label, shown) {
+    if (label.shown !== shown) { label.shown = shown; label.element.hidden = !shown; }
+  }
+
+  moveLabel(label, x, y, opacity) {
+    x = Math.round(x); y = Math.round(y);
+    if (x !== label.x || y !== label.y) {
+      label.x = x; label.y = y;
+      label.element.style.transform = `translate(${x}px, ${y}px)`;
+    }
+    const o = Math.round(opacity * 20) / 20;
+    if (o !== label.o) { label.o = o; label.element.style.opacity = String(o); }
+  }
+
+  /* How bright a point reads at depth w (as the fog in the shaders). */
+  fogAt(w) {
+    return 1 - 0.65 * Math.min(Math.max((w - this.fog[0]) / (this.fog[1] - this.fog[0]), 0), 1);
+  }
+
+  placeLabels(now, fade) {
+    const out = this.scratchLabel || (this.scratchLabel = new Float32Array(3));
+    const unit = this.pixelsPerUnit();
+    for (const label of this.fixedLabels) {
+      const node = label.node;
+      if (node.kind === "hub" && !this._showLabels) { this.showLabel(label, false); continue; }
+      this.project(node.i, out);
+      const w = out[2];
+      if (w <= 0 || out[0] < -100 || out[0] > this.width + 100 || out[1] < -40 || out[1] > this.height + 40) {
+        this.showLabel(label, false); continue;
+      }
+      const lit = this.nodeInfo[node.i * 4 + 2] > 0.2;
+      const r = (node.radius * unit) / w;
+      const y = node.kind === "hub" ? out[1] - r * 2 - 7 : out[1] + r * 1.9 + 5;
+      this.showLabel(label, true);
+      this.moveLabel(label, out[0], y, (lit ? 0.95 : 0.15) * this.fogAt(w) * fade);
+    }
+    // Memories: only the nearest, largest few, and only when close enough
+    // to read. Which ones is decided a few times a second.
+    if (now - this.memoryPickedAt > 150) {
+      this.memoryPickedAt = now;
+      this.pickMemoryLabels(unit);
+    }
+    for (const label of this.memoryLabels) {
+      const node = label.node;
+      if (!node || !this._showLabels) { this.showLabel(label, false); continue; }
+      this.project(node.i, out);
+      const w = out[2], r = (node.radius * unit) / w;
+      if (w <= 0 || r < 6) { this.showLabel(label, false); continue; }
+      this.showLabel(label, true);
+      this.moveLabel(label, out[0], out[1] + r + 5, Math.min((r - 6) * 0.25, 0.75) * this.fogAt(w) * fade);
+    }
+    for (const [project, work] of this.working) {
+      const node = this.byId.get("p:" + project);
+      if (!node || !work.image.complete || !work.image.naturalWidth) { work.image.hidden = true; continue; }
+      this.project(node.i, out);
+      if (out[2] <= 0) { work.image.hidden = true; continue; }
+      const r = (node.radius * 2.5 * unit) / out[2] + 5;
+      work.image.hidden = false;
+      work.image.style.transform = `translate(${Math.round(out[0] + r + 2)}px, ${Math.round(out[1] - r - 8)}px)`;
+    }
+  }
+
+  pickMemoryLabels(unit) {
+    const chosen = this.chosenScratch || (this.chosenScratch = []);
+    chosen.length = 0;
+    if (this._showLabels) {
+      this.projectAll();
+      for (let i = 0; i < this.count; i++) {
+        const node = this.nodes[i];
+        if (node.kind !== "neuron" || !node.label || this.nodeInfo[i * 4 + 2] < 0.2) continue;
+        const w = this.screen[i * 3 + 2], x = this.screen[i * 3], y = this.screen[i * 3 + 1];
+        if (w <= 0 || x < 0 || x > this.width || y < 0 || y > this.height) continue;
+        const r = (node.radius * unit) / w;
+        if (r < 6) continue;
+        chosen.push(node);
+        node.labelSize = r;
+      }
+      chosen.sort((a, b) => b.labelSize - a.labelSize);
+    }
+    for (let k = 0; k < this.memoryLabels.length; k++) {
+      const label = this.memoryLabels[k], node = chosen[k] || null;
+      if (label.node === node) continue;
+      label.node = node;
+      if (node) label.element.textContent = node.label.length > 34 ? node.label.slice(0, 33) + "…" : node.label;
+    }
+  }
+
+  /* ---- Pointer ---- */
+
+  /* The world point under screen point (px, py) at view depth w. */
+  unproject(px, py, w, out) {
+    const c = this.camera;
+    const ndcX = (px / this.width) * 2 - 1, ndcY = 1 - (py / this.height) * 2;
+    const xv = ((ndcX - c.shiftX) * w) / this.proj[0], yv = ((ndcY - c.shiftY) * w) / this.proj[5], zv = -w;
+    for (let k = 0; k < 3; k++) out[k] = this.eye[k] + this.right[k] * xv + this.up[k] * yv + this.back[k] * zv;
+    return out;
+  }
+
+  interact() { this.lastInteraction = performance.now(); this.invalidate(); }
+
+  bind() {
+    const canvas = this.canvas, pointer = this.pointer;
+    const touches = new Map();
+    let pinch = null;
+    const startPinch = () => {
+      const [a, b] = [...touches.values()];
+      pinch = { distance: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1), dist: this.camera.dist, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+      if (pointer.node && this.worker) this.worker.postMessage({ type: "release", index: pointer.node.i });
+      pointer.node = null;
+      pointer.moved = true; // a pinch is never a tap
+    };
+    const pan = (dx, dy) => {
+      const c = this.camera, scale = (c.dist * 2 * Math.tan(FOV / 2)) / this.height;
+      for (let k = 0; k < 3; k++) c.target[k] += (-this.right[k] * dx + this.up[k] * dy) * scale;
+      this.touched = true;
+    };
+    canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+    canvas.addEventListener("pointerdown", (event) => {
+      canvas.setPointerCapture(event.pointerId);
+      if (event.pointerType === "touch") {
+        touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (touches.size === 2) { startPinch(); return; }
+        if (touches.size > 2) return;
+      }
+      pointer.down = true; pointer.moved = false;
+      pointer.x = event.clientX; pointer.y = event.clientY;
+      pointer.pan = event.button === 1 || event.button === 2 || event.shiftKey || event.ctrlKey || event.metaKey;
+      pointer.node = pointer.pan ? null : this.nodeAt(event.clientX, event.clientY, event.pointerType === "touch" ? 18 : 9);
+      if (pointer.node) {
+        const out = this.project(pointer.node.i, new Float32Array(3));
+        pointer.depth = out[2];
+      }
+      canvas.classList.add("dragging");
+      this.interact();
+    });
+    canvas.addEventListener("pointermove", (event) => {
+      if (touches.has(event.pointerId)) {
+        touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (pinch && touches.size >= 2) {
+          const [a, b] = [...touches.values()];
+          const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+          const distance = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
+          this.camera.dist = Math.min(Math.max((pinch.dist * pinch.distance) / distance, 40), 20000);
+          pan(mid.x - pinch.mid.x, mid.y - pinch.mid.y);
+          pinch.mid = mid;
+          this.touched = true;
+          this.interact();
+          return;
+        }
+      }
+      if (pointer.down) {
+        const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
+        if (Math.abs(dx) + Math.abs(dy) > 3) pointer.moved = true;
+        pointer.x = event.clientX; pointer.y = event.clientY;
+        if (pointer.node) {
+          if (pointer.moved) {
+            const p = this.unproject(event.clientX, event.clientY, pointer.depth, new Float32Array(3));
+            const i = pointer.node.i;
+            this.pos[i * 3] = p[0]; this.pos[i * 3 + 1] = p[1]; this.pos[i * 3 + 2] = p[2];
+            this.posDirty = true;
+            if (this.worker) { this.worker.postMessage({ type: "drag", index: i, x: p[0], y: p[1], z: p[2] }); this.settling = true; }
+          }
+        } else if (pointer.pan) {
+          pan(dx, dy);
+        } else {
+          const c = this.camera;
+          c.yaw -= dx * 0.006;
+          c.pitch = Math.min(Math.max(c.pitch + dy * 0.006, -1.35), 1.35);
+          this.touched = true;
+        }
+        this.interact();
+        return;
+      }
+      if (event.pointerType === "touch") return;
+      const node = this.nodeAt(event.clientX, event.clientY);
+      if (node !== this.hover) {
+        this.hover = node;
+        canvas.classList.toggle("pointing", !!node);
+        this.restyle();
+      }
+      this.onHover(node, event.clientX, event.clientY);
+    });
+    const release = (event) => {
+      if (touches.delete(event.pointerId) && pinch) {
+        if (touches.size >= 2) { startPinch(); return; }
+        pinch = null;
+        if (touches.size === 1) {
+          const [rest] = [...touches.values()];
+          pointer.down = true; pointer.x = rest.x; pointer.y = rest.y; pointer.pan = false;
+          return;
+        }
+      }
+      if (!pointer.down) return;
+      pointer.down = false;
+      canvas.classList.remove("dragging");
+      if (pointer.node && this.worker) this.worker.postMessage({ type: "release", index: pointer.node.i });
+      if (!pointer.moved && event.type === "pointerup") this.onSelect(pointer.node);
+      pointer.node = null;
+      this.interact();
+    };
+    canvas.addEventListener("pointerup", release);
+    canvas.addEventListener("pointercancel", release);
+    canvas.addEventListener("pointerleave", () => {
+      if (this.hover) { this.hover = null; this.restyle(); }
+      this.onHover(null);
+    });
+    canvas.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      const c = this.camera;
+      c.dist = Math.min(Math.max(c.dist * Math.exp(event.deltaY * 0.0012), 40), 20000);
+      this.touched = true;
+      this.interact();
+    }, { passive: false });
+  }
+}
+
+/* WebGL when the browser has it, the flat canvas renderer otherwise (or
+   with ?graph=2d), so the page always works. */
+function createGraph(canvas) {
+  if (new URLSearchParams(location.search).get("graph") !== "2d") {
+    try {
+      return new Graph3D(canvas);
+    } catch (error) {
+      // A context that was created stays tied to its canvas: a fresh
+      // canvas takes the 2D one.
+      if (error && error.contextTaken) {
+        const fresh = canvas.cloneNode(false);
+        canvas.replaceWith(fresh);
+        canvas = fresh;
+      }
+    }
+  }
+  return new FlatGraph(canvas);
+}
+
 /* ---------- Data shaping ---------- */
 
 function secondsSince(iso) {
@@ -776,7 +2092,8 @@ window.addEventListener("resize", drawStars);
 
 /* ---------- App ---------- */
 
-const graph = new Graph($("graph"));
+const graph = createGraph($("graph"));
+if (graph.mode !== "2d") $("graph-hint").textContent = "drag to turn · shift-drag to move · scroll to zoom";
 
 // Project and memory labels can be hidden; the choice is remembered per browser.
 const LABELS_KEY = "lore.graph.labels";
