@@ -134,7 +134,7 @@ impl Lore {
             session_id: Some(caller.session_id.clone()),
             tool: pending.tool.into(),
             level: pending.level.clone(),
-            query: Self::clean(guard, &pending.query)
+            query: Self::clean_logged(guard, &pending.query)
                 .chars()
                 .take(databases::MAX_QUERY_BYTES)
                 .collect(),
@@ -154,11 +154,11 @@ impl Lore {
         duration: Duration,
         guard: &ops::Guard,
     ) {
-        let one_line: String = Self::clean(guard, &pending.query)
+        let one_line: String = Self::clean_logged(guard, &pending.query)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let detail: String = Self::clean(guard, detail)
+        let detail: String = Self::clean_logged(guard, detail)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -206,7 +206,7 @@ impl Lore {
     fn db_refuse(&self, caller: &Caller, pending: &Pending, reason: &str, guard: &ops::Guard) {
         let mut row = self.db_row(caller, pending, guard);
         row.outcome = "denied".into();
-        row.detail = clip(&Self::clean(guard, reason), 500);
+        row.detail = clip(&Self::clean_logged(guard, reason), 500);
         if let Err(error) = self.db.log_db_query(&row) {
             tracing::warn!(%error, "writing the query log failed");
         }
@@ -617,7 +617,7 @@ impl Lore {
             };
             let id = stored.info.id;
             let _ = blocking(move || {
-                let detail_clean = clip(&Self::clean(&g, &detail), 500);
+                let detail_clean = clip(&Self::clean_logged(&g, &detail), 500);
                 if let Err(error) = this.db.finish_db_query(
                     row_id,
                     outcome,
@@ -887,6 +887,15 @@ mod tests {
         // The ops log and the activity feed have it too.
         let ops = lore.db.ops_log(10).unwrap();
         assert!(ops.iter().any(|o| o.provider == "db"), "{ops:?}");
+    }
+
+    #[tokio::test]
+    async fn a_lone_key_header_does_not_hide_the_rest_of_a_logged_query() {
+        let lore = test_lore("closed-pem");
+        let session = hello(&lore, "codex", None).await;
+        let sql = format!("SELECT '-----BEGIN OPENSSH {} KEY-----'; DROP TABLE users", "PRIVATE");
+        let _ = query(&lore, "codex", &session, json!({"connection": "nothing", "sql": sql})).await;
+        assert!(log(&lore)[0].query.contains("DROP TABLE users"), "{:?}", log(&lore)[0]);
     }
 
     #[test]

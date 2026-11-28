@@ -9456,7 +9456,7 @@ mod tests {
         let (codes, hashes) = crate::totp::new_recovery_codes(&account).unwrap();
         admin.db.replace_recovery_codes(&account, &hashes).unwrap();
         make_stale(&admin, "luis-token");
-        for (method, path) in FRESH_ROUTES {
+        for (method, path) in FRESH_ROUTES.iter().chain(databases::FRESH_ROUTES) {
             let path = path.replace("{id}", "1").replace("{name}", "viewer");
             let response = send_as(
                 reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
@@ -9470,6 +9470,25 @@ mod tests {
             let body: serde_json::Value = response.json().await.unwrap_or_default();
             assert_eq!(body["reauth"], true, "{method} {path}");
         }
+        // A write grant on a database needs a fresh sign-in; read does not.
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            "/admin/api/databases/1/access",
+            "luis-token",
+            json!({ "agent": "codex", "level": "write" }),
+        )
+        .await;
+        assert_eq!(response.status(), 403);
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            "/admin/api/databases/1/access",
+            "luis-token",
+            json!({ "agent": "codex", "level": "read" }),
+        )
+        .await;
+        assert_eq!(response.status(), 404, "no connection 1, but no reauth either");
         // The password alone does not confirm an account with a second step.
         let response = send_as(
             reqwest::Method::POST,

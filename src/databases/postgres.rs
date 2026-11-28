@@ -683,6 +683,7 @@ mod tests {
         if !live::enabled() {
             return;
         }
+        let _table = live::PG_TABLE.lock().await;
         setup().await;
         let target = live::target(Kind::Postgres);
         let out = query(&target, Level::Read, "SELECT id, item, price, meta, at FROM orders WHERE id <= $1 ORDER BY id", &[json!(3)], &live::limits()).await.unwrap();
@@ -701,6 +702,7 @@ mod tests {
         if !live::enabled() {
             return;
         }
+        let _table = live::PG_TABLE.lock().await;
         setup().await;
         let target = live::target(Kind::Postgres);
         // sqlguard lets a WITH through; the read-only transaction stops it.
@@ -743,6 +745,7 @@ mod tests {
         if !live::enabled() {
             return;
         }
+        let _table = live::PG_TABLE.lock().await;
         setup().await;
         let target = live::target(Kind::Postgres);
         let out = query(&target, Level::Write, "UPDATE orders SET item = $1 WHERE id = $2", &[json!("renamed"), json!(1)], &live::limits()).await.unwrap();

@@ -1097,7 +1097,7 @@ enforces too (`statement_timeout`, `max_execution_time` / `max_statement_time`,
 - **Credentials.** A connection's password is encrypted with `LORE_VAULT_KEY`
   (XChaCha20-Poly1305, bound to the connection id) and decrypted only for one call.
   No API answer, log line, `Debug` output or JSON backup carries it (the full database
-  backup carries it encrypted). Storing a password (adding, editing, importing) needs
+  backup carries it encrypted). Storing a password (adding, editing, importing) and deleting a connection need
   a fresh sign-in. Every stored password, also URL-encoded, is redacted from every
   answer lore gives (database answers, `dokploy`, `ssh`, …) and is known to the leak
   scan of public pushes.

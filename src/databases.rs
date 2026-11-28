@@ -1119,6 +1119,9 @@ mod tests {
 pub(crate) mod live {
     use super::*;
 
+    /// Held by the tests that share the live PostgreSQL's `orders` table.
+    pub static PG_TABLE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     pub fn enabled() -> bool {
         std::env::var("LORE_TEST_DATABASES").is_ok_and(|v| v == "1")
     }

@@ -9161,6 +9161,8 @@ mod tests {
             sorted(read_only),
             sorted(vec![
                 "assistants",
+                "db_list",
+                "db_schema",
                 "file_get",
                 "files",
                 "get",
@@ -9186,6 +9188,7 @@ mod tests {
             sorted(vec![
                 "amend",
                 "cloudflare",
+                "db_query",
                 "delegate",
                 "dokploy",
                 "file_delete",
@@ -9206,6 +9209,8 @@ mod tests {
             sorted(vec![
                 "ask",
                 "cloudflare",
+                "db_query",
+                "db_schema",
                 "delegate",
                 "dokploy",
                 "git_server",

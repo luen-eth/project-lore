@@ -31,11 +31,13 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/admin/api/databases/dokploy/import", Access::Needs(Perm::Integrations)),
 ];
 
-/// Routes that need a fresh authentication: each stores a password.
-/// (`PUT …/access` needs one for `write`; its handler checks.)
+/// Routes that need a fresh authentication: storing a password (adding,
+/// editing, importing) and deleting a connection. (`PUT …/access` needs
+/// one for `write`; its handler checks.)
 pub(super) const FRESH_ROUTES: &[(&str, &str)] = &[
     ("POST", "/admin/api/databases"),
     ("PUT", "/admin/api/databases/{id}"),
+    ("DELETE", "/admin/api/databases/{id}"),
     ("POST", "/admin/api/databases/dokploy/import"),
 ];
 
