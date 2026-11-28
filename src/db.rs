@@ -15,6 +15,8 @@ use crate::users::Perms;
 
 mod agents;
 pub use agents::*;
+mod browser;
+pub use browser::*;
 mod builtin;
 pub use builtin::*;
 mod rename;
@@ -395,8 +397,9 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// server vault (`servers`, `server_access`, `server_commands`) and the
 /// file vault (`vault_files`, `vault_file_versions`, `vault_file_agents`,
 /// `vault_links`, `vault_log`, `task_vault_files`); an older binary
-/// ignores them.
-pub const SCHEMA_VERSION: i64 = 11;
+/// ignores them. 12: the agent browser (`browser_allow`,
+/// `browser_sessions`, `browser_events`); an older binary ignores them.
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// Columns every database lore ever created has in `entries`: a full
 /// backup without them is not a lore database.
@@ -1413,14 +1416,17 @@ pub struct Backup {
     /// undo).
     #[serde(default)]
     pub project_alias_merges: Vec<String>,
+    /// The agent browser's allowlist (owner configuration, no secrets).
+    #[serde(default)]
+    pub browser_allow: Vec<BrowserAllow>,
 }
 
 /// The backup version this build writes.
-const BACKUP_VERSION: u32 = 5;
+const BACKUP_VERSION: u32 = 6;
 
 /// Backup versions this build can read. Version 1 had no embeddings; version
 /// 2 had no sessions, profile or rules; version 3 had no board; version 4
-/// had no files.
+/// had no files; version 5 had no browser allowlist.
 const BACKUP_VERSIONS: std::ops::RangeInclusive<u32> = 1..=BACKUP_VERSION;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2225,6 +2231,7 @@ impl Db {
         let delegations = self.delegations()?;
         let project_aliases = self.project_aliases()?.into_iter().collect();
         let project_alias_merges = self.merged_project_aliases()?;
+        let browser_allow = self.browser_allow()?;
         Ok(Backup {
             format: BACKUP_FORMAT.to_string(),
             version: BACKUP_VERSION,
@@ -2246,6 +2253,7 @@ impl Db {
             delegations,
             project_aliases,
             project_alias_merges,
+            browser_allow,
         })
     }
 
@@ -2552,6 +2560,14 @@ impl Db {
                 }
             }
         }
+        // Backups older than version 6 carry no allowlist: the one kept
+        // here stays.
+        if backup.version >= 6 {
+            tx.execute_batch(
+                "DELETE FROM browser_allow; DELETE FROM sqlite_sequence WHERE name = 'browser_allow';",
+            )?;
+            browser::insert_backup_allow(&tx, &backup.browser_allow)?;
+        }
         tx.commit()?;
         Ok(backup.entries.len())
     }
@@ -2831,6 +2847,8 @@ impl Db {
                 )?;
             }
         }
+        // Allowlist entries not listed yet are added.
+        browser::insert_backup_allow(&tx, &backup.browser_allow)?;
         tx.commit()?;
         Ok((added, present))
     }
@@ -4160,6 +4178,16 @@ impl Db {
                 |row| row.get(0),
             )
             .optional()?;
+        if provider == BROWSER_PROVIDER {
+            // The browser knows off and full; without a row a built-in
+            // agent has it and every other agent has not.
+            return Ok(match level.as_deref() {
+                Some("full") => "full".into(),
+                Some(_) => "off".into(),
+                None if self.is_builtin_agent(&agent)? => "full".into(),
+                None => "off".into(),
+            });
+        }
         if provider == MAIL_PROVIDER {
             // The mailbox only knows off and read: a row that says `full`
             // means read, and no row means off.
@@ -4184,6 +4212,19 @@ impl Db {
             anyhow::bail!("level must be one of: {}", OPS_LEVELS.join(", "));
         }
         let conn = self.lock();
+        if provider == BROWSER_PROVIDER {
+            // The default depends on the agent, so the level is always
+            // stored; `read` means off.
+            if level == "read" {
+                level = "off".into();
+            }
+            conn.execute(
+                "INSERT INTO ops_permissions (agent, provider, level) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (agent, provider) DO UPDATE SET level = excluded.level",
+                params![agent, provider, level],
+            )?;
+            return Ok(());
+        }
         if provider == MAIL_PROVIDER {
             // `full` is read for the mailbox, and the default is off: only
             // a grant is stored.
@@ -4976,6 +5017,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(builtin::SCHEMA)?;
     conn.execute_batch(signin::SCHEMA)?;
     conn.execute_batch(vaults::SCHEMA)?;
+    conn.execute_batch(browser::SCHEMA)?;
     add_missing_columns(conn)?;
     migrate_fts(conn)?;
     // A database from before the registry: every agent it has seen gets a
@@ -5594,12 +5636,12 @@ fn normalize_file_project(project: &str) -> Result<String> {
 /// HTTP path can never pick up the mailbox's row.
 fn normalize_level_provider(provider: &str) -> Result<String> {
     let provider = provider.trim().to_lowercase();
-    if provider == MAIL_PROVIDER {
+    if provider == MAIL_PROVIDER || provider == BROWSER_PROVIDER {
         Ok(provider)
     } else {
         normalize_provider(&provider).map_err(|_| {
             anyhow::anyhow!(
-                "provider must be one of: {}, {MAIL_PROVIDER}",
+                "provider must be one of: {}, {MAIL_PROVIDER}, {BROWSER_PROVIDER}",
                 PROVIDERS.join(", ")
             )
         })
@@ -7991,7 +8033,7 @@ mod tests {
 
         let json = serde_json::to_string(&db.export().unwrap()).unwrap();
         let backup: Backup = serde_json::from_str(&json).unwrap();
-        assert_eq!(backup.version, 5);
+        assert_eq!(backup.version, BACKUP_VERSION);
         assert_eq!(backup.files.len(), 3);
         assert!(backup.files.iter().any(|file| file.embedding.is_some()));
 
@@ -8089,12 +8131,12 @@ mod tests {
             db.merge(&older).unwrap();
         }
         assert_eq!(db.file_counts().unwrap().versions, 2);
-        // Version 6 does not exist yet.
+        // The next version does not exist yet.
         let mut newer = serde_json::to_value(&v4).unwrap();
         newer
             .as_object_mut()
             .unwrap()
-            .insert("version".into(), serde_json::json!(6));
+            .insert("version".into(), serde_json::json!(BACKUP_VERSION + 1));
         let newer: Backup = serde_json::from_value(newer).unwrap();
         assert!(db.restore(&newer).is_err());
     }
