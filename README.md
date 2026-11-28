@@ -1404,7 +1404,7 @@ Every admin route is mapped to exactly one access level in a table in
 | `PUT`, `DELETE` | `/admin/api/rules/{id}` | `settings` |
 | `PUT`, `DELETE` | `/admin/api/integrations/{provider}` | `integrations` |
 | `POST` | `/admin/api/integrations/{provider}/test` | `integrations` |
-| `PUT` | `/admin/api/integrations/permissions` | `integrations` |
+| `PUT` | `/admin/api/integrations/permissions` (fresh when it gives an agent the browser) | `integrations` |
 | `PUT` | `/admin/api/integrations/enabled` | `integrations` |
 | `PUT` | `/admin/api/integrations/leakscan` | `integrations` |
 | `GET` | `/admin/servers.js`, `/admin/vaults.css`, `/admin/vaultfiles.js` | nothing |
@@ -1424,7 +1424,8 @@ Every admin route is mapped to exactly one access level in a table in
 | `GET` | `/admin/browser.js`, `/admin/floatwin.js` | nothing |
 | `GET` | `/admin/api/browser` (state, allowlist, never allowed, suggestions, last sessions), `/admin/api/browser/events?session=&limit=` | signed in |
 | `PUT` | `/admin/api/browser/settings` (`{enabled?, idle_seconds?, max_minutes?}`) | `agents` |
-| `POST`, `DELETE` | `/admin/api/browser/allow`, `/admin/api/browser/allow/{id}` | `agents` |
+| `POST` | `/admin/api/browser/allow` (fresh) | `agents` |
+| `DELETE` | `/admin/api/browser/allow/{id}` | `agents` |
 | `POST` | `/admin/api/browser/release`, `/stop`, `/open` | `agents` |
 | `GET` | `/admin/api/browser/live` (WebSocket; `Origin` must be the page's own) | `agents` |
 | `GET` | `/admin/api/users` | `users` |
@@ -2596,6 +2597,17 @@ owner allows.
    (`LORE_BROWSER_SUBNET` / `_RANGE` / `_IP_LORE` if it clashes). lore's proxy for the
    browser listens there (`:3128`); browser-host answers only that address with the
    token.
+   On the production server the `172.31.x` defaults clash with existing networks;
+   its stack sets:
+
+   ```
+   LORE_BROWSER_TOKEN=<openssl rand -hex 32>
+   LORE_BROWSER_SUBNET=10.250.42.64/28
+   LORE_BROWSER_RANGE=10.250.42.72/29
+   LORE_BROWSER_IP_LORE=10.250.42.66
+   LORE_BROWSER_DENY=<the dashboards and admin UIs under the owner's domain>
+   LORE_BROWSER_SERVER_IP=<the server's public address>
+   ```
 3. Set `LORE_BROWSER_SERVER_IP` to the server's public address to get the Dokploy
    preview suggestion, and add the first allowlist entries on the Browser panel
    (header button **Browser**, `agents` permission).
@@ -2607,7 +2619,9 @@ owner allows.
    default network (for example `172.17.0.1/32`), so Traefik is reached from inside.
 
 **The allowlist** (Browser panel; every change applies to the next request and is
-logged):
+logged; adding an entry, and giving an agent the browser, needs a sign-in from the
+last ten minutes; a JSON backup import checks every entry as the page does, drops
+the ones that fail, and touches the allowlist only for an importer with `agents`):
 
 - `example.com` is that name, `.example.com` every name under it (not the name
   itself), `*-159-195-68-174.sslip.io` any first label ending so (a leading `*` covers
@@ -2621,11 +2635,17 @@ logged):
   range `1-2-3-4.sslip.io` could point anywhere; the page warns about wildcard DNS
   services without a range, and about tunnels, paste sites and request catchers.
   lore's proxy forwards plain HTTP for allowed hosts (rewritten to origin form,
-  without proxy headers, one request per connection) and tunnels HTTPS.
+  with the `Host` set to the checked name, without proxy headers, one request per
+  connection) and tunnels HTTPS. A tunnel must name the host it was opened for: the
+  TLS ClientHello's server name (or, for a plain `ws://` upgrade, its `Host`) must be
+  that host, so an allowed address cannot carry another site. A ClientHello without
+  a server name is accepted only for an exact-name entry (it reaches that one name
+  anyway), never for a `.domain` or `*` entry. Chrome sends no Encrypted Client Hello
+  here (it cannot look up the DNS records that announce it).
 - **Never allowed**, whatever the allowlist says, and listed on the panel with the
   reason: lore's own hosts (`LORE_ALLOWED_HOSTS` and the host the admin page is
   served on), the stored Dokploy and GitLab servers' hosts, `LORE_BROWSER_DENY`, IP
-  literals, and any address that is loopback, link-local (cloud metadata at
+  literals and names whose last label is all digits (`0177.0.0.1`), and any address that is loopback, link-local (cloud metadata at
   `169.254.169.254`), unspecified or multicast, lore's own addresses, the agent
   networks or the browser network. A private address is reached only through an
   entry's private range. So `.luen.casa` opens the owner's sites while
@@ -2680,7 +2700,9 @@ runs only while an admin page watches, and sends only changed frames.
 (`closed`, `idle`, `max_time`, `owner_release`, `owner_stop`, `crash`, `memory`,
 `restart`, `run_ended`, `session_closed`, `disabled`), pages and actions.
 `browser_events`: every call with its URL, every refusal (by lore or its proxy, with
-the host and reason), the owner's actions and allowlist changes; kept
+the host and reason; each refused host once a minute, at most 200 per session), the
+owner's actions and allowlist changes (each action is written before it runs and
+gets its outcome after, failures included); kept
 `LORE_BROWSER_LOG_DAYS` (90; `0` forever). `browser_open` also writes an activity
 note. No screenshot or page content is ever stored. The JSON backup carries the
 allowlist (not the sessions or events).
