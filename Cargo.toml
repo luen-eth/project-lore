@@ -13,7 +13,9 @@ anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
-chacha20poly1305 = "0.10"
+# `stream`: the file vault encrypts large files chunk by chunk (aead/stream,
+# already in the lock).
+chacha20poly1305 = { version = "0.10", features = ["stream"] }
 fastembed = "7"
 flate2 = "1"
 getrandom = "0.3"
@@ -39,7 +41,8 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["c
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Already built (through tempfile); named here for the runner's terminals: a PTY,
 # its window size, a new session for the shell, and killing that session;
-# statvfs for the server-stats widget's disk figure.
+# statvfs for the server-stats widget's disk figure and the file vault's
+# free-space check.
 rustix = { version = "1", features = ["pty", "termios", "process", "fs"] }
 # Already built through rustls; named here for WebAuthn signature checks and
 # the authenticator app's HMAC-SHA1.
@@ -51,6 +54,13 @@ data-encoding = "2.11"
 ciborium = "0.2.2"
 # QR codes for setting up an authenticator app, rendered as SVG only.
 qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
+# The server vault's SSH client: pure Rust on the ring already in the tree
+# (no aws-lc, no OpenSSL, no compression). Pinned exactly: it is 0.x and pins
+# its own ssh-key release candidate, which lore uses through `russh::keys`.
+russh = { version = "=0.65.4", default-features = false, features = ["ring", "rsa"] }
+# Already built (through the RustCrypto crates); named here to wipe SSH keys
+# and passphrases from memory.
+zeroize = "1"
 
 [profile.release]
 opt-level = 3
