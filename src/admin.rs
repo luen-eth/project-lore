@@ -2798,12 +2798,14 @@ async fn events(
     // The embedding worker: loading, re-embedding (n of total), ready.
     let embedding = BroadcastStream::new(admin.embedder.subscribe()).filter_map(|message| {
         let status = message.ok()?;
-        let event = Event::default().event("embedding").json_data(&status).ok()?;
+        let event = Event::default()
+            .event("embedding")
+            .json_data(&status)
+            .ok()?;
         Some(Ok(event))
     });
-    let stream = crate::shutdown::until_stopping(
-        activity.merge(runs).merge(stats).merge(embedding),
-    );
+    let stream =
+        crate::shutdown::until_stopping(activity.merge(runs).merge(stats).merge(embedding));
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
 }
 

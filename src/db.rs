@@ -3985,9 +3985,8 @@ impl Db {
     pub fn files_missing_embeddings(&self, next: bool, limit: usize) -> Result<Vec<FileInfo>> {
         let conn = self.lock();
         let column = if next { "embedding_next" } else { "embedding" };
-        let sql = format!(
-            "SELECT {FILE_COLUMNS} FROM files WHERE {column} IS NULL ORDER BY id LIMIT ?1"
-        );
+        let sql =
+            format!("SELECT {FILE_COLUMNS} FROM files WHERE {column} IS NULL ORDER BY id LIMIT ?1");
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![limit as i64], FileInfo::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -7127,16 +7126,28 @@ mod tests {
         let b = db.insert(&entry("p", "beta", "second")).unwrap();
         db.use_embedding_model("old").unwrap();
         // 2 dimensions for the old model, 3 for the new one.
-        assert!(db.store_embedding(a.id, &vector("old", &[1.0, 0.0])).unwrap());
-        assert!(db.store_embedding(b.id, &vector("old", &[0.0, 1.0])).unwrap());
+        assert!(
+            db.store_embedding(a.id, &vector("old", &[1.0, 0.0]))
+                .unwrap()
+        );
+        assert!(
+            db.store_embedding(b.id, &vector("old", &[0.0, 1.0]))
+                .unwrap()
+        );
         // A vector of a model no column belongs to is not stored.
-        assert!(!db.store_embedding(a.id, &vector("new", &[1.0, 0.0, 0.0])).unwrap());
+        assert!(
+            !db.store_embedding(a.id, &vector("new", &[1.0, 0.0, 0.0]))
+                .unwrap()
+        );
         assert_eq!(db.missing_embedding_count(false).unwrap(), 0);
 
         db.begin_embedding_switch("new").unwrap();
         assert_eq!(db.next_embedding_model().unwrap().as_deref(), Some("new"));
         assert_eq!(db.missing_embedding_count(true).unwrap(), 2);
-        assert!(db.store_embedding(a.id, &vector("new", &[0.0, 0.0, 1.0])).unwrap());
+        assert!(
+            db.store_embedding(a.id, &vector("new", &[0.0, 0.0, 1.0]))
+                .unwrap()
+        );
         // Not finished while an entry lacks its new vector.
         assert!(!db.finish_embedding_switch("new").unwrap());
         // The old model still answers; the new one does not yet.
@@ -7167,14 +7178,23 @@ mod tests {
         .unwrap();
         assert_eq!(db.missing_embedding_count(true).unwrap(), 2);
         assert_eq!(db.missing_embedding_count(false).unwrap(), 1);
-        assert!(db.store_embedding(a.id, &vector("old", &[1.0, 0.0])).unwrap());
+        assert!(
+            db.store_embedding(a.id, &vector("old", &[1.0, 0.0]))
+                .unwrap()
+        );
         for id in [a.id, b.id] {
-            assert!(db.store_embedding(id, &vector("new", &[0.0, 0.0, 1.0])).unwrap());
+            assert!(
+                db.store_embedding(id, &vector("new", &[0.0, 0.0, 1.0]))
+                    .unwrap()
+            );
         }
         // An entry written meanwhile holds the switch up too.
         let c = db.insert(&entry("p", "gamma", "third")).unwrap();
         assert!(!db.finish_embedding_switch("new").unwrap());
-        assert!(db.store_embedding(c.id, &vector("new", &[0.0, 1.0, 0.0])).unwrap());
+        assert!(
+            db.store_embedding(c.id, &vector("new", &[0.0, 1.0, 0.0]))
+                .unwrap()
+        );
         assert!(!db.finish_embedding_switch("other").unwrap());
         assert!(db.finish_embedding_switch("new").unwrap());
 
@@ -7184,7 +7204,10 @@ mod tests {
         assert_eq!(db.missing_embedding_count(false).unwrap(), 0);
         // Old-model vectors arriving late are refused; old queries find
         // nothing by meaning; new ones do.
-        assert!(!db.store_embedding(a.id, &vector("old", &[1.0, 0.0])).unwrap());
+        assert!(
+            !db.store_embedding(a.id, &vector("old", &[1.0, 0.0]))
+                .unwrap()
+        );
         assert!(semantic(&db, &vector("old", &[0.0, 1.0])).is_empty());
         assert_eq!(semantic(&db, &vector("new", &[0.0, 1.0, 0.0])), vec![c.id]);
 

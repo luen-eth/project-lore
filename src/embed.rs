@@ -321,6 +321,9 @@ pub struct Status {
     pub rss_mb: u64,
 }
 
+/// A switch's progress reaches open pages every this many vectors.
+const PROGRESS_EVERY: usize = 16;
+
 struct Inner {
     enabled: bool,
     /// `LORE_EMBEDDING_MODEL`: used until a model is chosen on the page.
@@ -433,11 +436,7 @@ impl Embedder {
         if !self.inner.enabled {
             return None;
         }
-        Some(
-            self.active_model()
-                .unwrap_or(self.inner.default)
-                .name(),
-        )
+        Some(self.active_model().unwrap_or(self.inner.default).name())
     }
 
     /// The model `LORE_EMBEDDING_MODEL` names.
@@ -583,8 +582,8 @@ impl Embedder {
         if self.loaded().is_none() {
             let stored = db.embedding_model()?;
             let stored_model = stored.as_deref().and_then(Model::parse);
-            let keep_old = matches!(stored_model, Some(model) if model != target)
-                && db.embedded_count()? > 0;
+            let keep_old =
+                matches!(stored_model, Some(model) if model != target) && db.embedded_count()? > 0;
             let model = if keep_old {
                 stored_model.expect("checked above")
             } else {
@@ -615,9 +614,15 @@ impl Embedder {
                 status.total = total;
             });
             let count = backfill_with(&active, db, false, &mut |done| {
-                self.set_status(|status| status.done = done);
+                if done % PROGRESS_EVERY == 0 || done == total {
+                    self.set_status(|status| status.done = done);
+                }
             })?;
-            tracing::info!(count, model = active.kind.name(), "embedded entries and files");
+            tracing::info!(
+                count,
+                model = active.kind.name(),
+                "embedded entries and files"
+            );
         }
         if active.kind == target {
             db.clear_embedding_switch()?;
@@ -650,9 +655,12 @@ impl Embedder {
             });
             let mut changed = false;
             backfill_with(&next, db, true, &mut |done| {
-                self.set_status(|status| status.done = done);
-                if self.target(db) != target {
-                    changed = true;
+                if done % PROGRESS_EVERY == 0 || done == total {
+                    self.set_status(|status| status.done = done);
+                    // Another choice made meanwhile ends this switch.
+                    if self.target(db) != target {
+                        changed = true;
+                    }
                 }
             })?;
             if changed || self.target(db) != target {
@@ -720,7 +728,11 @@ impl Embedder {
         }
         let size = dir_size(&dir);
         std::fs::remove_dir_all(&dir).with_context(|| format!("deleting {}", dir.display()))?;
-        tracing::info!(model = model.name(), bytes = size, "deleted a cached embedding model");
+        tracing::info!(
+            model = model.name(),
+            bytes = size,
+            "deleted a cached embedding model"
+        );
         Ok(size)
     }
 }
@@ -803,8 +815,14 @@ mod tests {
         for alias in ["embeddinggemma", "gemma-300m", " EmbeddingGemma-300M "] {
             assert_eq!(Model::parse(alias), Some(Model::Gemma300m));
         }
-        assert_eq!(Model::parse("bekko-embedding-v1-a8m"), Some(Model::BekkoA8m));
-        assert_eq!(Model::parse("bekko-embedding-v1-a25m"), Some(Model::BekkoA25m));
+        assert_eq!(
+            Model::parse("bekko-embedding-v1-a8m"),
+            Some(Model::BekkoA8m)
+        );
+        assert_eq!(
+            Model::parse("bekko-embedding-v1-a25m"),
+            Some(Model::BekkoA25m)
+        );
         assert_eq!(Model::parse("gemma"), None);
         assert_eq!(Model::parse(""), None);
     }
@@ -877,6 +895,95 @@ mod tests {
         assert_eq!(embedder.embed_query("x").unwrap(), None);
     }
 
+    /// A runtime switch with real models: the worker starts with one,
+    /// switches when another is chosen, search answers throughout, and the
+    /// old model leaves memory. `cargo test -- --ignored a_runtime_switch`
+    /// (LORE_TEST_MODEL_CACHE reuses a cache).
+    #[test]
+    #[ignore = "downloads and loads two models"]
+    fn a_runtime_switch_reembeds_everything_and_unloads_the_old_model() {
+        let cache = std::env::var("LORE_TEST_MODEL_CACHE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir().join("lore-model-cache"));
+        let dir = std::env::temp_dir().join(format!("lore-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir.join("lore.db")).unwrap();
+        for n in 0..60 {
+            db.insert(&crate::db::NewEntry {
+                project: format!("p{}", n % 6),
+                kind: "note".into(),
+                title: format!("Note {n}: disk full on server {n}"),
+                body: "docker builder prune freed space; sunucu diski doldu".into(),
+                agent: "test".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let wait = |embedder: &Embedder,
+                    events: &mut broadcast::Receiver<Status>,
+                    model: Model|
+         -> Vec<Status> {
+            let mut seen = Vec::new();
+            for _ in 0..600 {
+                loop {
+                    match events.try_recv() {
+                        Ok(status) => seen.push(status),
+                        Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+                let status = embedder.status();
+                if status.phase == "ready" && status.active == Some(model.name()) {
+                    return seen;
+                }
+                assert_ne!(status.phase, "failed", "{status:?}");
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            panic!("no switch to {} in five minutes", model.name());
+        };
+        // LORE_TEST_SWITCH=from,to picks the two models.
+        let pair = std::env::var("LORE_TEST_SWITCH").unwrap_or_default();
+        let mut names = pair.split(',').filter_map(Model::parse);
+        let from = names.next().unwrap_or(Model::BekkoA8m);
+        let to = names.next().unwrap_or(Model::Gemma300m);
+        let embedder = Embedder::spawn(from, cache, db.clone(), None);
+        let mut events = embedder.subscribe();
+        wait(&embedder, &mut events, from);
+        assert_eq!(db.embedding_model().unwrap().as_deref(), Some(from.name()));
+        assert_eq!(db.missing_embedding_count(false).unwrap(), 0);
+        let rss_one = rss_mb();
+
+        embedder.select(&db, to).unwrap();
+        // Search keeps answering by meaning during the switch.
+        let query = embedder.embed_query("disk doldu").unwrap().unwrap();
+        assert!(
+            !db.search("zz", Some(&query), None, None, 5, 0.0)
+                .unwrap()
+                .is_empty()
+        );
+        let seen = wait(&embedder, &mut events, to);
+        assert!(seen.iter().any(|s| s.phase == "switching"), "{seen:?}");
+        let peak = seen.iter().map(|s| s.rss_mb).max().unwrap_or(0);
+        let rss_after = rss_mb();
+        assert_eq!(db.embedding_model().unwrap().as_deref(), Some(to.name()));
+        assert_eq!(db.next_embedding_model().unwrap(), None);
+        assert_eq!(db.missing_embedding_count(false).unwrap(), 0);
+        let query = embedder.embed_query("disk doldu").unwrap().unwrap();
+        assert_eq!(query.values.len(), to.dimensions());
+        let hits = db.search("zz", Some(&query), None, None, 5, 0.0).unwrap();
+        assert_eq!(hits.len(), 5);
+        eprintln!(
+            "RSS: {} alone {rss_one} MiB, peak during the switch {peak} MiB, {} alone {rss_after} MiB",
+            from.name(),
+            to.name()
+        );
+        assert!(
+            rss_after < peak,
+            "the old model's memory was not given back"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Loads each model for real (downloads it on the first run) and checks
     /// the vectors: `cargo test -- --ignored loads_`. Set
     /// LORE_TEST_MODEL_CACHE to reuse a cache.
@@ -888,14 +995,20 @@ mod tests {
             .unwrap_or_else(|_| std::env::temp_dir().join("lore-model-cache"));
         let only = std::env::var("LORE_TEST_MODELS").unwrap_or_default();
         for model in Model::ALL {
-            if !only.is_empty() && !only.split(',').any(|name| Model::parse(name) == Some(model)) {
+            if !only.is_empty()
+                && !only
+                    .split(',')
+                    .any(|name| Model::parse(name) == Some(model))
+            {
                 continue;
             }
             let loaded = Loaded {
                 kind: model,
                 session: Mutex::new(model.load(&cache).unwrap()),
             };
-            let query = loaded.embed(model.prefixes().0, "sunucuda disk doldu").unwrap();
+            let query = loaded
+                .embed(model.prefixes().0, "sunucuda disk doldu")
+                .unwrap();
             let right = loaded
                 .passage("Server disk full: Docker build cache filled /var/lib/docker")
                 .unwrap();

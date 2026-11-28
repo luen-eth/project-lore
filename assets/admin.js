@@ -2823,6 +2823,16 @@ function connectStream() {
     }
     window.dispatchEvent(new CustomEvent("lore-run", { detail: run }));
   });
+  // The embedding worker: loading a model, re-embedding, ready.
+  source.addEventListener("embedding", (event) => {
+    let status;
+    try { status = JSON.parse(event.data); } catch (_) { return; }
+    const before = state.embedding && state.embedding.status;
+    if (state.embedding) state.embedding.status = status;
+    renderEmbeddingStatus(status);
+    // A switch that just ended changes which model is in use.
+    if (before && before.phase !== "ready" && status.phase === "ready" && !$("backup").hidden) loadEmbeddings();
+  });
   // The server's resource use, for the widget in stats.js.
   source.addEventListener("stats", (event) => {
     let sample;
@@ -3577,6 +3587,7 @@ $("backup-toggle").addEventListener("click", () => {
   $("backup-toggle").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) {
     backupStatus("");
+    loadEmbeddings();
     // The menus share a corner; only one is open at a time.
     $("profile").hidden = true;
     $("profile-toggle").setAttribute("aria-expanded", "false");
@@ -5435,6 +5446,102 @@ function resetOwnPassword() {
   security.recovery = [];
   closeReauth(false);
   securityStatus("");
+}
+
+/* The search model: which one is in use, a switch's progress, and per
+   model what it costs (download, memory, speed) and how well it found
+   lore-like notes in the benchmark. Choosing needs every permission and a
+   fresh sign-in. */
+function megabytes(bytes) {
+  return bytes >= 1024 * 1024 * 1024 ? `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB` : `${Math.round(bytes / (1024 * 1024))} MB`;
+}
+
+function renderEmbeddingStatus(status) {
+  const box = $("embedding-status");
+  if (!box || !status) return;
+  box.replaceChildren();
+  const text = {
+    off: "Semantic search is off (LORE_EMBEDDINGS=off); search is by keywords only.",
+    loading: status.target ? `Loading ${status.target}…` : "Loading the model…",
+    embedding: `Embedding new memories with ${status.active}: ${status.done} of ${status.total}.`,
+    switching: `Switching to ${status.target}: ${status.done} of ${status.total} embedded again. Search uses ${status.active} until then.`,
+    ready: `In use: ${status.active}.`,
+    failed: `The embedding worker failed: ${status.error || "unknown error"}. Search falls back to keywords where needed; it retries in ten minutes or when you choose a model.`,
+  }[status.phase] || status.phase;
+  box.append(el("span", "", text));
+  if (status.rss_mb) box.append(el("span", "muted", ` Server memory: ${status.rss_mb} MB.`));
+  if ((status.phase === "switching" || status.phase === "embedding") && status.total) {
+    const bar = document.createElement("progress");
+    bar.max = status.total; bar.value = status.done;
+    box.append(bar);
+  }
+}
+
+async function loadEmbeddings() {
+  let data;
+  try {
+    const response = await api("/admin/api/embeddings");
+    if (!response.ok) return;
+    data = await response.json();
+  } catch (_) { return; }
+  state.embedding = data;
+  renderEmbeddingStatus(data.status);
+  const list = $("embedding-models");
+  list.replaceChildren();
+  const admin = ALL_PERMISSIONS.every(can);
+  for (const model of data.models) {
+    const item = el("li", model.active ? "active" : "");
+    const tags = [];
+    if (model.active) tags.push("in use");
+    if (model.chosen && !model.active) tags.push("chosen, switching");
+    if (model.name === data.default) tags.push("LORE_EMBEDDING_MODEL");
+    if (model.cached_bytes) tags.push(`downloaded, ${megabytes(model.cached_bytes)}`);
+    const head = el("span", "");
+    head.append(el("span", "model-name", model.name), el("span", "model-tags", tags.length ? " · " + tags.join(" · ") : ""));
+    const h = model.hints;
+    const hints = el("span", "model-hints",
+      `${model.dimensions} dimensions · about ${h.ram_mb} MB of memory · ${h.disk_mb} MB download · ` +
+      `${h.entry_ms} ms per memory on 4 CPUs · quality ${h.ndcg.toFixed(2)} (nDCG@10 on the Turkish/English benchmark)` +
+      (h.note ? ` · ${h.note}` : ""));
+    const actions = el("span", "model-actions");
+    if (admin && data.enabled && !model.chosen) {
+      const use = el("button", "ghost small", "Use");
+      use.type = "button";
+      use.addEventListener("click", () => chooseEmbeddingModel(model, data));
+      actions.append(use);
+    }
+    if (admin && model.cached_bytes && !model.active && !model.chosen) {
+      const remove = el("button", "ghost small danger", "Delete download");
+      remove.type = "button";
+      remove.addEventListener("click", () => deleteCachedModel(model));
+      actions.append(remove);
+    }
+    item.append(head, actions, hints);
+    list.append(item);
+  }
+}
+
+async function chooseEmbeddingModel(model, data) {
+  const h = model.hints;
+  const warning = `Switch the search model to ${model.name}?\n\n` +
+    `Every memory and file is embedded again in the background (${h.entry_ms} ms each on 4 CPUs, ` +
+    `so a few minutes for a couple of thousand). Until it finishes, search keeps using the current model; ` +
+    `both models are in memory meanwhile (${model.name} takes about ${h.ram_mb} MB). ` +
+    `The download is ${h.disk_mb} MB the first time.` + (h.note ? `\n\nLicence: ${h.note}.` : "");
+  if (!confirm(warning)) return;
+  const { response, body } = await sendFresh("/admin/api/embeddings/model", { model: model.name }, "PUT");
+  if (!response.ok) {
+    renderEmbeddingStatus({ phase: "failed", error: body.error || `HTTP ${response.status}` });
+    return;
+  }
+  loadEmbeddings();
+}
+
+async function deleteCachedModel(model) {
+  if (!confirm(`Delete the downloaded files of ${model.name} (${megabytes(model.cached_bytes)})? Choosing it later downloads them again.`)) return;
+  const { response, body } = await sendFresh(`/admin/api/embeddings/cache/${encodeURIComponent(model.name)}`, undefined, "DELETE");
+  if (!response.ok) backupStatus(body.error || `Deleting failed (HTTP ${response.status}).`);
+  loadEmbeddings();
 }
 
 /* A JSON request that may need a fresh sign-in: on 403 {reauth} the
