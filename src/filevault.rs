@@ -130,6 +130,9 @@ pub struct FileVault {
     pub free_space: Mutex<Option<u64>>,
     /// Upload tickets (see `vaulttools`), by token hash.
     pub tickets: Mutex<std::collections::HashMap<String, crate::filevault::Ticket>>,
+    /// How the public origin of a URL is found: `LORE_TRUST_PROXY` and
+    /// `LORE_ALLOWED_HOSTS`, as for OAuth.
+    origin_rules: Mutex<(bool, Vec<String>)>,
 }
 
 impl Default for FileVault {
@@ -166,7 +169,27 @@ impl FileVault {
             #[cfg(test)]
             free_space: Mutex::new(None),
             tickets: Mutex::default(),
+            origin_rules: Mutex::default(),
         }
+    }
+
+    /// Sets how URLs for the public listener are built.
+    pub fn set_origin_rules(&self, trust_proxy: bool, allowed_hosts: Vec<String>) {
+        *self.origin_rules.lock().unwrap_or_else(|e| e.into_inner()) = (trust_proxy, allowed_hosts);
+    }
+
+    /// The base of a URL for an agent: `LORE_RUNNER_LORE_URL` on the
+    /// internal listener, else the public origin the request came to.
+    pub fn base_url(&self, headers: &axum::http::HeaderMap, internal: bool) -> Option<String> {
+        if internal {
+            return crate::taskrunner::lore_url_from_env().ok();
+        }
+        let (trust, hosts) = self
+            .origin_rules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        crate::oauth::public_origin(headers, trust, &hosts)
     }
 
     /// `<data>/vault`.
@@ -484,8 +507,19 @@ impl BlobWriter {
         let failed = |e: std::io::Error| SaveError::Failed(format!("storing failed: {e}"));
         self.file.flush().map_err(failed)?;
         self.file.get_ref().sync_all().map_err(failed)?;
-        let is_text = is_text(&self.probe);
-        let content_type = detect_type(&self.probe, &self.name, is_text);
+        let content_type = detect_type(&self.probe, &self.name, is_text(&self.probe));
+        // A known binary format is never text, whatever its bytes are.
+        let is_text = is_text(&self.probe)
+            && !matches!(
+                content_type.as_str(),
+                "image/png"
+                    | "image/jpeg"
+                    | "image/gif"
+                    | "image/webp"
+                    | "application/pdf"
+                    | "application/zip"
+                    | "application/gzip"
+            );
         let scanner = leakscan::Scanner::new(guard);
         let mut findings = Vec::new();
         let label = scanner.label(&self.name);
@@ -570,6 +604,20 @@ pub fn detect_type(probe: &[u8], name: &str, is_text: bool) -> String {
     "application/octet-stream".into()
 }
 
+/// `type/subtype` of letters, digits, `.`, `+` and `-`.
+fn valid_type(kind: &str) -> bool {
+    let kind = kind.trim();
+    kind.len() <= 100
+        && kind.split_once('/').is_some_and(|(a, b)| {
+            [a, b].iter().all(|part| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+            })
+        })
+}
+
 /// Whether a type may be returned to an MCP client as an image block.
 pub fn is_image(kind: &str) -> bool {
     matches!(
@@ -591,6 +639,9 @@ pub struct VersionMeta {
     pub description: Option<String>,
     pub tags: Option<String>,
     pub provenance: Provenance,
+    /// A type the writer named, kept when lore found nothing more
+    /// specific than plain text or bytes (display only).
+    pub content_type: Option<String>,
 }
 
 /// Moves a written version into place and records it; an equal latest
@@ -616,7 +667,17 @@ pub fn commit(
         blob: written.blob.clone(),
         size: written.size as i64,
         sha256: written.sha256.clone(),
-        content_type: written.content_type.clone(),
+        content_type: match &meta.content_type {
+            Some(named)
+                if matches!(
+                    written.content_type.as_str(),
+                    "application/octet-stream" | "text/plain"
+                ) && valid_type(named) =>
+            {
+                named.to_ascii_lowercase()
+            }
+            _ => written.content_type.clone(),
+        },
         is_text: written.is_text,
         stream_nonce: written.stream_nonce.to_vec(),
         provenance: meta.provenance.clone(),
@@ -1140,6 +1201,30 @@ where
     tokio::task::spawn_blocking(move || commit(&db, &key, &vault, written, &meta))
         .await
         .map_err(|e| SaveError::Failed(format!("storing failed: {e}")))?
+}
+
+/// How a version came to be, in one line.
+pub fn provenance_line(version: &crate::db::VaultVersion) -> String {
+    if version.created_kind != "agent" {
+        return format!("uploaded by {}", version.created_by);
+    }
+    if let Some(server) = version.source.strip_prefix("server:") {
+        let (name, path) = server.split_once(':').unwrap_or((server, ""));
+        return format!("copied from {name}:{path} by {}", version.created_by);
+    }
+    match version.via.as_str() {
+        "run" => format!(
+            "saved by {} in run {}{}",
+            version.created_by,
+            version.run_id.as_deref().unwrap_or("?"),
+            version
+                .task_id
+                .map(|task| format!(" (task #{task})"))
+                .unwrap_or_default()
+        ),
+        "terminal" => format!("saved by {} in a terminal", version.created_by),
+        _ => format!("saved by {} (session)", version.created_by),
+    }
 }
 
 #[cfg(test)]

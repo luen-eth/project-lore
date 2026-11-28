@@ -291,6 +291,26 @@ pub const STATUS: &[Status] = &[
         tr: ("Sunucuda komut çalışıyor…", "Komut çalıştı"),
         en: ("Running a command on a server…", "Command run"),
     },
+    Status {
+        tool: "vault_files",
+        tr: ("Kasa dosyaları listeleniyor…", "Kasa dosyaları listelendi"),
+        en: ("Listing vault files…", "Vault files listed"),
+    },
+    Status {
+        tool: "vault_file_get",
+        tr: ("Kasa dosyası okunuyor…", "Kasa dosyası okundu"),
+        en: ("Reading a vault file…", "Vault file read"),
+    },
+    Status {
+        tool: "vault_file_save",
+        tr: ("Dosya kasaya kaydediliyor…", "Dosya kasaya kaydedildi"),
+        en: ("Saving a file to the vault…", "File saved to the vault"),
+    },
+    Status {
+        tool: "vault_file_upload_url",
+        tr: ("Yükleme adresi hazırlanıyor…", "Yükleme adresi hazır"),
+        en: ("Preparing an upload URL…", "Upload URL ready"),
+    },
 ];
 
 /// The status texts of `tool` in `lang`, or `None` (no row, or `off`).

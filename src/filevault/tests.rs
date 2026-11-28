@@ -28,6 +28,7 @@ fn meta(folder: &str, name: &str, provenance: Provenance) -> VersionMeta {
         description: None,
         tags: None,
         provenance,
+        content_type: None,
     }
 }
 

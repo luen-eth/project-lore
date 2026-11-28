@@ -139,30 +139,6 @@ fn log(
     }
 }
 
-/// How a version came to be, in one line.
-pub(crate) fn provenance_line(version: &crate::db::VaultVersion) -> String {
-    if version.created_kind != "agent" {
-        return format!("uploaded by {}", version.created_by);
-    }
-    if let Some(server) = version.source.strip_prefix("server:") {
-        let (name, path) = server.split_once(':').unwrap_or((server, ""));
-        return format!("copied from {name}:{path} by {}", version.created_by);
-    }
-    match version.via.as_str() {
-        "run" => format!(
-            "saved by {} in run {}{}",
-            version.created_by,
-            version.run_id.as_deref().unwrap_or("?"),
-            version
-                .task_id
-                .map(|task| format!(" (task #{task})"))
-                .unwrap_or_default()
-        ),
-        "terminal" => format!("saved by {} in a terminal", version.created_by),
-        _ => format!("saved by {} (session)", version.created_by),
-    }
-}
-
 #[derive(Deserialize, Debug, Default)]
 struct ListQuery {
     #[serde(default)]
@@ -339,6 +315,7 @@ async fn upload(
             source: "upload".into(),
             ..Default::default()
         },
+        content_type: None,
     };
     let max = declared
         .unwrap_or(vault.config.file_max)
@@ -430,7 +407,7 @@ async fn detail(State(admin): State<Arc<Admin>>, Path(id): Path<i64>) -> Respons
                         .blob_path(&state.db, &version.blob)
                         .exists();
                     let mut value = serde_json::to_value(&version).unwrap_or_default();
-                    value["provenance"] = json!(provenance_line(&version));
+                    value["provenance"] = json!(filevault::provenance_line(&version));
                     value["content_missing"] = json!(!present);
                     if let Some(object) = value.as_object_mut() {
                         object.remove("blob");

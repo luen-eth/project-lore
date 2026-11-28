@@ -115,6 +115,11 @@ pub struct RunScope {
     /// verified (a shared-token session can name itself anything).
     #[serde(default)]
     pub requested_via: String,
+    /// Whether this run may save files to the vault (task runs; never a
+    /// conversation). Reading is decided per call from `task_vault_files`
+    /// for `task_id` and from the files this run saved; nothing else.
+    #[serde(default)]
+    pub vault_save: bool,
     /// The branches this run created (by a push through the git proxy or
     /// `repo_commit`), from lore's record of the run's ref updates
     /// (`agent_run_refs`): filled in each time the token is checked, never

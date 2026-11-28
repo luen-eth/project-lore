@@ -252,6 +252,7 @@ async fn run() -> Result<()> {
     }
     // The file vault: its limits (LORE_VAULT_*) and upload tickets.
     let file_vault = Arc::new(filevault::FileVault::new(filevault::FileConfig::from_env()?));
+    file_vault.set_origin_rules(trust_proxy, auth.allowed_hosts.clone());
     if vault.is_some() {
         match (db.vault_file_count(), db.vault_usage_total()) {
             (Ok(files), Ok(bytes)) => tracing::info!(
@@ -668,6 +669,10 @@ fn app_and_agents(
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .disable_allowed_hosts();
+    // The file vault's download and upload URLs for agents: behind the
+    // agent's own token, on both listeners (run and terminal tokens only
+    // on the internal one, as everywhere).
+    let vault_routes = lore.vault_routes();
     let internal_lore = lore.clone();
     let internal_mcp = StreamableHttpService::new(
         move || Ok(internal_lore.clone()),
@@ -685,13 +690,18 @@ fn app_and_agents(
     // own lore token and adds the stored credential upstream, where the
     // agent's machine never sees it.
     let git = gitproxy::router(Arc::new(GitProxy::new(auth.clone(), vault, events, guard)));
+    let vault_routes = vault_routes.layer(middleware::from_fn_with_state(
+        auth.clone(),
+        auth::require_token,
+    ));
     let agents = Router::new()
         .nest_service("/mcp", internal_mcp)
         .layer(middleware::from_fn_with_state(
             auth.clone(),
             auth::require_token,
         ))
-        .merge(git.clone());
+        .merge(git.clone())
+        .merge(vault_routes.clone());
     let mut app = Router::new()
         .nest_service("/mcp", mcp)
         .layer(middleware::from_fn_with_state(
@@ -699,7 +709,8 @@ fn app_and_agents(
             auth::require_token,
         ))
         .route("/health", get(|| async { "ok" }))
-        .merge(git);
+        .merge(git)
+        .merge(vault_routes);
     if let (Some(admin), Some(oauth)) = (admin, oauth) {
         app = app
             .merge(admin::router(Arc::new(admin.with_oauth(oauth.clone()))))
