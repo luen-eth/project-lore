@@ -370,7 +370,29 @@
     else if ($("browser-toggle")) $("browser-toggle").click();
   });
   window.addEventListener("load", adoptBrowser);
-  new MutationObserver(adoptBrowser).observe(menus.settings.menu, { childList: true });
+  new MutationObserver(() => { adoptBrowser(); placeSearchModel(); }).observe(menus.settings.menu, { childList: true });
+
+  /* The search model (embeddings) lives in the Backup panel (app.js); the
+     Settings menu offers it next to Servers, Vault and Databases, with the
+     Backup panel's own gate (shown only when Backup and restore is). */
+  const searchModel = el("button", "ghost", "Search model");
+  searchModel.id = "search-model-open";
+  searchModel.type = "button";
+  searchModel.setAttribute("role", "menuitem");
+  searchModel.addEventListener("click", () => {
+    if (!DESTINATIONS.backup.shown()) showDestination("backup");
+    const head = $("embedding-models");
+    if (head) setTimeout(() => head.scrollIntoView({ block: "center" }), 0);
+  });
+  function placeSearchModel() {
+    const items = [...menus.settings.menu.children];
+    const after = ["databases-toggle", "servers-toggle", "vault-toggle", "integrations-toggle"].map($).filter(Boolean)
+      .reduce((last, node) => (!last || items.indexOf(node) > items.indexOf(last) ? node : last), null);
+    if (after && after.nextSibling !== searchModel) after.after(searchModel);
+    searchModel.hidden = $("backup-toggle").hidden;
+  }
+  new MutationObserver(placeSearchModel).observe($("backup-toggle"), { attributes: true, attributeFilter: ["hidden"] });
+  window.addEventListener("load", placeSearchModel);
 
   /* ---------- Search: Ctrl+K, Enter lists the matches ---------- */
 
