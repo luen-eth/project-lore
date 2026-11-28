@@ -1,0 +1,937 @@
+//! lore's proxy for the agent browser: the browser container's only way
+//! out.
+//!
+//! The browser sits on an internal network with lore alone; Chrome sends
+//! every request to this listener (`--proxy-server`), and its resolver
+//! fails every other name. Unlike `lore proxy` (the agents' egress), the
+//! policy here is the owner's live allowlist, swapped whole on every
+//! change, and plain-HTTP requests are forwarded too, since Dokploy's
+//! preview deployments are served over `http://`.
+//!
+//! A request passes when, in this order:
+//! - the client is in the browser's subnet;
+//! - the host is a name, not an address;
+//! - no deny pattern matches it (lore's own hosts, the control panels);
+//! - an allowlist entry matches it and its port;
+//! - every address the name resolves to passes the address rule: never
+//!   loopback, link-local, unspecified or multicast, never lore's own
+//!   addresses, the agent networks or the browser network; a public
+//!   address must be inside the entry's `resolve_cidr` when it has one;
+//!   a private address only inside the entry's `private_cidr`.
+//!
+//! The address rule is checked on the addresses actually connected to,
+//! so a name cannot be pointed somewhere else between the check and the
+//! connection. Every refusal is reported to the caller's callback (the
+//! browser's log and the agent's `browser_logs`).
+
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+
+use anyhow::Result;
+use tokio::{
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+};
+
+use crate::auth::Cidr;
+use crate::runner::proxy::{HEAD_BYTES, answer, is_public, read_head, relay};
+
+/// The ports an entry allows when it names none.
+pub const DEFAULT_PORTS: &[u16] = &[80, 443];
+
+/// Largest response head of a forwarded plain-HTTP request.
+const RESPONSE_HEAD_BYTES: usize = 32 * 1024;
+
+/// One allowlist entry, as the owner wrote it on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowEntry {
+    /// `example.com` (that name), `.example.com` (every name under it) or
+    /// `*-1-2-3-4.sslip.io` (a leading `*` standing for one or more
+    /// characters of the first label).
+    pub pattern: String,
+    pub ports: Vec<u16>,
+    /// The resolved (public) address must be inside this range.
+    pub resolve_cidr: Option<Cidr>,
+    /// The names of this entry may resolve into this private range, and
+    /// only into it.
+    pub private_cidr: Option<Cidr>,
+}
+
+/// Why a request was refused: the sentence the agent and the log get.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The host is on the deny list: lore itself or a control panel.
+    Never { host: String, why: String },
+    /// No allowlist entry matches.
+    NotAllowed { host: String },
+    /// An entry matches, but not on this port.
+    Port { host: String, port: u16 },
+    /// The host is an IP address literal.
+    Address { host: String },
+    /// The name resolves somewhere the rule forbids.
+    Resolves { host: String, why: String },
+}
+
+impl Refusal {
+    pub fn host(&self) -> &str {
+        match self {
+            Refusal::Never { host, .. }
+            | Refusal::NotAllowed { host }
+            | Refusal::Port { host, .. }
+            | Refusal::Address { host }
+            | Refusal::Resolves { host, .. } => host,
+        }
+    }
+
+    /// The one sentence for the agent.
+    pub fn message(&self) -> String {
+        match self {
+            Refusal::Never { host, why } => {
+                format!("{host} is never allowed ({why})")
+            }
+            Refusal::NotAllowed { host } => format!(
+                "{host} is not on the browser's allowlist; the owner can allow it on the Browser \
+                 panel"
+            ),
+            Refusal::Port { host, port } => format!(
+                "port {port} is not allowed for {host}; the owner can add it to the allowlist \
+                 entry on the Browser panel"
+            ),
+            Refusal::Address { host } => {
+                format!("{host} is an address; the browser opens names on its allowlist only")
+            }
+            Refusal::Resolves { host, why } => format!("{host} is refused: {why}"),
+        }
+    }
+}
+
+/// What the browser's proxy lets through. Built from the allowlist and
+/// the computed deny list; replaced whole when either changes.
+#[derive(Debug, Clone, Default)]
+pub struct Policy {
+    pub allow: Vec<AllowEntry>,
+    /// Patterns (same syntax as the allowlist) and why each is denied.
+    pub deny: Vec<(String, String)>,
+    /// Ranges never connected to: lore's own addresses, the agent
+    /// networks, the browser network.
+    pub never: Vec<Cidr>,
+    /// Only clients in this range are served (the browser network);
+    /// `None` serves nobody.
+    pub clients: Option<Cidr>,
+    /// Only for the tests: loopback targets pass the address rule.
+    pub allow_loopback: bool,
+}
+
+/// The policy in force, swapped atomically.
+#[derive(Debug, Default)]
+pub struct SharedPolicy(RwLock<Arc<Policy>>);
+
+impl SharedPolicy {
+    pub fn new(policy: Policy) -> Self {
+        Self(RwLock::new(Arc::new(policy)))
+    }
+
+    pub fn get(&self) -> Arc<Policy> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set(&self, policy: Policy) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(policy);
+    }
+}
+
+/// A host name as lore compares it: lowercase, without a final dot.
+pub fn normalize_host(host: &str) -> String {
+    host.trim()
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase()
+}
+
+/// Whether `host` (normalised) is a plausible DNS name.
+fn is_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.parse::<IpAddr>().is_err()
+        && host
+            .split('.')
+            .all(|label| !label.is_empty() && label.len() <= 63)
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+}
+
+/// Whether a pattern (normalised) matches a host name (normalised).
+pub fn pattern_matches(pattern: &str, host: &str) -> bool {
+    if let Some(suffix) = pattern.strip_prefix('.') {
+        return host.len() > suffix.len() + 1 && host.ends_with(&format!(".{suffix}"));
+    }
+    if let Some(rest) = pattern.strip_prefix('*') {
+        let Some(prefix) = host.strip_suffix(rest) else {
+            return false;
+        };
+        return !prefix.is_empty() && !prefix.contains('.');
+    }
+    pattern == host
+}
+
+/// Checks a pattern the owner typed: the normalised pattern, or why it
+/// is refused. Warnings (tunnels, wildcard DNS services) are the caller's.
+pub fn validate_pattern(pattern: &str) -> Result<String, String> {
+    let pattern = normalize_host(pattern);
+    if pattern.is_empty() {
+        return Err("write a host name, `.domain` or `*-suffix.domain`".into());
+    }
+    if pattern.parse::<IpAddr>().is_ok() {
+        return Err("an address cannot be allowed; allow a name".into());
+    }
+    let body = pattern
+        .strip_prefix('.')
+        .or_else(|| pattern.strip_prefix('*'))
+        .unwrap_or(&pattern);
+    if body.contains('*') {
+        return Err("`*` may only stand at the start of the first label".into());
+    }
+    if pattern.starts_with('*') && (body.is_empty() || (body.starts_with('.') && body.len() < 2)) {
+        return Err("a bare `*` is not allowed".into());
+    }
+    let name = body.trim_start_matches(['.', '-']);
+    if !is_name(name) {
+        return Err(format!("\"{pattern}\" is not a host name"));
+    }
+    // `.com`, `*.io`: a whole top-level domain.
+    let labels = name.split('.').count();
+    if (pattern.starts_with('.') || pattern.starts_with('*')) && labels < 2 {
+        return Err("a whole top-level domain cannot be allowed".into());
+    }
+    Ok(pattern)
+}
+
+/// The ports of an entry, `80,443` when empty.
+pub fn parse_ports(text: &str) -> Result<Vec<u16>, String> {
+    let mut ports = Vec::new();
+    for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.parse::<u16>() {
+            Ok(port) if port > 0 => {
+                if !ports.contains(&port) {
+                    ports.push(port)
+                }
+            }
+            _ => return Err(format!("\"{part}\" is not a port")),
+        }
+    }
+    if ports.is_empty() {
+        ports.extend_from_slice(DEFAULT_PORTS);
+    }
+    Ok(ports)
+}
+
+/// Addresses no entry can open, `private_cidr` included.
+fn forbidden_always(ip: IpAddr) -> Option<&'static str> {
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_loopback() {
+                Some("it resolves to a loopback address")
+            } else if v4.is_link_local() {
+                Some("it resolves to a link-local address (the cloud metadata service lives there)")
+            } else if v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast() {
+                Some("it resolves to an address that is not a host")
+            } else {
+                None
+            }
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                Some("it resolves to a loopback address")
+            } else if (v6.segments()[0] & 0xffc0) == 0xfe80 {
+                Some("it resolves to a link-local address")
+            } else if v6.is_unspecified() || v6.is_multicast() {
+                Some("it resolves to an address that is not a host")
+            } else {
+                None
+            }
+        }
+    }
+}
+
+impl Policy {
+    /// The name check, before any DNS: the entry that allows `host:port`,
+    /// or the refusal.
+    pub fn check_name(&self, host: &str, port: u16) -> Result<&AllowEntry, Refusal> {
+        let host = normalize_host(host);
+        if host.parse::<IpAddr>().is_ok() {
+            return Err(Refusal::Address { host });
+        }
+        if !is_name(&host) {
+            return Err(Refusal::NotAllowed { host });
+        }
+        if let Some((_, why)) = self
+            .deny
+            .iter()
+            .find(|(pattern, _)| pattern_matches(pattern, &host))
+        {
+            return Err(Refusal::Never {
+                host,
+                why: why.clone(),
+            });
+        }
+        let mut matched = false;
+        for entry in &self.allow {
+            if pattern_matches(&entry.pattern, &host) {
+                matched = true;
+                if entry.ports.contains(&port) {
+                    return Ok(entry);
+                }
+            }
+        }
+        if matched {
+            Err(Refusal::Port { host, port })
+        } else {
+            Err(Refusal::NotAllowed { host })
+        }
+    }
+
+    /// The address rule for one resolved address of `entry`'s host.
+    pub fn check_address(&self, host: &str, entry: &AllowEntry, ip: IpAddr) -> Result<(), Refusal> {
+        let refuse = |why: String| {
+            Err(Refusal::Resolves {
+                host: normalize_host(host),
+                why,
+            })
+        };
+        if self.allow_loopback && ip.is_loopback() {
+            return Ok(());
+        }
+        if let Some(why) = forbidden_always(ip) {
+            return refuse(why.into());
+        }
+        if self.never.iter().any(|net| net.contains(ip)) {
+            return refuse("it resolves to lore or to one of its internal networks".into());
+        }
+        if is_public(ip) {
+            if let Some(range) = entry.resolve_cidr
+                && !range.contains(ip)
+            {
+                return refuse(format!(
+                    "it resolves to {ip}, outside the entry's range {range}"
+                ));
+            }
+            return Ok(());
+        }
+        match entry.private_cidr {
+            Some(range) if range.contains(ip) => Ok(()),
+            Some(range) => refuse(format!(
+                "it resolves to the private address {ip}, outside the entry's range {range}"
+            )),
+            None => refuse(format!(
+                "it resolves to the private address {ip}; only an entry with a private range \
+                 may reach private addresses"
+            )),
+        }
+    }
+
+    /// Whether a client address is served.
+    pub fn serves(&self, ip: IpAddr) -> bool {
+        self.clients.is_some_and(|range| range.contains(ip))
+    }
+}
+
+/// Called with every refusal: the host and the sentence.
+pub type OnRefuse = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// How many connections the proxy holds and for how long.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub total: usize,
+    pub idle: Duration,
+    pub lifetime: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            total: 64,
+            idle: Duration::from_secs(15 * 60),
+            lifetime: Duration::from_secs(60 * 60),
+        }
+    }
+}
+
+/// Serves until the listener fails. The policy is read again for every
+/// connection, so a change applies to the next one.
+pub async fn serve(
+    listener: TcpListener,
+    policy: Arc<SharedPolicy>,
+    limits: Limits,
+    on_refuse: OnRefuse,
+) {
+    let slots = Arc::new(Semaphore::new(limits.total));
+    loop {
+        let Ok((client, peer)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let current = policy.get();
+        if !current.serves(peer.ip()) {
+            tracing::warn!(%peer, "the browser proxy closed a connection from outside the browser network");
+            drop(client);
+            continue;
+        }
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            drop(client);
+            continue;
+        };
+        let on_refuse = on_refuse.clone();
+        tokio::spawn(async move {
+            let ended = tokio::time::timeout(
+                limits.lifetime,
+                handle(client, &current, limits.idle, &on_refuse),
+            );
+            match ended.await {
+                Ok(Err(error)) => {
+                    tracing::debug!(%peer, %error, "a browser proxy connection ended")
+                }
+                Err(_) => tracing::info!(%peer, "a browser proxy connection reached its lifetime"),
+                Ok(Ok(())) => {}
+            }
+            drop(slot);
+        });
+    }
+}
+
+/// Splits `host:port` (IPv6 in brackets) of a CONNECT target.
+fn split_authority(authority: &str, default_port: u16) -> Option<(String, u16)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(port) => port.parse().ok()?,
+            None if after.is_empty() => default_port,
+            None => return None,
+        };
+        return Some((host.to_string(), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) => Some((host.to_string(), port.parse().ok()?)),
+        None => Some((authority.to_string(), default_port)),
+    }
+}
+
+/// Resolves and connects under the address rule: the stream, or the
+/// refusal (or `None` when nothing answered).
+async fn connect(
+    policy: &Policy,
+    entry: &AllowEntry,
+    host: &str,
+    port: u16,
+) -> Result<Option<TcpStream>, Refusal> {
+    let resolved: Vec<SocketAddr> = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .map(Iterator::collect)
+    .unwrap_or_default();
+    if resolved.is_empty() {
+        return Err(Refusal::Resolves {
+            host: normalize_host(host),
+            why: "the name does not resolve".into(),
+        });
+    }
+    // Every address must pass: a name that also points inside is refused
+    // whole.
+    for addr in &resolved {
+        policy.check_address(host, entry, addr.ip())?;
+    }
+    for addr in &resolved {
+        if let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(addr)).await
+        {
+            return Ok(Some(stream));
+        }
+    }
+    Ok(None)
+}
+
+async fn handle(
+    mut client: TcpStream,
+    policy: &Policy,
+    idle: Duration,
+    on_refuse: &OnRefuse,
+) -> Result<()> {
+    let (head, end) = read_head(&mut client, HEAD_BYTES).await?;
+    let text = String::from_utf8_lossy(&head[..end]).into_owned();
+    let first = text.lines().next().unwrap_or_default().to_string();
+    let mut words = first.split_whitespace();
+    let (method, target, version) = (
+        words.next().unwrap_or(""),
+        words.next().unwrap_or(""),
+        words.next().unwrap_or(""),
+    );
+    let connect_method = method.eq_ignore_ascii_case("CONNECT");
+    let (host, port, path) = if connect_method {
+        match split_authority(target, 443) {
+            Some((host, port)) => (host, port, String::new()),
+            None => {
+                answer(&mut client, "400 Bad Request").await?;
+                return Ok(());
+            }
+        }
+    } else {
+        // Absolute form: http://host[:port]/path. https never comes this
+        // way (Chrome tunnels it).
+        let Some(rest) = target
+            .strip_prefix("http://")
+            .or_else(|| target.strip_prefix("HTTP://"))
+        else {
+            answer(&mut client, "400 Bad Request").await?;
+            return Ok(());
+        };
+        let (authority, path) = match rest.find(['/', '?']) {
+            Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], rest[i..].to_string()),
+            Some(i) => (&rest[..i], format!("/{}", &rest[i..])),
+            None => (rest, "/".to_string()),
+        };
+        if authority.contains('@') || !version.starts_with("HTTP/1.") {
+            answer(&mut client, "400 Bad Request").await?;
+            return Ok(());
+        }
+        match split_authority(authority, 80) {
+            Some((host, port)) => (host, port, path),
+            None => {
+                answer(&mut client, "400 Bad Request").await?;
+                return Ok(());
+            }
+        }
+    };
+    let refuse = |refusal: Refusal| {
+        on_refuse(refusal.host(), &refusal.message());
+        tracing::info!(host = %refusal.host(), reason = %refusal.message(), "the browser proxy refused a request");
+    };
+    let entry = match policy.check_name(&host, port) {
+        Ok(entry) => entry.clone(),
+        Err(refusal) => {
+            refuse(refusal);
+            answer(&mut client, "403 Forbidden").await?;
+            return Ok(());
+        }
+    };
+    let mut upstream = match connect(policy, &entry, &host, port).await {
+        Ok(Some(stream)) => stream,
+        Ok(None) => {
+            answer(&mut client, "502 Bad Gateway").await?;
+            return Ok(());
+        }
+        Err(refusal) => {
+            refuse(refusal);
+            answer(&mut client, "403 Forbidden").await?;
+            return Ok(());
+        }
+    };
+    if connect_method {
+        client
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .await?;
+        if head.len() > end {
+            upstream.write_all(&head[end..]).await?;
+        }
+        return relay(client, upstream, idle).await;
+    }
+    // Plain HTTP: one request, rewritten to origin form, without the
+    // proxy's own headers, on a connection closed after the answer.
+    let request = rewrite_request(&text, method, &path);
+    upstream.write_all(request.as_bytes()).await?;
+    if head.len() > end {
+        upstream.write_all(&head[end..]).await?;
+    }
+    let (response, response_end) = match read_head(&mut upstream, RESPONSE_HEAD_BYTES).await {
+        Ok(found) => found,
+        Err(_) => {
+            answer(&mut client, "502 Bad Gateway").await?;
+            return Ok(());
+        }
+    };
+    let response_text = String::from_utf8_lossy(&response[..response_end]).into_owned();
+    client
+        .write_all(close_headers(&response_text).as_bytes())
+        .await?;
+    if response.len() > response_end {
+        client.write_all(&response[response_end..]).await?;
+    }
+    relay(client, upstream, idle).await
+}
+
+/// Whether a header line is one of the hop-by-hop headers lore replaces.
+fn hop_header(line: &str) -> bool {
+    let name = line
+        .split_once(':')
+        .map(|(name, _)| name.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    name.starts_with("proxy-") || name == "connection" || name == "keep-alive"
+}
+
+/// A forwarded request's head: origin-form target, `Proxy-*`,
+/// `Connection` and `Keep-Alive` dropped, `Connection: close` added.
+fn rewrite_request(head: &str, method: &str, path: &str) -> String {
+    let mut out = format!("{method} {path} HTTP/1.1\r\n");
+    for line in head.split("\r\n").skip(1) {
+        if line.is_empty() || hop_header(line) {
+            continue;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    out
+}
+
+/// A response head with `Connection: close`, so the browser opens a new
+/// connection for its next request.
+fn close_headers(head: &str) -> String {
+    let mut lines = head.split("\r\n");
+    let mut out = format!("{}\r\n", lines.next().unwrap_or("HTTP/1.1 502 Bad Gateway"));
+    for line in lines {
+        if line.is_empty() || hop_header(line) {
+            continue;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str("Connection: close\r\nProxy-Connection: close\r\n\r\n");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    fn entry(pattern: &str) -> AllowEntry {
+        AllowEntry {
+            pattern: pattern.into(),
+            ports: DEFAULT_PORTS.to_vec(),
+            resolve_cidr: None,
+            private_cidr: None,
+        }
+    }
+
+    fn cidr(text: &str) -> Cidr {
+        Cidr::parse(text).unwrap()
+    }
+
+    #[test]
+    fn patterns_exact_suffix_and_leading_glob() {
+        assert!(pattern_matches("example.com", "example.com"));
+        assert!(!pattern_matches("example.com", "www.example.com"));
+        assert!(pattern_matches(".example.com", "www.example.com"));
+        assert!(pattern_matches(".example.com", "a.b.example.com"));
+        assert!(!pattern_matches(".example.com", "example.com"));
+        assert!(!pattern_matches(".example.com", "badexample.com"));
+        let glob = "*-159-195-68-174.sslip.io";
+        assert!(pattern_matches(
+            glob,
+            "preview-shop-a1b2c3-159-195-68-174.sslip.io"
+        ));
+        assert!(!pattern_matches(glob, "-159-195-68-174.sslip.io.x"));
+        assert!(!pattern_matches(glob, "159-195-68-174.sslip.io"));
+        // The glob covers one label only.
+        assert!(!pattern_matches(glob, "evil.x-159-195-68-174.sslip.io"));
+        assert!(!pattern_matches(glob, "1-2-3-4.sslip.io"));
+    }
+
+    #[test]
+    fn owner_patterns_are_validated() {
+        assert_eq!(validate_pattern(" Example.COM. ").unwrap(), "example.com");
+        assert_eq!(validate_pattern(".luen.casa").unwrap(), ".luen.casa");
+        assert!(validate_pattern("*-1-2-3-4.sslip.io").is_ok());
+        for bad in [
+            "",
+            "*",
+            ".com",
+            "*.io",
+            "1.2.3.4",
+            "a*.b.com",
+            "exa mple.com",
+            "*.",
+            ".",
+        ] {
+            assert!(validate_pattern(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_ports("").unwrap(), vec![80, 443]);
+        assert_eq!(parse_ports("3000, 80,3000").unwrap(), vec![3000, 80]);
+        assert!(parse_ports("0").is_err());
+        assert!(parse_ports("x").is_err());
+    }
+
+    fn policy() -> Policy {
+        let mut sslip = entry("*-159-195-68-174.sslip.io");
+        sslip.resolve_cidr = Some(cidr("159.195.68.174/32"));
+        let mut lan = entry("preview.lan.test");
+        lan.private_cidr = Some(cidr("192.168.5.0/24"));
+        lan.ports = vec![3000];
+        Policy {
+            allow: vec![entry(".luen.casa"), sslip, lan, entry("example.com")],
+            deny: vec![
+                ("data.luen.casa".into(), "it is lore".into()),
+                ("control.luen.casa".into(), "it is the Dokploy panel".into()),
+            ],
+            never: vec![
+                cidr("172.31.250.0/28"),
+                cidr("172.31.250.64/28"),
+                cidr("172.31.250.2/32"),
+            ],
+            clients: Some(cidr("172.31.250.64/28")),
+            allow_loopback: false,
+        }
+    }
+
+    #[test]
+    fn the_deny_list_beats_the_allowlist() {
+        let p = policy();
+        assert!(p.check_name("app.luen.casa", 443).is_ok());
+        assert!(matches!(
+            p.check_name("DATA.luen.casa.", 443),
+            Err(Refusal::Never { .. })
+        ));
+        assert!(matches!(
+            p.check_name("control.luen.casa", 80),
+            Err(Refusal::Never { .. })
+        ));
+        assert!(matches!(
+            p.check_name("example.org", 443),
+            Err(Refusal::NotAllowed { .. })
+        ));
+        assert!(matches!(
+            p.check_name("example.com", 22),
+            Err(Refusal::Port { port: 22, .. })
+        ));
+        assert!(matches!(
+            p.check_name("10.0.0.1", 80),
+            Err(Refusal::Address { .. })
+        ));
+        assert!(matches!(
+            p.check_name("[::1]", 80),
+            Err(Refusal::Address { .. })
+        ));
+        assert!(p.check_name("preview.lan.test", 3000).is_ok());
+        assert!(p.check_name("preview.lan.test", 80).is_err());
+        let message = p.check_name("example.org", 443).unwrap_err().message();
+        assert!(message.contains("allowlist"), "{message}");
+    }
+
+    #[test]
+    fn the_address_rule_with_resolve_and_private_ranges() {
+        let p = policy();
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let open = entry("example.com");
+        assert!(
+            p.check_address("example.com", &open, ip("93.184.215.14"))
+                .is_ok()
+        );
+        for bad in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "172.31.250.66",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(
+                p.check_address("example.com", &open, ip(bad)).is_err(),
+                "{bad}"
+            );
+        }
+        let sslip = p
+            .check_name("preview-a-x1-159-195-68-174.sslip.io", 80)
+            .unwrap()
+            .clone();
+        assert!(p.check_address("h", &sslip, ip("159.195.68.174")).is_ok());
+        assert!(p.check_address("h", &sslip, ip("1.2.3.4")).is_err());
+        let lan = p.check_name("preview.lan.test", 3000).unwrap().clone();
+        assert!(p.check_address("h", &lan, ip("192.168.5.9")).is_ok());
+        assert!(p.check_address("h", &lan, ip("192.168.6.9")).is_err());
+        // A private range never opens loopback, link-local or lore's
+        // networks, even when it covers them.
+        let mut wide = entry("x.test");
+        wide.private_cidr = Some(cidr("0.0.0.0/0"));
+        for bad in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.31.250.5",
+            "172.31.250.70",
+        ] {
+            assert!(p.check_address("x.test", &wide, ip(bad)).is_err(), "{bad}");
+        }
+        assert!(p.check_address("x.test", &wide, ip("10.1.1.1")).is_ok());
+        assert!(p.serves(ip("172.31.250.73")));
+        assert!(!p.serves(ip("172.31.250.9")));
+        assert!(!Policy::default().serves(ip("127.0.0.1")));
+    }
+
+    struct Proxy {
+        addr: SocketAddr,
+        shared: Arc<SharedPolicy>,
+        refused: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    async fn start(policy: Policy) -> Proxy {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shared = Arc::new(SharedPolicy::new(policy));
+        let refused: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let log = refused.clone();
+        let on_refuse: OnRefuse = Arc::new(move |host, _why| log.lock().unwrap().push(host.into()));
+        tokio::spawn(serve(
+            listener,
+            shared.clone(),
+            Limits::default(),
+            on_refuse,
+        ));
+        Proxy {
+            addr,
+            shared,
+            refused,
+        }
+    }
+
+    async fn ask(proxy: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(proxy).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut reply)).await;
+        String::from_utf8_lossy(&reply).into_owned()
+    }
+
+    fn local_policy(port: u16) -> Policy {
+        let mut site = entry("localhost");
+        site.ports = vec![port];
+        Policy {
+            allow: vec![site],
+            deny: vec![("lore.localhost".into(), "it is lore".into())],
+            never: vec![],
+            clients: Some(cidr("127.0.0.0/8")),
+            allow_loopback: true,
+        }
+    }
+
+    /// A one-request HTTP server that answers what it was sent.
+    async fn echo_http() -> (u16, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (head, end) = read_head(&mut socket, 8192).await.unwrap();
+            let text = String::from_utf8_lossy(&head[..end]).into_owned();
+            let body = "hello";
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            text
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn plain_http_is_forwarded_in_origin_form_without_proxy_headers() {
+        let (port, server) = echo_http().await;
+        let proxy = start(local_policy(port)).await;
+        let reply = ask(
+            proxy.addr,
+            &format!(
+                "GET http://localhost:{port}/a/b?c=1 HTTP/1.1\r\nHost: localhost:{port}\r\n\
+                 Proxy-Authorization: Basic eDp5\r\nProxy-Connection: keep-alive\r\n\
+                 Connection: keep-alive\r\nAccept: */*\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+        assert!(reply.ends_with("hello"), "{reply}");
+        assert!(reply.contains("Connection: close"), "{reply}");
+        assert!(
+            !reply.to_ascii_lowercase().contains("keep-alive"),
+            "{reply}"
+        );
+        let seen = server.await.unwrap();
+        assert!(seen.starts_with("GET /a/b?c=1 HTTP/1.1\r\n"), "{seen}");
+        assert!(seen.contains("Host: localhost:"), "{seen}");
+        assert!(seen.contains("Accept: */*"), "{seen}");
+        assert!(seen.contains("Connection: close"), "{seen}");
+        let lower = seen.to_ascii_lowercase();
+        assert!(!lower.contains("proxy-"), "{seen}");
+        assert!(!lower.contains("keep-alive"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn refusals_are_reported_and_a_swap_applies_to_the_next_request() {
+        let (port, _server) = echo_http().await;
+        let proxy = start(local_policy(port)).await;
+        let get = |host: &str| format!("GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        assert!(
+            ask(proxy.addr, &get("lore.localhost"))
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            ask(proxy.addr, &get("127.0.0.1"))
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            ask(proxy.addr, "CONNECT example.org:443 HTTP/1.1\r\n\r\n")
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            ask(proxy.addr, "GET ftp://x/ HTTP/1.1\r\n\r\n")
+                .await
+                .starts_with("HTTP/1.1 400")
+        );
+        assert_eq!(
+            *proxy.refused.lock().unwrap(),
+            vec!["lore.localhost", "127.0.0.1", "example.org"]
+        );
+        // The allowed site works, then a swap removes it at once.
+        let open = format!("CONNECT localhost:{port} HTTP/1.1\r\n\r\n");
+        let mut stream = TcpStream::connect(proxy.addr).await.unwrap();
+        stream.write_all(open.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 64];
+        let n = stream.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200"));
+        drop(stream);
+        let mut emptied = local_policy(port);
+        emptied.allow.clear();
+        proxy.shared.set(emptied);
+        assert!(ask(proxy.addr, &open).await.starts_with("HTTP/1.1 403"));
+    }
+
+    #[tokio::test]
+    async fn clients_outside_the_browser_network_are_closed() {
+        let mut policy = local_policy(1);
+        policy.clients = Some(cidr("172.31.250.64/28"));
+        let proxy = start(policy).await;
+        assert_eq!(
+            ask(proxy.addr, "CONNECT localhost:1 HTTP/1.1\r\n\r\n").await,
+            ""
+        );
+        assert!(proxy.refused.lock().unwrap().is_empty());
+    }
+}

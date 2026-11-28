@@ -50,7 +50,7 @@ pub const DEFAULT_ALLOW: &str = "api.anthropic.com,claude.ai,console.anthropic.c
 platform.claude.com,api.openai.com,auth.openai.com,chatgpt.com,api.deepseek.com,opencode.ai";
 
 /// Largest request head read.
-const HEAD_BYTES: usize = 8 * 1024;
+pub(crate) const HEAD_BYTES: usize = 8 * 1024;
 
 /// How many tunnels the proxy holds, in all and for one client, and how
 /// long one may last: one agent cannot take every tunnel, nor hold one for
@@ -329,7 +329,7 @@ pub async fn serve_with(listener: TcpListener, policy: Policy, limits: Limits) {
     }
 }
 
-async fn answer(client: &mut TcpStream, status: &str) -> Result<()> {
+pub(crate) async fn answer(client: &mut TcpStream, status: &str) -> Result<()> {
     client
         .write_all(
             format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
@@ -345,21 +345,7 @@ async fn tunnel(
     peer: IpAddr,
     idle: Duration,
 ) -> Result<()> {
-    let mut head = Vec::new();
-    let mut buffer = [0u8; 1024];
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = client.read(&mut buffer).await?;
-            if n == 0 || head.len() + n > HEAD_BYTES {
-                anyhow::bail!("no complete request head");
-            }
-            head.extend_from_slice(&buffer[..n]);
-        }
-        Ok(())
-    })
-    .await
-    .context("the request head took too long")??;
-    let end = head.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(0) + 4;
+    let (head, end) = read_head(&mut client, HEAD_BYTES).await?;
     let text = String::from_utf8_lossy(&head[..end]).into_owned();
     let mut words = text.lines().next().unwrap_or_default().split_whitespace();
     let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
@@ -427,9 +413,31 @@ async fn tunnel(
     relay(client, upstream, idle).await
 }
 
+/// Reads from `stream` until a complete head (`\r\n\r\n`) arrived,
+/// within ten seconds and `max` bytes: the bytes read and where the head
+/// ends (anything after it belongs to the body or the tunnel).
+pub(crate) async fn read_head(stream: &mut TcpStream, max: usize) -> Result<(Vec<u8>, usize)> {
+    let mut head = Vec::new();
+    let mut buffer = [0u8; 1024];
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buffer).await?;
+            if n == 0 || head.len() + n > max {
+                anyhow::bail!("no complete head");
+            }
+            head.extend_from_slice(&buffer[..n]);
+        }
+        Ok(())
+    })
+    .await
+    .context("the head took too long")??;
+    let end = head.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(0) + 4;
+    Ok((head, end))
+}
+
 /// Carries bytes both ways until both sides are done, or nothing passed
 /// for `idle`.
-async fn relay(client: TcpStream, upstream: TcpStream, idle: Duration) -> Result<()> {
+pub(crate) async fn relay(client: TcpStream, upstream: TcpStream, idle: Duration) -> Result<()> {
     let (mut client_read, mut client_write) = client.into_split();
     let (mut upstream_read, mut upstream_write) = upstream.into_split();
     let mut up = vec![0u8; 16 * 1024];

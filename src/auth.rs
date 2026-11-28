@@ -184,6 +184,20 @@ impl Cidr {
         (prefix <= max).then_some(Self { net, prefix })
     }
 
+    /// The range's first address and its prefix length.
+    pub fn net(&self) -> IpAddr {
+        self.net
+    }
+
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+
+    /// Whether the two ranges share any address.
+    pub fn overlaps(&self, other: &Cidr) -> bool {
+        self.contains(other.net) || other.contains(self.net)
+    }
+
     pub fn contains(&self, ip: IpAddr) -> bool {
         let ip = unmapped(ip);
         match (self.net, ip) {
@@ -201,6 +215,12 @@ impl Cidr {
             }
             _ => false,
         }
+    }
+}
+
+impl std::fmt::Display for Cidr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.net, self.prefix)
     }
 }
 

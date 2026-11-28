@@ -3,6 +3,7 @@
 mod admin;
 mod auth;
 mod avatars;
+mod browser;
 mod builtin;
 mod db;
 mod embed;
