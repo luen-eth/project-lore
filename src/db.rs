@@ -25,6 +25,8 @@ mod signin;
 pub use signin::*;
 mod vaults;
 pub use vaults::*;
+mod databases;
+pub use databases::*;
 
 pub const KINDS: &[&str] = &["update", "decision", "bug", "note", "todo"];
 
@@ -399,7 +401,9 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// `vault_links`, `vault_log`, `task_vault_files`); an older binary
 /// ignores them. 12: the agent browser (`browser_allow`,
 /// `browser_sessions`, `browser_events`); an older binary ignores them.
-pub const SCHEMA_VERSION: i64 = 12;
+/// 13: brokered database access (`db_connections`, `db_access`,
+/// `db_queries`, see `db/databases.rs`); an older binary ignores them.
+pub const SCHEMA_VERSION: i64 = DATABASES_SCHEMA_VERSION;
 
 /// Columns every database lore ever created has in `entries`: a full
 /// backup without them is not a lore database.
@@ -4380,9 +4384,12 @@ impl Db {
         duration_ms: i64,
     ) -> Result<OpLog> {
         let agent = agent.trim().to_lowercase();
-        // `ssh`: the server vault's commands are logged here too.
+        // `ssh`: the server vault's commands are logged here too; `db`:
+        // brokered database queries.
         let provider = if provider.trim().eq_ignore_ascii_case("ssh") {
             "ssh".to_string()
+        } else if provider.trim().eq_ignore_ascii_case("db") {
+            "db".to_string()
         } else {
             normalize_level_provider(provider)?
         };
@@ -5026,6 +5033,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(signin::SCHEMA)?;
     conn.execute_batch(vaults::SCHEMA)?;
     conn.execute_batch(browser::SCHEMA)?;
+    databases::migrate(conn)?;
     add_missing_columns(conn)?;
     migrate_fts(conn)?;
     // A database from before the registry: every agent it has seen gets a

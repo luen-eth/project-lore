@@ -1016,6 +1016,8 @@ pub fn stored_secrets(db: &Db, key: &VaultKey) -> anyhow::Result<Vec<Secret>> {
     }
     // Every stored server key, as its PEM and each of its lines.
     secrets.extend(crate::servers::stored_key_secrets(db, key)?);
+    // Every stored database password (and its URL-encoded form).
+    secrets.extend(crate::databases::stored_secrets(db, key)?);
     Ok(secrets)
 }
 

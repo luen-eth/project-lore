@@ -22,6 +22,7 @@ mod builtin;
 mod factors;
 mod notes;
 mod security;
+mod databases;
 mod servers;
 mod stats;
 mod vaultfiles;
@@ -516,6 +517,7 @@ fn needs_fresh(method: &axum::http::Method, pattern: &str) -> bool {
     };
     FRESH_ROUTES
         .iter()
+        .chain(databases::FRESH_ROUTES)
         .any(|(m, path)| *m == method && *path == pattern)
 }
 
@@ -534,6 +536,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
         .chain(servers::ROUTES)
         .chain(vaultfiles::ROUTES)
         .chain(browser::ROUTES)
+        .chain(databases::ROUTES)
         .find(|(m, path, _)| *m == method && *path == pattern)
         .map(|(_, _, access)| *access)
 }
@@ -629,6 +632,8 @@ pub struct Admin {
     file_vault: Arc<crate::filevault::FileVault>,
     /// The agent browser, shared with the MCP tools.
     browser: Option<Arc<crate::browser::Browser>>,
+    /// Brokered database access: limits, address rule and slots.
+    db_vault: Arc<crate::databases::DatabaseVault>,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -710,6 +715,7 @@ impl Admin {
             server_vault: Arc::default(),
             file_vault: Arc::default(),
             browser: None,
+            db_vault: Arc::default(),
         }
     }
 
@@ -745,6 +751,11 @@ impl Admin {
 
     /// Shares the server vault's limits, address rule and slots with the
     /// MCP tools.
+    pub fn with_db_vault(mut self, vault: Arc<crate::databases::DatabaseVault>) -> Self {
+        self.db_vault = vault;
+        self
+    }
+
     pub fn with_server_vault(mut self, vault: Arc<crate::servers::ServerVault>) -> Self {
         self.server_vault = vault;
         self
@@ -1183,6 +1194,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .merge(servers::routes())
         .merge(vaultfiles::routes())
         .merge(browser::routes())
+        .merge(databases::routes())
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(admin.clone(), guard))
         // Before the guard: a cross-site write is refused whoever sent it.
@@ -1213,6 +1225,7 @@ fn build_id() -> String {
     )
         .hash(&mut hasher);
     (browser::SCRIPT, browser::FLOATWIN).hash(&mut hasher);
+    databases::SCRIPT.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
@@ -9508,6 +9521,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stored_database_password_never_follows_a_new_address() {
+        let (base, admin) = serve().await;
+        sign_in(&admin, "admin-db", SignedIn::builtin_admin());
+        let response = send_as(
+            reqwest::Method::POST,
+            &base,
+            "/admin/api/databases",
+            "admin-db",
+            json!({ "name": "shop", "kind": "postgres", "host": "10.0.1.5", "username": "app",
+                    "password": "stored-db-password-1", "database": "shop" }),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert!(!body.to_string().contains("stored-db-password-1"));
+        let id = body["connection"]["id"].as_i64().unwrap();
+        let path = format!("/admin/api/databases/{id}");
+        let edit = |host: &str, port: u16, extra: serde_json::Value| {
+            let mut form = json!({ "name": "shop", "kind": "postgres", "host": host, "port": port,
+                                   "username": "app", "database": "shop" });
+            for (k, v) in extra.as_object().unwrap() {
+                form[k] = v.clone();
+            }
+            form
+        };
+        // Notes or user may change without the password.
+        let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit("10.0.1.5", 5432, json!({"notes": "n"}))).await;
+        assert_eq!(response.status(), 200);
+        // A new host or port without the password is refused…
+        for (host, port, extra) in [
+            ("203.0.113.9", 5432, json!({})),
+            ("10.0.1.5", 6543, json!({})),
+            ("10.0.1.5", 5432, json!({"tls": true})),
+        ] {
+            let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit(host, port, extra)).await;
+            assert_eq!(response.status(), 400, "{host}:{port}");
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert!(body["error"].as_str().unwrap().contains("password again"), "{body}");
+        }
+        // …and allowed with it, or with the password removed.
+        let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit("203.0.113.9", 5432, json!({"password": "another-password-1"}))).await;
+        assert_eq!(response.status(), 200);
+        let response = send_as(reqwest::Method::PUT, &base, &path, "admin-db", edit("203.0.113.10", 5432, json!({"clear_password": true}))).await;
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["connection"]["has_password"], false);
+    }
+
+    #[tokio::test]
     async fn every_fresh_route_asks_to_confirm_and_reauth_makes_it_fresh() {
         let (base, admin) = serve().await;
         let user = stored_user(&admin, "luis", &Perm::ALL.map(Perm::id), "luis-token");
@@ -9516,7 +9578,7 @@ mod tests {
         let (codes, hashes) = crate::totp::new_recovery_codes(&account).unwrap();
         admin.db.replace_recovery_codes(&account, &hashes).unwrap();
         make_stale(&admin, "luis-token");
-        for (method, path) in FRESH_ROUTES {
+        for (method, path) in FRESH_ROUTES.iter().chain(databases::FRESH_ROUTES) {
             let path = path.replace("{id}", "1").replace("{name}", "viewer");
             let response = send_as(
                 reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
@@ -9530,6 +9592,35 @@ mod tests {
             let body: serde_json::Value = response.json().await.unwrap_or_default();
             assert_eq!(body["reauth"], true, "{method} {path}");
         }
+        // A read or write grant on a database needs a fresh sign-in; off
+        // does not.
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            "/admin/api/databases/1/access",
+            "luis-token",
+            json!({ "agent": "codex", "level": "write" }),
+        )
+        .await;
+        assert_eq!(response.status(), 403);
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            "/admin/api/databases/1/access",
+            "luis-token",
+            json!({ "agent": "codex", "level": "read" }),
+        )
+        .await;
+        assert_eq!(response.status(), 403);
+        let response = send_as(
+            reqwest::Method::PUT,
+            &base,
+            "/admin/api/databases/1/access",
+            "luis-token",
+            json!({ "agent": "codex", "level": "off" }),
+        )
+        .await;
+        assert_eq!(response.status(), 404, "no connection 1, but no reauth either");
         // The password alone does not confirm an account with a second step.
         let response = send_as(
             reqwest::Method::POST,

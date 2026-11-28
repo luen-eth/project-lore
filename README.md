@@ -1026,6 +1026,170 @@ vaults, and it touches only that audit log). Deleting a server keeps its log row
 database backup holds the servers (keys encrypted with `LORE_VAULT_KEY`), the access
 rows and the command log.
 
+## Databases: querying through lore
+
+Agents can work with the owner's databases (PostgreSQL, MySQL, MariaDB, MongoDB,
+Redis) without any network access to them, without a client program and without a
+password: **lore connects on their behalf**. The built-in agents' containers stay
+on their isolated networks (their only way out is still `lore proxy`, HTTPS to
+allowlisted hosts); external MCP agents need nothing but their lore token.
+
+Agents use three tools:
+
+- `db_list` — the connections open to the caller, with kind, level (`read` or
+  `write`), address (never a password), the owner's notes and the limits.
+- `db_schema` — bounded structure: databases and tables / collections / the Redis
+  keyspace; with `object`, one table's columns (`schema.table`), one collection's
+  sampled fields and indexes, or the keys matching a Redis pattern. Always read-only.
+- `db_query` — one query. SQL: `sql` (one statement) and `params` (`$1` on
+  PostgreSQL, `?` on MySQL). MongoDB: `collection`, `op` (`find`, `aggregate`,
+  `count`, `distinct`, `insert`, `update`, `delete`), `filter`, `pipeline`, `update`,
+  `documents`, `key`, `options`, `database` (Extended JSON such as `{"$oid": …}`
+  works). Redis: `command` as an array of words, `database` as a number. Read-only
+  unless the call sends `mode: "write"`. Answers are JSON: `columns` and `rows`,
+  `documents`, or `result`, with `count`, `truncated` and `duration_ms`.
+
+Answers are cut at `limit` rows (default 100, at most 1000) and at
+`LORE_DB_OUTPUT_CAP_KIB` of JSON; long values are cut at 8 KiB each. Every query has
+a timeout (`timeout_seconds`, default `LORE_DB_TIMEOUT_SECONDS`), which the database
+enforces too (`statement_timeout`, `max_execution_time` / `max_statement_time`,
+`maxTimeMS`).
+
+### Security model
+
+- **Off by default.** A new connection is closed to every agent. The owner sets each
+  agent's level per connection on the Databases page: `off`, `read` or `write`. The
+  level that counts is the stricter of the token's agent and the agent its session
+  names; `shared` binds every shared-token client. A connection without a grant is
+  answered exactly like one that does not exist.
+- **Never in a built-in agent's run.** `db_list`, `db_schema` and `db_query` are
+  refused in task runs and in conversations, like the server tools: a run works
+  unattended on content others wrote (a task, a repository, a question) and can
+  publish (commits, logs, vault files), so a prompt injection there could read the
+  owner's data and carry it out. The owner reaches databases through sessions and
+  built-in terminals they watch. A terminal's *Services in the terminal* cap applies:
+  `off` refuses the tools, `read` refuses `mode: "write"`.
+- **Read is enforced on the server side, never by trusting the agent:**
+  - PostgreSQL: lore's statement checks, then one prepared statement (the server
+    refuses a second one) inside `BEGIN … READ ONLY`, rolled back afterwards. When
+    the user is a superuser (Dokploy's databases sign in as one) the transaction also
+    takes the `pg_read_all_data` role (PostgreSQL 14+), which reads every table but
+    cannot run programs, read server files or signal other sessions. lore refuses at
+    read level the functions that could leave that role or run SQL given as text
+    (`set_config`, `query_to_xml`, `ts_stat`, `crosstab`, `dblink`, …), what a
+    rollback does not undo (replication slots, `pg_start_backup`, `pg_stat_reset*`,
+    WAL replay), the password verifiers (`pg_authid`, `pg_shadow`) and
+    Unicode-escaped names; it checks the whole text, literals included. On
+    PostgreSQL before 14, or for a user with REPLICATION that cannot take the reading
+    role, read access to a superuser or REPLICATION account is refused: add the
+    connection with a read-only database user.
+  - MySQL / MariaDB: a read statement must start with `SELECT`, `WITH`, `SHOW`,
+    `EXPLAIN`, `DESCRIBE`, `VALUES` or `TABLE` (which keeps out every statement with an
+    implicit commit); every block comment except an optimizer hint (`/*+ … */`) is
+    refused, since MySQL runs `/*! … */` and MariaDB `/*M! … */` as code; hints and
+    settings that lift the timeout (`SET_VAR`, `max_execution_time`,
+    `max_statement_time`) are refused; it runs as one prepared statement in
+    `START TRANSACTION READ ONLY`, rolled back. A statement still running at the
+    timeout is stopped with `KILL QUERY` from a second connection.
+  - MongoDB: lore builds every command itself; read level allows `find`, `aggregate`
+    (no `$out` or `$merge` stage at any depth), `count` and `distinct`. Fields and
+    options an op does not use are refused. The `admin`, `config` and `local`
+    databases are never queried, at any level. Against a hostile server, lore refuses
+    replies nested deeper than 128 levels (checked on the raw bytes, without
+    recursion) and SCRAM iteration counts above 100,000, and computes the sign-in off
+    the async workers.
+  - Redis: read level allows an allowlist of read commands (`GET`, `HGETALL`,
+    `LRANGE`, `SCAN`, `INFO`, …; not `KEYS`, use `SCAN`).
+- **Never the database host.** At every level lore refuses what reaches the server's
+  host rather than its data: `COPY`, server-file functions, `lo_import`/`lo_export`,
+  `ALTER SYSTEM`, `CREATE EXTENSION`, untrusted languages and foreign servers;
+  MySQL's `LOAD_FILE`, `INTO OUTFILE`, `LOAD DATA`, plugins and `SET GLOBAL`; Redis'
+  `CONFIG`, `MODULE`, `EVAL`, `FLUSHALL`, replication, `CLIENT`, `MONITOR`, … MySQL's
+  `LOAD DATA LOCAL` has no handler, so a server can never read a file of lore's.
+- **Grants need the owner.** Giving an agent `read` or `write` needs a fresh sign-in;
+  for writing the agent must also ask on every call (`mode: "write"`).
+- **Credentials.** A connection's password is encrypted with `LORE_VAULT_KEY`
+  (XChaCha20-Poly1305, bound to the connection id) and decrypted only for one call.
+  No API answer, log line, `Debug` output or JSON backup carries it (the full database
+  backup carries it encrypted). Storing a password (adding, editing, importing) and deleting a connection need
+  a fresh sign-in. A stored password goes only where it was entered for: changing a
+  connection's kind, host, port or TLS setting needs the password again (or removes
+  it). Every stored password, also URL-encoded, is redacted from every
+  answer lore gives (database answers, `dokploy`, `ssh`, …) and is known to the leak
+  scan of public pushes.
+- **Addresses.** lore resolves the host itself, checks every address and connects
+  only to one that passed (the drivers never resolve on their own). Refused: loopback,
+  link-local (cloud metadata), not-a-host addresses, lore's own addresses, the agent
+  networks and `LORE_DB_DENY`. `LORE_DB_ALLOW` lets the owner allow chosen addresses
+  the fixed rule refuses (never the agent networks). Private and public addresses
+  pass.
+- **Limits and kill switch.** Queries per agent per hour, at once per agent and per
+  connection (`LORE_DB_*`). *Agents may operate services* (Integrations) switches
+  databases off with everything else.
+- **Bounded answers.** A JSON or JSONB cell is parsed only when small and otherwise cut
+  as text; a first row or document larger than the cap keeps a marker in place of its
+  large values.
+- **Logging.** Every call writes a row in the query log **before** anything is sent
+  to the database (`running`), finished afterwards with outcome, row count, whether
+  it was cut, duration and error; refusals are logged as `denied`. A request whose
+  logged text (with its parameters) would exceed 64 KiB is refused rather than logged
+  cut, so nothing runs that the log does not show; MongoDB's operative parts
+  (filter, update, pipeline) are logged before its documents. The page shows control
+  and bidirectional-override characters in the log as escapes. A row lore could
+  not write stops the call. Rows a stopped lore left `running` become `interrupted`
+  at start-up. The query text is recorded in full, with stored secrets redacted. Each
+  call also goes to the operations log (provider `db`) and the activity feed. The
+  owner reads the log on the Databases page.
+
+### The Databases page and the Dokploy import
+
+The **Databases** button (next to Servers) lists the connections; with the
+`integrations` permission you add, edit, test and delete them and set each agent's
+level. **Import from Dokploy** (shown when a Dokploy credential is stored) reads
+`project.all`, lists every PostgreSQL, MySQL, MariaDB, MongoDB and Redis service with
+whether lore can reach it, and imports the chosen ones: lore reads the user and
+password from `<kind>.one` and stores them encrypted at once. It connects by the
+**internal name** (the service's `appName` on `dokploy-network`, default port) when
+that name resolves from lore's container, otherwise through the service's published
+**external port** on the Dokploy host (or the remote server it runs on). Importing
+the same service again updates its address and password and keeps your name, notes
+and grants.
+
+**What lore needs to reach Dokploy's databases by name.** Dokploy runs each database
+as a service on the overlay network `dokploy-network`. lore's compose service is on
+that network once it has a domain in Dokploy (Dokploy attaches Traefik's network to
+it); check with `docker exec <lore container> getent hosts <appName>`. If it does not
+resolve, attach lore explicitly, for example with an override file:
+
+```yaml
+# docker-compose.dokploy-db.yml (use with -f docker-compose.yml -f this file)
+services:
+  lore:
+    networks: [default, dokploy-network]
+networks:
+  dokploy-network:
+    external: true
+```
+
+The built-in agents are never attached to `dokploy-network` (they must stay on their
+internal networks; see *Built-in agents*). Without the network, import through the
+external port: publish it in the database's Dokploy settings (*External port*) and
+keep it closed to the internet in the host's firewall, since lore reaches it from the
+host.
+
+**What the owner must configure:** `LORE_VAULT_KEY` (required to store any password),
+the Dokploy credential in Integrations (for the import), lore on `dokploy-network` or
+published ports, and a grant per agent and connection. For a stronger read boundary
+than a superuser account gives (for example PostgreSQL before 14, or MySQL), add the
+connection with a read-only database user instead of the imported one.
+
+Not supported yet: TLS for MySQL/MariaDB (PostgreSQL, MongoDB and Redis support TLS
+with verified certificates). A MySQL or MariaDB connection is plain TCP: the sign-in
+does not send the password in clear (native or SHA-2 challenge, RSA for the full
+SHA-2 exchange), but queries and results travel unencrypted, so use it only on a
+private network such as `dokploy-network`. Also not supported: MongoDB `mongodb+srv` names and replica-set discovery
+(lore talks to the one host given), Redis Cluster.
+
 ## The admin view
 
 `/admin` is a live window into the brain. Every entry is a neuron: colour is the
@@ -3448,6 +3612,13 @@ only ask less, never more, than before.
 | `LORE_SSH_COMMANDS_PER_HOUR` | `300` | Commands per token agent per hour (the page's test does not count) |
 | `LORE_SSH_LOG_DAYS` | `0` | Days the SSH command log is kept; `0` keeps every row |
 | `LORE_SSH_DENY` | | Extra addresses or CIDR ranges SSH never connects to, comma separated (for example the Dokploy network's subnet) |
+| `LORE_DB_TIMEOUT_SECONDS`, `LORE_DB_MAX_TIMEOUT_SECONDS` | `30`, `300` | Default timeout of a database query, and the highest `timeout_seconds` an agent may ask for |
+| `LORE_DB_OUTPUT_CAP_KIB` | `512` | JSON a query's answer may hold (16 to 16384) |
+| `LORE_DB_PER_CONNECTION`, `LORE_DB_PER_AGENT` | `4`, `2` | Queries at once per connection and per token agent (16 at most in all) |
+| `LORE_DB_QUERIES_PER_HOUR` | `600` | Database queries per token agent per hour |
+| `LORE_DB_LOG_DAYS` | `0` | Days the database query log is kept; `0` keeps every row |
+| `LORE_DB_DENY` | | Extra addresses or CIDR ranges lore never connects databases to, comma separated |
+| `LORE_DB_ALLOW` | | Addresses or CIDR ranges a database may be at although the fixed rule refuses them (loopback, link-local, lore's own); never the agent networks |
 | `LORE_VAULT_FILE_MAX_MIB`, `LORE_VAULT_AGENT_FILE_MAX_MIB` | `512`, `256` | Largest version uploaded by a user, and saved by an agent |
 | `LORE_VAULT_QUOTA_MIB`, `LORE_VAULT_AGENT_QUOTA_MIB` | `10240`, `2048` | All vault versions together, and all versions one agent created |
 | `LORE_VAULT_RUN_QUOTA_MIB`, `LORE_VAULT_RUN_MAX_FILES` | `256`, `50` | What one built-in run may save |

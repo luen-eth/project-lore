@@ -302,6 +302,21 @@ pub const STATUS: &[Status] = &[
         en: ("Copying a file from a server…", "File saved to the vault"),
     },
     Status {
+        tool: "db_list",
+        tr: ("Veritabanları listeleniyor…", "Veritabanları listelendi"),
+        en: ("Listing databases…", "Databases listed"),
+    },
+    Status {
+        tool: "db_schema",
+        tr: ("Veritabanı yapısı okunuyor…", "Veritabanı yapısı okundu"),
+        en: ("Reading a database's schema…", "Schema read"),
+    },
+    Status {
+        tool: "db_query",
+        tr: ("Veritabanında sorgu çalışıyor…", "Sorgu çalıştı"),
+        en: ("Running a database query…", "Query run"),
+    },
+    Status {
         tool: "vault_files",
         tr: ("Kasa dosyaları listeleniyor…", "Kasa dosyaları listelendi"),
         en: ("Listing vault files…", "Vault files listed"),
