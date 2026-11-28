@@ -187,7 +187,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 #settings-menu.actions { display: grid; overflow: visible; padding: 8px; }
 #settings-menu.actions > #side-toggle, #settings-menu.actions > #feed-toggle,
 #settings-menu.actions > #board-toggle, #settings-menu.actions > #agents-toggle,
-#settings-menu.actions > .bento-moved { display: none !important; }
+#settings-menu.actions > button.bento-moved { display: none !important; }
 #settings-menu.actions > #logout { color: var(--danger); margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
 .mode-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 2px 4px 6px; }
 .mode-choice button {
@@ -781,3 +781,6 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .feed-list .line > .who { margin-right: 5px; }
 .feed-head h2 { letter-spacing: 0.12em; gap: 10px; }
 @media (min-width: 1181px) { .stat span { font-size: 9px; letter-spacing: 0.05em; } }
+@media (max-width: 760px) {
+  .more { max-height: calc(100vh - var(--top-h) - var(--tab-h) - 20px); overflow-y: auto; }
+}
