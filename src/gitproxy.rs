@@ -4898,10 +4898,7 @@ mod tests {
         assert!(db.run_refs("run-terminal").unwrap().is_empty());
         let activity = &db.activity(1).unwrap()[0];
         assert_eq!(activity.tool, "git_push");
-        assert_eq!(
-            activity.summary,
-            "github owner/repo.git (from a lore terminal)"
-        );
+        assert_eq!(activity.summary, "github owner/repo.git (from a lore terminal)");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
