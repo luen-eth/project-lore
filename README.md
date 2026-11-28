@@ -795,7 +795,7 @@ nothing needs a reload:
 - **Open sessions**, **Open tasks** and **Files** in the stats row count the chats
   live right now, the tasks nobody has claimed yet and the files kept.
 
-On a wide screen **Hide activity** (above *Hide labels*) hides the Live activity
+On a wide screen **Hide activity** (above *Show labels*) hides the Live activity
 column and gives its room to the graph; **Show activity** brings it back. Like the
 labels, the choice is remembered per browser (`lore.feed.hidden` in local storage).
 On narrower screens the **Activity** button in the top bar opens the column as
@@ -840,8 +840,9 @@ Drag to turn it, shift-drag (or drag with the right mouse button) to move it, sc
 to zoom; on a touch screen one finger turns and two pinch and move. Dragging a node
 moves it. Hovering a node, opening an entry or touching the controls stops the
 turning; it picks up again a moment later. The camera frames the whole cloud
-until you move it, and opening an entry flies to it. Project and memory labels show
-for nearby, large nodes only; **Hide labels** keeps the agents' names.
+until you move it, and opening an entry flies to it. Project and memory labels are off by
+default (only the agents' names show); **Show labels** turns them on, for nearby,
+large nodes only, and the choice is remembered per browser.
 
 When the system asks for reduced motion the cloud does not turn, nothing pulses,
 breathes or streaks, and the graph is drawn only when something changes.

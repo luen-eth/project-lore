@@ -2100,8 +2100,10 @@ window.addEventListener("resize", drawStars);
 const graph = createGraph($("graph"));
 if (graph.mode !== "2d") $("graph-hint").textContent = "drag to turn · shift-drag to move · scroll to zoom";
 
-// Project and memory labels can be hidden; the choice is remembered per browser.
-const LABELS_KEY = "lore.graph.labels";
+// Project and memory labels are off until the owner shows them; the choice is
+// remembered per browser. (The key changed when the default became "off", so
+// an older "shown" choice does not carry over.)
+const LABELS_KEY = "lore.graph.labels.v2";
 function setLabels(show, remember) {
   graph.showLabels = show;
   const button = $("labels-toggle");
@@ -2112,7 +2114,7 @@ function setLabels(show, remember) {
 {
   let stored = null;
   try { stored = localStorage.getItem(LABELS_KEY); } catch { /* private mode */ }
-  setLabels(stored !== "0", false);
+  setLabels(stored === "1", false);
 }
 $("labels-toggle").addEventListener("click", () => setLabels(!graph.showLabels, true));
 
