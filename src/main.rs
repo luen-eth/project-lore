@@ -940,6 +940,12 @@ mod tests {
     /// The whole app as `main` builds it, on a free port, with one env
     /// token (`claude`) and the admin view on.
     async fn serve() -> Server {
+        serve_trusting(false).await
+    }
+
+    /// Like `serve`; with `trust_proxy`, `X-Forwarded-For` is believed
+    /// (from any peer), so a request can come from any address.
+    async fn serve_trusting(trust_proxy: bool) -> Server {
         static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "lore-app-test-{}-{}",
@@ -950,7 +956,7 @@ mod tests {
         let db = Db::open(&dir.join("lore.db")).unwrap();
         let tokens = auth::load_tokens("", &format!("claude:{ENV_TOKEN}")).unwrap();
         db.register_token_agents(&["claude".into()]).unwrap();
-        let auth = McpAuth::new(tokens, db.clone(), false);
+        let auth = McpAuth::new(tokens, db.clone(), trust_proxy);
         let events = Events::new();
         let lore = Lore::new(
             db.clone(),
@@ -966,7 +972,7 @@ mod tests {
             ADMIN_PASSWORD.into(),
             None,
             None,
-            false,
+            trust_proxy,
             vec!["claude".into()],
             None,
             0.8,
@@ -2139,6 +2145,50 @@ mod tests {
         assert_eq!(db.files(Some("store"), 10).unwrap().len(), 1);
         assert_eq!(db.pending_handoffs("store", "s_x").unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only the admin page's cookie sessions are bound to an address: the
+    /// env bearer token and an OAuth access token work from any address,
+    /// while the cookie that approved the OAuth client ends when used from
+    /// elsewhere.
+    #[tokio::test]
+    async fn tokens_are_not_bound_to_an_address() {
+        let server = serve_trusting(true).await;
+        let (client_id, verifier, code) = code_for(&server, "roamer").await;
+        let (status, tokens) = exchange(&server, &client_id, &verifier, &code).await;
+        assert_eq!(status, 200, "{tokens}");
+        let access = tokens["access_token"].as_str().unwrap().to_string();
+        for bearer in [ENV_TOKEN, access.as_str()] {
+            for from in ["203.0.113.5", "198.51.100.7", "2001:db8::1"] {
+                let response = server
+                    .http
+                    .post(format!("{}/mcp", server.base))
+                    .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                    .header("x-forwarded-for", from)
+                    .header(header::ACCEPT, "application/json, text/event-stream")
+                    .header("MCP-Protocol-Version", "2025-06-18")
+                    .json(
+                        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 200, "{from}");
+            }
+        }
+        // The admin cookie, signed in from 127.0.0.1, does not travel.
+        let cookie = login(&server, "admin", ADMIN_PASSWORD).await;
+        let profile = |from: &'static str| {
+            server
+                .http
+                .get(format!("{}/admin/api/profile", server.base))
+                .header(header::COOKIE, cookie.clone())
+                .header("x-forwarded-for", from)
+                .send()
+        };
+        assert_eq!(profile("127.0.0.1").await.unwrap().status(), 200);
+        assert_eq!(profile("198.51.100.7").await.unwrap().status(), 401);
+        assert_eq!(profile("127.0.0.1").await.unwrap().status(), 401);
     }
 
     /// On the runner listener a request is always attributed to its direct
