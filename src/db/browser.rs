@@ -55,9 +55,6 @@ CREATE INDEX IF NOT EXISTS browser_events_created ON browser_events (created_at 
 /// The level table's provider id for the browser.
 pub const BROWSER_PROVIDER: &str = "browser";
 
-/// The browser knows only off and full; `read` is stored as off.
-pub const BROWSER_LEVELS: &[&str] = &["off", "full"];
-
 /// Why a browser session ended.
 pub const BROWSER_END_REASONS: &[&str] = &[
     "closed",
@@ -281,7 +278,13 @@ impl Db {
     }
 
     /// Closes a session row (once: an ended row keeps its first reason).
-    pub fn end_browser_session(&self, id: i64, reason: &str, pages: i64, actions: i64) -> Result<()> {
+    pub fn end_browser_session(
+        &self,
+        id: i64,
+        reason: &str,
+        pages: i64,
+        actions: i64,
+    ) -> Result<()> {
         if !BROWSER_END_REASONS.contains(&reason) {
             bail!("unknown end reason {reason}");
         }
@@ -476,14 +479,24 @@ mod tests {
             .is_err()
         );
         assert_eq!(db.browser_allow().unwrap().len(), 1);
-        assert_eq!(db.remove_browser_allow(entry.id).unwrap().unwrap().pattern, ".luen.casa");
+        assert_eq!(
+            db.remove_browser_allow(entry.id).unwrap().unwrap().pattern,
+            ".luen.casa"
+        );
         assert!(db.remove_browser_allow(entry.id).unwrap().is_none());
 
         let id = db
             .start_browser_session("claude-builtin", "claude-builtin", Some("s_1"), None)
             .unwrap();
-        db.browser_event(Some(id), "claude-builtin", "browser_open", "http://x/", "ok", "")
-            .unwrap();
+        db.browser_event(
+            Some(id),
+            "claude-builtin",
+            "browser_open",
+            "http://x/",
+            "ok",
+            "",
+        )
+        .unwrap();
         db.browser_event(None, "admin", "allow_changed", "", "ok", "added .x.test")
             .unwrap();
         assert!(db.browser_event(None, "a", "t", "", "maybe", "").is_err());
@@ -496,7 +509,9 @@ mod tests {
         assert!(db.end_browser_session(id, "bogus", 0, 0).is_err());
         assert_eq!(db.browser_events(Some(id), 10).unwrap().len(), 1);
         assert_eq!(db.browser_events(None, 10).unwrap().len(), 2);
-        let open = db.start_browser_session("x", "x", None, Some("r1")).unwrap();
+        let open = db
+            .start_browser_session("x", "x", None, Some("r1"))
+            .unwrap();
         assert_eq!(db.end_stale_browser_sessions().unwrap(), 1);
         assert_eq!(db.browser_sessions(1).unwrap()[0].id, open);
         assert_eq!(db.browser_sessions(1).unwrap()[0].end_reason, "restart");
@@ -525,16 +540,26 @@ mod tests {
         let db = db();
         db.register_builtin_agents(&[("claude-builtin".into(), "claude".into(), "claude")])
             .unwrap();
-        assert_eq!(db.ops_level("claude-builtin", BROWSER_PROVIDER).unwrap(), "full");
+        assert_eq!(
+            db.ops_level("claude-builtin", BROWSER_PROVIDER).unwrap(),
+            "full"
+        );
         assert_eq!(db.ops_level("laptop", BROWSER_PROVIDER).unwrap(), "off");
-        db.set_ops_level("laptop", BROWSER_PROVIDER, "full").unwrap();
+        db.set_ops_level("laptop", BROWSER_PROVIDER, "full")
+            .unwrap();
         assert_eq!(db.ops_level("laptop", BROWSER_PROVIDER).unwrap(), "full");
         db.set_ops_level("claude-builtin", BROWSER_PROVIDER, "read")
             .unwrap();
-        assert_eq!(db.ops_level("claude-builtin", BROWSER_PROVIDER).unwrap(), "off");
+        assert_eq!(
+            db.ops_level("claude-builtin", BROWSER_PROVIDER).unwrap(),
+            "off"
+        );
         db.set_ops_level("claude-builtin", BROWSER_PROVIDER, "full")
             .unwrap();
-        assert_eq!(db.ops_level("claude-builtin", BROWSER_PROVIDER).unwrap(), "full");
+        assert_eq!(
+            db.ops_level("claude-builtin", BROWSER_PROVIDER).unwrap(),
+            "full"
+        );
         // Other providers keep their own defaults.
         assert_eq!(db.ops_level("laptop", "github").unwrap(), "full");
     }
@@ -557,7 +582,8 @@ mod tests {
         };
         add("*-159-195-68-174.sslip.io");
         db.start_browser_session("a", "a", None, None).unwrap();
-        db.browser_event(None, "a", "browser_open", "", "ok", "").unwrap();
+        db.browser_event(None, "a", "browser_open", "", "ok", "")
+            .unwrap();
         let backup = db.export().unwrap();
         assert_eq!(backup.browser_allow.len(), 1);
         let json = serde_json::to_value(&backup).unwrap();
