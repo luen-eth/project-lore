@@ -22,7 +22,6 @@ pub use rename::*;
 mod signin;
 pub use signin::*;
 mod vaults;
-#[allow(unused_imports, reason = "the vault features use these as they land")]
 pub use vaults::*;
 
 pub const KINDS: &[&str] = &["update", "decision", "bug", "note", "todo"];

@@ -11,10 +11,6 @@
 //! The private key never leaves memory: it is decrypted for the call and
 //! dropped with it.
 
-// The tools and the page use this module from the next commits on; the
-// last commit of the series removes this.
-#![allow(dead_code)]
-
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex},
@@ -633,8 +629,6 @@ pub struct ExecOutcome {
     /// Why the sink refused more (too large, a write failed).
     pub sink_error: Option<String>,
     pub duration: Duration,
-    /// The address actually connected to.
-    pub address: Option<SocketAddr>,
 }
 
 /// Runs one command: connect, verify the pinned host key, authenticate
@@ -715,10 +709,8 @@ pub async fn exec(mut request: ExecRequest) -> Result<ExecOutcome, SshError> {
         let _ = write.eof().await;
     };
     let deadline = tokio::time::Instant::now() + request.timeout;
-    let mut outcome = ExecOutcome {
-        address: Some(address),
-        ..Default::default()
-    };
+    let _ = address;
+    let mut outcome = ExecOutcome::default();
     let cap = request.output_cap;
     let mut sink = request.stdout_sink.take();
     let reader = async {

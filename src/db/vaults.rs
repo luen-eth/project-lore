@@ -13,10 +13,6 @@
 //! backup carries them (keys encrypted, no file contents). An older lore
 //! binary ignores them.
 
-// Used by the server and file vault features as they land; the last
-// commit of the series removes this.
-#![allow(dead_code)]
-
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 

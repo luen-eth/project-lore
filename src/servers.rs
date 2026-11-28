@@ -4,10 +4,6 @@
 //! forms of every stored key, and one command end to end against the
 //! pinned host key, shared by the page's test and the agents' `ssh`.
 
-// The MCP tools use more of this from the next commits on; the last commit
-// of the series removes this.
-#![allow(dead_code)]
-
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},

@@ -16,13 +16,9 @@
 //! blob. Nothing here is ever deleted automatically: orphans and missing
 //! blobs are reported, and only the owner removes them.
 
-// The page and the tools use this from the next commits on; the last commit
-// of the series removes this.
-#![allow(dead_code)]
-
 use std::{
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Mutex,
 };
 
@@ -252,8 +248,6 @@ pub enum SaveError {
     Early,
     /// The content's SHA-256 is not the declared one (409).
     Mismatch,
-    /// The vault is off (no `LORE_VAULT_KEY`).
-    Off,
     /// Storing failed.
     Failed(String),
 }
@@ -264,9 +258,6 @@ impl SaveError {
             SaveError::TooLarge(m) | SaveError::Full(m) | SaveError::Failed(m) => m.clone(),
             SaveError::Early => "the upload ended early: fewer bytes than declared".into(),
             SaveError::Mismatch => "the content's SHA-256 is not the one given".into(),
-            SaveError::Off => {
-                "the file vault is not enabled on this server (LORE_VAULT_KEY is not set)".into()
-            }
         }
     }
 
@@ -276,7 +267,6 @@ impl SaveError {
             SaveError::Full(_) => 507,
             SaveError::Early => 400,
             SaveError::Mismatch => 409,
-            SaveError::Off => 503,
             SaveError::Failed(_) => 500,
         }
     }
@@ -985,11 +975,6 @@ pub fn save_bytes(
     commit(db, key, vault, written, meta)
 }
 
-/// The size of a path's file, for tests and the orphan view.
-pub fn file_size(path: &Path) -> Option<u64> {
-    std::fs::metadata(path).ok().map(|m| m.len())
-}
-
 /// A folder: `a/b`, segments of 1 to 64 characters of letters, digits,
 /// `.`, `_`, ` ` and `-`, at most 8 deep, never `.` or `..`; empty is the
 /// top.
@@ -1044,17 +1029,6 @@ pub fn unique_name(name: &str, who: &str, n: u32) -> String {
         Some((stem, ext)) if !stem.is_empty() => format!("{stem}.{who}-{n}.{ext}"),
         _ => format!("{name}.{who}-{n}"),
     }
-}
-
-/// The first free unique name next to `name` in `folder`.
-pub fn free_unique_name(db: &Db, folder: &str, name: &str, who: &str) -> Result<String> {
-    for n in 2..10_000 {
-        let candidate = unique_name(name, who, n);
-        if candidate.chars().count() <= 200 && db.vault_name_free(folder, &candidate)? {
-            return Ok(candidate);
-        }
-    }
-    anyhow::bail!("no free name next to {name}")
 }
 
 /// The headers every response carrying vault content has: always an
