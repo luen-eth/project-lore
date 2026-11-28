@@ -5344,8 +5344,6 @@ esac
             None,
             false,
             Vec::new(),
-            None,
-            0.8,
             events.clone(),
             crate::embed::Embedder::disabled(),
             12,

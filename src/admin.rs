@@ -559,8 +559,6 @@ pub struct Admin {
     pub trust_proxy: bool,
     /// Agent names that hold a token, so idle ones are listed too.
     pub configured_agents: Vec<String>,
-    pub embedding_model: Option<&'static str>,
-    pub link_similarity: f32,
     /// Hours after which an open session is closed as inactive.
     pub idle_hours: u32,
     pub events: Events,
@@ -649,8 +647,6 @@ impl Admin {
         recaptcha: Option<Recaptcha>,
         trust_proxy: bool,
         configured_agents: Vec<String>,
-        embedding_model: Option<&'static str>,
-        link_similarity: f32,
         events: Events,
         embedder: Embedder,
         idle_hours: u32,
@@ -665,8 +661,6 @@ impl Admin {
             recaptcha,
             trust_proxy,
             configured_agents,
-            embedding_model,
-            link_similarity,
             idle_hours,
             events,
             embedder,
@@ -2532,17 +2526,14 @@ fn restore_prepared(
     })?;
     // Derived state: vectors from another model are dropped and computed
     // again in the background, like after a JSON restore.
-    if let Some(model) = admin.embedding_model
-        && let Err(error) = admin.db.use_embedding_model(model)
+    // The worker also takes up the restored choice of model, and a switch
+    // the backup was in the middle of.
+    if let Some(model) = admin.embedder.active_model()
+        && let Err(error) = admin.db.use_embedding_model(model.name())
     {
         tracing::warn!(%error, "checking the embedding model after a restore failed");
     }
-    let (db, embedder) = (admin.db.clone(), admin.embedder.clone());
-    std::thread::spawn(move || {
-        if let Err(error) = embedder.backfill(&db) {
-            tracing::warn!(%error, "embedding restored entries failed");
-        }
-    });
+    admin.embedder.wake();
     keep_sessions_of_existing_users(admin);
     // Pending sign-ins and challenges were made for the replaced
     // credentials.
@@ -2592,12 +2583,12 @@ async fn brain(State(admin): State<Arc<Admin>>) -> Response {
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let brain = state
             .db
-            .brain(MAX_NEURONS, NEIGHBOURS, state.link_similarity)?;
+            .brain(MAX_NEURONS, NEIGHBOURS, state.embedder.link_similarity())?;
         // Stale sessions never show as open.
         state.db.close_idle_sessions(state.idle_hours)?;
         Ok(json!({
             "version": state.db.version()?,
-            "embedding_model": state.embedding_model,
+            "embedding_model": state.embedder.model_name(),
             "agents": state.db.agents(&state.configured_agents)?,
             "activity": state.db.activity(FEED_LENGTH)?,
             "open_sessions": state.db.open_session_count()?,
@@ -3473,7 +3464,7 @@ async fn upload_file(State(admin): State<Arc<Admin>>, Json(form): Json<FileForm>
         if saved.needs_embedding {
             match state.embedder.embed_passage(&file.embedding_text()) {
                 Ok(Some(vector)) => {
-                    if let Err(error) = state.db.set_file_embedding(file.id, &vector) {
+                    if let Err(error) = state.db.store_file_embedding(file.id, &vector) {
                         tracing::warn!(%error, id = file.id, "storing file embedding failed");
                     }
                 }
@@ -4523,7 +4514,7 @@ async fn rename_project(
         })?;
         if let Ok(outcome) = &outcome {
             if let Ok(Some(vector)) = state.embedder.embed_passage(&outcome.note.embedding_text())
-                && let Err(error) = state.db.set_embedding(outcome.note.id, &vector)
+                && let Err(error) = state.db.store_embedding(outcome.note.id, &vector)
             {
                 tracing::warn!(%error, "storing the rename note's embedding failed");
             }
@@ -4825,8 +4816,6 @@ mod tests {
             None,
             proxy.is_some(),
             vec!["claude".into()],
-            None,
-            0.8,
             Events::new(),
             Embedder::disabled(),
             12,
@@ -7596,8 +7585,6 @@ mod tests {
             None,
             false,
             Vec::new(),
-            None,
-            0.8,
             Events::new(),
             Embedder::disabled(),
             12,
@@ -9780,8 +9767,6 @@ mod tests {
                 }),
                 false,
                 vec![],
-                None,
-                0.8,
                 Events::new(),
                 Embedder::disabled(),
                 12,
@@ -10291,8 +10276,6 @@ mod tests {
             None,
             false,
             vec![],
-            None,
-            0.8,
             Events::new(),
             Embedder::disabled(),
             12,

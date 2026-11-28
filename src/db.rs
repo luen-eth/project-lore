@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 
-use crate::users::Perms;
+use crate::{embed::Embedded, users::Perms};
 
 mod agents;
 pub use agents::*;
@@ -395,8 +395,10 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// server vault (`servers`, `server_access`, `server_commands`) and the
 /// file vault (`vault_files`, `vault_file_versions`, `vault_file_agents`,
 /// `vault_links`, `vault_log`, `task_vault_files`); an older binary
-/// ignores them.
-pub const SCHEMA_VERSION: i64 = 11;
+/// ignores them. 12: `entries.embedding_next` and `files.embedding_next`,
+/// the vectors of the model a runtime switch moves to (NULL outside a
+/// switch); an older binary ignores them.
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// Columns every database lore ever created has in `entries`: a full
 /// backup without them is not a lore database.
@@ -427,6 +429,9 @@ const SNAPSHOTS_KEPT: usize = 3;
 
 /// Columns added after the first release, as (table, name, definition).
 const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
+    // The next model's vectors while an embedding model switch runs.
+    ("entries", "embedding_next", "BLOB"),
+    ("files", "embedding_next", "BLOB"),
     ("entries", "path", "TEXT NOT NULL DEFAULT ''"),
     ("entries", "repo", "TEXT NOT NULL DEFAULT ''"),
     ("entries", "commit_hash", "TEXT NOT NULL DEFAULT ''"),
@@ -2012,7 +2017,8 @@ impl Db {
                 tags  = COALESCE(?5, tags),
                 files = COALESCE(?6, files),
                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
-                embedding = NULL
+                embedding = NULL,
+                embedding_next = NULL
              WHERE id = ?1",
             params![
                 id,
@@ -3747,7 +3753,8 @@ impl Db {
             if changed {
                 // A new description means a new vector.
                 tx.execute(
-                    "UPDATE files SET kind = ?2, description = ?3, embedding = NULL WHERE id = ?1",
+                    "UPDATE files SET kind = ?2, description = ?3, embedding = NULL,
+                     embedding_next = NULL WHERE id = ?1",
                     params![id, kind, description],
                 )?;
             }
@@ -3863,14 +3870,18 @@ impl Db {
         &self,
         query: &str,
         project: Option<&str>,
-        vector: Option<&[f32]>,
+        query_vector: Option<&Embedded>,
         min_similarity: f32,
         limit: usize,
     ) -> Result<Vec<FileHit>> {
         let terms = file_search_terms(query);
         let mut candidates: Vec<(FileInfo, Option<Vec<u8>>)> = Vec::new();
+        let vector;
         {
             let conn = self.lock();
+            // A query vector of another model than the stored ones' is not
+            // comparable: the search is by text only then.
+            vector = comparable(&conn, query_vector)?;
             let mut sql = format!(
                 "SELECT {FILE_COLUMNS}, embedding FROM files f
                  WHERE version = (SELECT MAX(version) FROM files g
@@ -3898,7 +3909,7 @@ impl Db {
                 .filter(|term| haystack.contains(term.as_str()))
                 .count();
             let similarity = match (vector, &blob) {
-                (Some(vector), Some(blob)) => Some(dot(vector, &decode_vector(blob))),
+                (Some(vector), Some(blob)) => similarity(vector, blob),
                 _ => None,
             };
             let semantic = similarity.is_some_and(|s| s >= min_similarity);
@@ -3953,6 +3964,8 @@ impl Db {
         )?)
     }
 
+    /// Stores a vector without checking its model (tests only).
+    #[cfg(test)]
     pub fn set_file_embedding(&self, id: i64, vector: &[f32]) -> Result<()> {
         self.lock().execute(
             "UPDATE files SET embedding = ?2 WHERE id = ?1",
@@ -3961,11 +3974,19 @@ impl Db {
         Ok(())
     }
 
+    /// Stores a file version's vector in the column of the model that made
+    /// it; `false` (nothing stored) when neither column belongs to it.
+    pub fn store_file_embedding(&self, id: i64, vector: &Embedded) -> Result<bool> {
+        store_vector(&self.lock(), "files", id, vector)
+    }
+
     /// File versions that still need an embedding, oldest first.
-    pub fn files_missing_embeddings(&self, limit: usize) -> Result<Vec<FileInfo>> {
+    /// With `next`, those without a vector of the model being switched to.
+    pub fn files_missing_embeddings(&self, next: bool, limit: usize) -> Result<Vec<FileInfo>> {
         let conn = self.lock();
+        let column = if next { "embedding_next" } else { "embedding" };
         let sql = format!(
-            "SELECT {FILE_COLUMNS} FROM files WHERE embedding IS NULL ORDER BY id LIMIT ?1"
+            "SELECT {FILE_COLUMNS} FROM files WHERE {column} IS NULL ORDER BY id LIMIT ?1"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![limit as i64], FileInfo::from_row)?;
@@ -4712,17 +4733,126 @@ impl Db {
             )
             .optional()?;
         if current.as_deref() != Some(name) {
-            conn.execute("UPDATE entries SET embedding = NULL", [])?;
-            conn.execute("UPDATE files SET embedding = NULL", [])?;
-            conn.execute(
-                "INSERT INTO meta (key, value) VALUES ('embedding_model', ?1)
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                params![name],
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "UPDATE entries SET embedding = NULL, embedding_next = NULL;
+                 UPDATE files SET embedding = NULL, embedding_next = NULL;
+                 DELETE FROM meta WHERE key = 'embedding_model_next';",
             )?;
+            set_meta(&tx, "embedding_model", name)?;
+            tx.commit()?;
         }
         Ok(())
     }
 
+    /// The model the stored vectors (`embedding`) come from.
+    pub fn embedding_model(&self) -> Result<Option<String>> {
+        meta_opt(&self.lock(), "embedding_model")
+    }
+
+    /// The model the owner chose on the admin page, if any.
+    pub fn selected_embedding_model(&self) -> Result<Option<String>> {
+        meta_opt(&self.lock(), "embedding_model_selected")
+    }
+
+    pub fn select_embedding_model(&self, name: &str) -> Result<()> {
+        set_meta(&self.lock(), "embedding_model_selected", name)
+    }
+
+    /// The model a switch is embedding into `embedding_next`, if one runs.
+    pub fn next_embedding_model(&self) -> Result<Option<String>> {
+        meta_opt(&self.lock(), "embedding_model_next")
+    }
+
+    /// Starts (or resumes) a switch to `name`: the vectors already made for
+    /// it are kept, those of an abandoned switch to another model dropped.
+    pub fn begin_embedding_switch(&self, name: &str) -> Result<()> {
+        let conn = self.lock();
+        if meta_opt(&conn, "embedding_model_next")?.as_deref() == Some(name) {
+            return Ok(());
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "UPDATE entries SET embedding_next = NULL WHERE embedding_next IS NOT NULL;
+             UPDATE files SET embedding_next = NULL WHERE embedding_next IS NOT NULL;",
+        )?;
+        set_meta(&tx, "embedding_model_next", name)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Ends a switch without finishing it: its vectors are dropped.
+    pub fn clear_embedding_switch(&self) -> Result<()> {
+        let conn = self.lock();
+        if meta_opt(&conn, "embedding_model_next")?.is_none() {
+            return Ok(());
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "UPDATE entries SET embedding_next = NULL WHERE embedding_next IS NOT NULL;
+             UPDATE files SET embedding_next = NULL WHERE embedding_next IS NOT NULL;
+             DELETE FROM meta WHERE key = 'embedding_model_next';",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Finishes a switch to `name` in one transaction: the new vectors
+    /// replace the old ones and `name` becomes the model in use. `false`,
+    /// changing nothing, while an entry or file still lacks a new vector
+    /// or when no switch to `name` runs.
+    pub fn finish_embedding_switch(&self, name: &str) -> Result<bool> {
+        let conn = self.lock();
+        if meta_opt(&conn, "embedding_model_next")?.as_deref() != Some(name) {
+            return Ok(false);
+        }
+        let missing: i64 = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM entries WHERE embedding_next IS NULL)
+                  + (SELECT COUNT(*) FROM files WHERE embedding_next IS NULL)",
+            [],
+            |row| row.get(0),
+        )?;
+        if missing > 0 {
+            return Ok(false);
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "UPDATE entries SET embedding = embedding_next, embedding_next = NULL;
+             UPDATE files SET embedding = embedding_next, embedding_next = NULL;
+             DELETE FROM meta WHERE key = 'embedding_model_next';",
+        )?;
+        set_meta(&tx, "embedding_model", name)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Entries plus file versions without a vector (of the next model, with
+    /// `next`).
+    pub fn missing_embedding_count(&self, next: bool) -> Result<usize> {
+        let column = if next { "embedding_next" } else { "embedding" };
+        let count: i64 = self.lock().query_row(
+            &format!(
+                "SELECT (SELECT COUNT(*) FROM entries WHERE {column} IS NULL)
+                      + (SELECT COUNT(*) FROM files WHERE {column} IS NULL)"
+            ),
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    /// Entries that have a vector of the model in use.
+    pub fn embedded_count(&self) -> Result<usize> {
+        let count: i64 = self.lock().query_row(
+            "SELECT COUNT(*) FROM entries WHERE embedding IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    /// Stores a vector without checking its model (tests only).
+    #[cfg(test)]
     pub fn set_embedding(&self, id: i64, vector: &[f32]) -> Result<()> {
         self.lock().execute(
             "UPDATE entries SET embedding = ?2 WHERE id = ?1",
@@ -4731,11 +4861,27 @@ impl Db {
         Ok(())
     }
 
+    /// Stores an entry's vector in the column of the model that made it:
+    /// `embedding` for the model in use, `embedding_next` for the one a
+    /// switch moves to. `false` (nothing stored) for any other model, so a
+    /// vector computed just before a switch never lands among the new ones.
+    pub fn store_embedding(&self, id: i64, vector: &Embedded) -> Result<bool> {
+        store_vector(&self.lock(), "entries", id, vector)
+    }
+
     /// Entries that still need an embedding, oldest first.
+    #[cfg(test)]
     pub fn missing_embeddings(&self, limit: usize) -> Result<Vec<Entry>> {
+        self.entries_missing_embeddings(false, limit)
+    }
+
+    /// Entries without a vector of the model in use (of the next model,
+    /// with `next`), oldest first.
+    pub fn entries_missing_embeddings(&self, next: bool, limit: usize) -> Result<Vec<Entry>> {
         let conn = self.lock();
+        let column = if next { "embedding_next" } else { "embedding" };
         let sql =
-            format!("SELECT {COLUMNS} FROM entries WHERE embedding IS NULL ORDER BY id LIMIT ?1");
+            format!("SELECT {COLUMNS} FROM entries WHERE {column} IS NULL ORDER BY id LIMIT ?1");
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![limit as i64], Entry::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -4746,7 +4892,7 @@ impl Db {
     pub fn search(
         &self,
         query: &str,
-        query_vector: Option<&[f32]>,
+        query_vector: Option<&Embedded>,
         project: Option<&str>,
         kind: Option<&str>,
         limit: usize,
@@ -4757,6 +4903,9 @@ impl Db {
 
         let conn = self.lock();
         let (filter, filter_args) = filter_sql(project, kind);
+        // A query vector of another model than the stored ones' is not
+        // comparable (another size, or another space): text only then.
+        let query_vector = comparable(&conn, query_vector)?;
 
         let mut text_ranked: Vec<i64> = Vec::new();
         if let Some(fts_query) = build_fts_query(query) {
@@ -4785,7 +4934,9 @@ impl Db {
             let mut scored: Vec<(i64, f32)> = Vec::new();
             for row in rows {
                 let (id, blob) = row?;
-                let score = dot(query_vector, &decode_vector(&blob));
+                let Some(score) = similarity(query_vector, &blob) else {
+                    continue;
+                };
                 similarities.insert(id, score);
                 if score >= min_similarity {
                     scored.push((id, score));
@@ -5963,6 +6114,11 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Reads one `meta` key, `None` when it is not set (or empty).
+fn meta_opt(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(Some(meta_value(conn, key)?).filter(|value| !value.is_empty()))
+}
+
 /// Reads one `meta` key, or an empty string when it is not set.
 fn meta_value(conn: &Connection, key: &str) -> Result<String> {
     Ok(conn
@@ -6106,7 +6262,40 @@ fn similar_pairs(
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len(), "vectors of different sizes");
     a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// The query vector's values when its model made the stored vectors.
+fn comparable<'a>(conn: &Connection, vector: Option<&'a Embedded>) -> Result<Option<&'a [f32]>> {
+    let Some(vector) = vector else {
+        return Ok(None);
+    };
+    let current = meta_opt(conn, "embedding_model")?;
+    Ok((current.as_deref() == Some(vector.model)).then_some(vector.values.as_slice()))
+}
+
+/// Cosine similarity of a query and a stored vector; `None` for a stored
+/// vector of another size, which cannot be of the same model.
+fn similarity(query: &[f32], blob: &[u8]) -> Option<f32> {
+    (blob.len() == query.len() * 4).then(|| dot(query, &decode_vector(blob)))
+}
+
+/// Writes a vector into `embedding` or `embedding_next` of `table`, by the
+/// model recorded for each; `false` when neither is its model.
+fn store_vector(conn: &Connection, table: &str, id: i64, vector: &Embedded) -> Result<bool> {
+    let column = if meta_opt(conn, "embedding_model")?.as_deref() == Some(vector.model) {
+        "embedding"
+    } else if meta_opt(conn, "embedding_model_next")?.as_deref() == Some(vector.model) {
+        "embedding_next"
+    } else {
+        return Ok(false);
+    };
+    conn.execute(
+        &format!("UPDATE {table} SET {column} = ?2 WHERE id = ?1"),
+        params![id, encode_vector(&vector.values)],
+    )?;
+    Ok(true)
 }
 
 #[cfg(test)]
