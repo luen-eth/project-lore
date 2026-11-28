@@ -476,8 +476,17 @@ const FRESH_ROUTES: &[(&str, &str)] = &[
     ("POST", "/admin/api/servers"),
     ("PUT", "/admin/api/servers/{id}/key"),
     ("PUT", "/admin/api/servers/{id}/access"),
-    // The file vault: handing a file outside lore.
+    // Changing where a server is, and which host key is believed.
+    ("PUT", "/admin/api/servers/{id}"),
+    ("POST", "/admin/api/servers/{id}/scan"),
+    ("POST", "/admin/api/servers/{id}/trust"),
+    // The file vault: handing a file outside lore, reading one, and
+    // removing what cannot be brought back.
     ("POST", "/admin/api/vault/files/{id}/links"),
+    ("GET", "/admin/api/vault/files/{id}/download"),
+    ("DELETE", "/admin/api/vault/files/{id}"),
+    ("DELETE", "/admin/api/vault/files/{id}/versions/{version}"),
+    ("POST", "/admin/api/vault/orphans/remove"),
 ];
 
 /// Whether a passkey relying-party id may be used on `host`: equal to it,
@@ -495,9 +504,15 @@ struct RelyingParty {
 }
 
 fn needs_fresh(method: &axum::http::Method, pattern: &str) -> bool {
+    // A HEAD request is answered by the GET handler: the same rule.
+    let method = if method == axum::http::Method::HEAD {
+        "GET"
+    } else {
+        method.as_str()
+    };
     FRESH_ROUTES
         .iter()
-        .any(|(m, path)| *m == method.as_str() && *path == pattern)
+        .any(|(m, path)| *m == method && *path == pattern)
 }
 
 /// Who may reach a route, or `None` when the table does not list it.

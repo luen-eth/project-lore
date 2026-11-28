@@ -77,6 +77,9 @@ pub(super) struct Record {
     pub stdin: Option<(i64, String)>,
     pub vault_file_id: Option<i64>,
     pub timeout_s: i64,
+    /// The command-log row written as `running` before connecting, which
+    /// the outcome then updates.
+    pub row_id: Option<i64>,
 }
 
 /// The level that counts on a server: the stricter of the token agent's
@@ -150,6 +153,56 @@ impl Lore {
         ops::redact_stack_env(&guard.redact(&ssh::redact_private_keys(text), ""))
     }
 
+    /// Text for the logs: the same, except that only complete private-key
+    /// blocks are redacted, so a lone BEGIN line cannot hide the rest of a
+    /// command from the record.
+    pub(super) fn clean_logged(guard: &ops::Guard, text: &str) -> String {
+        ops::redact_stack_env(&guard.redact(&ssh::redact_closed_private_keys(text), ""))
+    }
+
+    /// Writes the command-log row as `running` before lore connects, so a
+    /// command that never returns (a restart of lore itself, a hang) is
+    /// still recorded; the outcome updates the same row.
+    pub(super) async fn start_server_call(
+        &self,
+        caller: &Caller,
+        record: Record,
+        guard: &ops::Guard,
+    ) -> Record {
+        let (this, caller, guard) = (self.clone(), caller.clone(), guard.clone());
+        blocking(move || {
+            let mut record = record;
+            let command = Self::clean_logged(&guard, &record.command);
+            let row = ServerCommand {
+                server_id: record.server_id,
+                server_name: record.server_name.clone(),
+                agent: caller.label.clone(),
+                token_agent: caller.agent.clone(),
+                via: caller.via.clone(),
+                session_id: Some(caller.session_id.clone()),
+                tool: record.tool.into(),
+                command: command.chars().take(servers::MAX_COMMAND_BYTES).collect(),
+                stdin_bytes: record.stdin.as_ref().map_or(0, |s| s.0),
+                stdin_sha256: record
+                    .stdin
+                    .as_ref()
+                    .map(|s| s.1.clone())
+                    .unwrap_or_default(),
+                vault_file_id: record.vault_file_id,
+                timeout_s: record.timeout_s,
+                outcome: "running".into(),
+                ..Default::default()
+            };
+            match this.db.log_server_command(&row) {
+                Ok(id) => record.row_id = Some(id),
+                Err(error) => tracing::warn!(%error, "writing the command log failed"),
+            }
+            Ok(record)
+        })
+        .await
+        .unwrap_or_else(|_| unreachable!("the closure never fails"))
+    }
+
     /// Writes the command-log row, the `ops_log` row and the activity note
     /// of one call.
     #[expect(
@@ -166,8 +219,8 @@ impl Lore {
         duration: Duration,
         guard: &ops::Guard,
     ) {
-        let command = Self::clean(guard, &record.command);
-        let detail = Self::clean(guard, detail);
+        let command = Self::clean_logged(guard, &record.command);
+        let detail = Self::clean_logged(guard, detail);
         let detail_line: String = detail
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -201,7 +254,11 @@ impl Lore {
             duration_ms: duration.as_millis() as i64,
             ..Default::default()
         };
-        if let Err(error) = self.db.log_server_command(&row) {
+        let written = match record.row_id {
+            Some(id) => self.db.finish_server_command(id, &row),
+            None => self.db.log_server_command(&row).map(|_| ()),
+        };
+        if let Err(error) = written {
             tracing::warn!(%error, "writing the command log failed");
         }
         let one_line: String = command.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -586,6 +643,7 @@ impl Lore {
         };
         let (server, record) = server;
         let _permits = self.server_slots(&caller, &record, &guard).await?;
+        let record = self.start_server_call(&caller, record, &guard).await;
         let Some(key) = self.vault.clone() else {
             return Err("the vault is not enabled on this server".into());
         };
@@ -795,7 +853,7 @@ impl Lore {
         let quoted = ssh::shell_quote(&args.path);
         let mut command = format!("cat > {quoted}");
         if let Ok(Some(mode)) = &mode {
-            command.push_str(&format!(" && chmod {mode} {quoted}"));
+            command.push_str(&format!(" && chmod {mode} -- {quoted}"));
         }
         let config = self.server_vault.config.clone();
         let record = Record {
@@ -862,7 +920,9 @@ impl Lore {
                     return Err(missing);
                 };
                 record.vault_file_id = Some(file.id);
-                let Some(version) = this.db.vault_version(file.id, wanted).map_err(internal)?
+                let Some(version) =
+                    super::vaulttools::readable_version(&this.db, &file, wanted, &vault_caller)
+                        .map_err(internal)?
                 else {
                     this.record_server_call(
                         &caller,
@@ -880,6 +940,7 @@ impl Lore {
             .await?
         };
         let _permits = self.server_slots(&caller, &record, &guard).await?;
+        let record = self.start_server_call(&caller, record, &guard).await;
         let Some(key) = self.vault.clone() else {
             return Err("the vault is not enabled on this server".into());
         };
@@ -1084,7 +1145,7 @@ impl Lore {
                 return Err(reason);
             }
         };
-        let (server, folder, name, notice, record) = {
+        let (server, folder, name, notice, record, max, _room) = {
             let (this, caller, guard, server_name, vault_side) = (
                 self.clone(),
                 caller.clone(),
@@ -1099,8 +1160,33 @@ impl Lore {
                     Some(folder) => crate::filevault::check_folder(folder)?,
                     None => this.default_folder(&vault_side)?,
                 };
-                crate::filevault::check_room(&this.db, &this.file_vault, &vault_side.writer(), 0)
-                    .map_err(|error| error.message())?;
+                // The most this download may store: the per-file limit, or
+                // less when the agent's quota or the vault has less left;
+                // that much is reserved until the version is in.
+                let c = &this.file_vault.config;
+                let total = this.db.vault_usage_total().map_err(internal)? as u64;
+                let mine = this
+                    .db
+                    .vault_usage_agent(&vault_side.agent)
+                    .map_err(internal)? as u64;
+                let max = c
+                    .agent_file_max
+                    .min(c.quota.saturating_sub(total))
+                    .min(c.agent_quota.saturating_sub(mine));
+                if max == 0 {
+                    return Err(
+                        "the vault has no room left for you (LORE_VAULT_QUOTA_MIB or \
+                         LORE_VAULT_AGENT_QUOTA_MIB)"
+                            .into(),
+                    );
+                }
+                let room = crate::filevault::reserve(
+                    &this.db,
+                    &this.file_vault,
+                    &vault_side.writer(),
+                    max,
+                )
+                .map_err(|error| error.message())?;
                 let (name, notice) = super::vaulttools::place(
                     &this.db,
                     &this.file_vault,
@@ -1109,30 +1195,14 @@ impl Lore {
                     &name,
                 )
                 .map_err(internal)?;
-                Ok((server, folder, name, notice, record))
+                Ok((server, folder, name, notice, record, max, room))
             })
             .await?
         };
         let _permits = self.server_slots(&caller, &record, &guard).await?;
+        let record = self.start_server_call(&caller, record, &guard).await;
         let Some(key) = self.vault.clone() else {
             return Err("the vault is not enabled on this server".into());
-        };
-        // The vault's limit for this agent: room left in its quota, the
-        // total and the per-file limit.
-        let max = {
-            let (this, writer) = (self.clone(), vault_side.writer());
-            blocking(move || {
-                let c = &this.file_vault.config;
-                let total = this.db.vault_usage_total().map_err(internal)? as u64;
-                let mine = this
-                    .db
-                    .vault_usage_agent(&writer.token_agent)
-                    .map_err(internal)? as u64;
-                Ok(c.agent_file_max
-                    .min(c.quota.saturating_sub(total))
-                    .min(c.agent_quota.saturating_sub(mine)))
-            })
-            .await?
         };
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         let writer_task = {
@@ -1209,9 +1279,16 @@ impl Lore {
                 .as_deref()
                 .map(|d| d.trim().chars().take(2000).collect()),
             tags: None,
-            provenance: vault_side
-                .provenance(&format!("server:{}:{}", server.info.name, args.path)),
+            provenance: vault_side.provenance(&format!(
+                "server:{}:{}",
+                server.info.name,
+                args.path
+                    .chars()
+                    .map(|c| if c.is_control() { '?' } else { c })
+                    .collect::<String>()
+            )),
             content_type: None,
+            policy: crate::db::WritePolicy::Agent(vault_side.agent.clone()),
         };
         let size = counted.load(std::sync::atomic::Ordering::SeqCst) as i64;
         let saved = {
@@ -1398,6 +1475,55 @@ mod tests {
         args["session_id"] = json!(session);
         lore.ssh_tool(&parts, serde_json::from_value(args).unwrap())
             .await
+    }
+
+    /// Review finding 6: a command is in the log as `running` before lore
+    /// connects, and its outcome updates that same row.
+    #[tokio::test]
+    async fn a_command_is_logged_before_it_runs() {
+        let lore = test_lore("running-row", Some(key()));
+        lore.db.set_ops_enabled(true).unwrap();
+        let client = ed25519(62);
+        let server = sshd(&client, 63).await;
+        let id = add_server(&lore, "web-1", &client, &server);
+        lore.db
+            .set_server_level(id, "codex", "full", "admin")
+            .unwrap();
+        let session = hello(&lore, "codex").await;
+        let call = {
+            let (lore, session) = (lore.clone(), session.clone());
+            tokio::spawn(
+                async move { ssh_call(&lore, "codex", &session, "web-1", "sleep 2").await },
+            )
+        };
+        let log = || {
+            lore.db
+                .server_commands(&crate::db::CommandFilter {
+                    limit: 10,
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        let mut seen_running = false;
+        for _ in 0..40 {
+            if log()
+                .first()
+                .is_some_and(|row| row.outcome == "running" && row.command == "sleep 2")
+            {
+                seen_running = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(seen_running, "{:?}", log());
+        call.await.unwrap().unwrap();
+        let rows = log();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            (rows[0].outcome.as_str(), rows[0].exit_status),
+            ("ok", Some(0))
+        );
+        assert!(rows[0].duration_ms >= 1000);
     }
 
     #[tokio::test]
@@ -1902,6 +2028,7 @@ mod tests {
                     ..Default::default()
                 },
                 content_type: None,
+                policy: crate::db::WritePolicy::default(),
             },
             b"listen 80;\n",
         )
@@ -1948,7 +2075,7 @@ mod tests {
         );
         assert!(server.seen().iter().any(|e| e
             == &format!(
-                "exec cat > {q} && chmod 0644 {q}",
+                "exec cat > {q} && chmod 0644 -- {q}",
                 q = ssh::shell_quote(path)
             )));
         // A file the caller may not read.

@@ -276,8 +276,10 @@ async fn upload(
     // The name, and the room for the declared size.
     let state = admin.clone();
     let (folder_c, name_c, mode) = (folder.clone(), name.clone(), query.mode.clone());
-    let checked = tokio::task::spawn_blocking(move || -> anyhow::Result<Result<String, Response>> {
+    type Checked = (String, db::WritePolicy, filevault::Reservation);
+    let checked = tokio::task::spawn_blocking(move || -> anyhow::Result<Result<Checked, Response>> {
         let existing = state.db.vault_file_at(&folder_c, &name_c)?;
+        let adds_version = existing.is_some() && mode.as_deref() == Some("version");
         let name = match (existing, mode.as_deref()) {
             (None, _) => name_c,
             (Some(_), Some("version")) => name_c,
@@ -306,21 +308,36 @@ async fn upload(
                     .into_response()));
             }
         };
-        if let Err(error) = filevault::check_room(&state.db, &state.file_vault, &filevault::Writer::default(), declared.unwrap_or(0)) {
-            return Ok(Err(fail(
-                StatusCode::from_u16(error.status()).unwrap_or(StatusCode::BAD_REQUEST),
-                &error.message(),
-            )));
-        }
-        Ok(Ok(name))
+        // The room for the declared size (or the per-file limit), reserved
+        // until the version is in.
+        let size = declared.unwrap_or(state.file_vault.config.file_max);
+        let room = match filevault::reserve(&state.db, &state.file_vault, &filevault::Writer::default(), size) {
+            Ok(room) => room,
+            Err(error) => {
+                return Ok(Err(fail(
+                    StatusCode::from_u16(error.status()).unwrap_or(StatusCode::BAD_REQUEST),
+                    &error.message(),
+                )));
+            }
+        };
+        // A name chosen as free must still be free when the row is written.
+        let policy = if adds_version {
+            db::WritePolicy::AddVersion
+        } else {
+            db::WritePolicy::NewOnly
+        };
+        Ok(Ok((name, policy, room)))
     })
     .await;
-    match checked {
-        Ok(Ok(Ok(checked))) => name = checked,
+    let (policy, _room) = match checked {
+        Ok(Ok(Ok((checked, policy, room)))) => {
+            name = checked;
+            (policy, room)
+        }
         Ok(Ok(Err(response))) => return response,
         Ok(Err(e)) => return internal_error(e),
         Err(e) => return internal_error(e),
-    }
+    };
     let meta = VersionMeta {
         folder: folder.clone(),
         name: name.clone(),
@@ -334,6 +351,7 @@ async fn upload(
             ..Default::default()
         },
         content_type: None,
+        policy,
     };
     let max = declared
         .unwrap_or(vault.config.file_max)
@@ -1035,6 +1053,21 @@ mod tests {
             needs("PUT", "/admin/api/vault/files"),
             Some(Access::Needs(Perm::Write))
         );
+        // Review finding 7: reading or removing what cannot be brought back
+        // needs a recent sign-in.
+        for route in [
+            ("POST", "/admin/api/vault/files/{id}/links"),
+            ("GET", "/admin/api/vault/files/{id}/download"),
+            ("DELETE", "/admin/api/vault/files/{id}"),
+            ("DELETE", "/admin/api/vault/files/{id}/versions/{version}"),
+            ("POST", "/admin/api/vault/orphans/remove"),
+        ] {
+            assert!(FRESH_ROUTES.contains(&route), "{route:?}");
+        }
+        assert!(needs_fresh(
+            &axum::http::Method::HEAD,
+            "/admin/api/vault/files/{id}/download"
+        ));
     }
 
     #[tokio::test]
@@ -1731,6 +1764,7 @@ mod tests {
                     ..Default::default()
                 },
                 content_type: None,
+                policy: crate::db::WritePolicy::default(),
             },
             b"agent text",
         )
@@ -1828,5 +1862,47 @@ mod tests {
                 .iter()
                 .any(|f| f == "an-own-secret-value")
         );
+    }
+
+    /// A session signed in long ago is asked to confirm it is the user
+    /// before downloading or deleting.
+    #[tokio::test]
+    async fn downloads_and_deletes_need_a_recent_sign_in() {
+        let (base, admin) = serve(Some(key())).await;
+        let id = put(&base, "name=a.txt", b"x")
+            .await
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()["file"]["id"]
+            .as_i64()
+            .unwrap();
+        for session in admin.sessions().values_mut() {
+            session.authenticated_at = Instant::now() - Duration::from_secs(3600);
+        }
+        for (method, path) in [
+            (
+                reqwest::Method::GET,
+                format!("/admin/api/vault/files/{id}/download"),
+            ),
+            (
+                reqwest::Method::HEAD,
+                format!("/admin/api/vault/files/{id}/download"),
+            ),
+            (
+                reqwest::Method::DELETE,
+                format!("/admin/api/vault/files/{id}/versions/1"),
+            ),
+            (
+                reqwest::Method::POST,
+                "/admin/api/vault/orphans/remove".to_string(),
+            ),
+        ] {
+            let response = call(&base, method.clone(), &path, "admin-token")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 403, "{method} {path}");
+        }
+        assert!(admin.db.vault_file(id).unwrap().is_some());
     }
 }

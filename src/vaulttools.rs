@@ -198,6 +198,68 @@ pub(crate) fn may_read(db: &Db, file: &VaultFile, caller: &VaultCaller) -> anyho
     access_allows(db, file, &caller.agent, &caller.actor)
 }
 
+/// Whether this caller may read this version of the file. Reading is per
+/// version: an agent that added a version to someone else's file reads
+/// that version, not the others, unless the file's access lets it read
+/// them anyway. A run reads its own saves and what is attached to its
+/// task (and open to its agent); a conversation reads nothing.
+pub(crate) fn may_read_version(
+    db: &Db,
+    file: &VaultFile,
+    version: &crate::db::VaultVersion,
+    caller: &VaultCaller,
+) -> anyhow::Result<bool> {
+    if let Some(scope) = &caller.scope {
+        if scope.read_only {
+            return Ok(false);
+        }
+        if !scope.run_id.is_empty() && version.run_id.as_deref() == Some(scope.run_id.as_str()) {
+            return Ok(true);
+        }
+        let attached = match scope.task_id {
+            Some(task) => db
+                .task_vault_files(task)?
+                .iter()
+                .any(|row| row.file_id == file.id),
+            None => false,
+        };
+        return Ok(attached && access_allows(db, file, &scope.agent, &scope.agent)?);
+    }
+    if file.agent_access == "none" {
+        return Ok(false);
+    }
+    // A file it created is its own, every version.
+    if file.owner_kind == "agent" && file.owner == caller.agent {
+        return Ok(true);
+    }
+    if version.created_kind == "agent" && version.token_agent == caller.agent {
+        return Ok(true);
+    }
+    access_allows(db, file, &caller.agent, &caller.actor)
+}
+
+/// The version a caller asked for, or without a number the newest one it
+/// may read; `None` when it may read none of them (or that one).
+pub(crate) fn readable_version(
+    db: &Db,
+    file: &VaultFile,
+    wanted: Option<i64>,
+    caller: &VaultCaller,
+) -> anyhow::Result<Option<crate::db::VaultVersion>> {
+    if let Some(number) = wanted {
+        return Ok(match db.vault_version(file.id, Some(number))? {
+            Some(version) if may_read_version(db, file, &version, caller)? => Some(version),
+            _ => None,
+        });
+    }
+    for version in db.vault_versions(file.id)?.into_iter().rev() {
+        if may_read_version(db, file, &version, caller)? {
+            return Ok(Some(version));
+        }
+    }
+    Ok(None)
+}
+
 /// `agent_access` for a token agent and a session agent: `all`, or
 /// `chosen` with both listed (the session only when it names another).
 fn access_allows(db: &Db, file: &VaultFile, agent: &str, actor: &str) -> anyhow::Result<bool> {
@@ -552,8 +614,11 @@ impl Lore {
                 this.vault_log(Some(file.id), None, "denied", &caller, 0, "vault_file_get");
                 return Err(missing());
             }
-            let Some(version) = this.db.vault_version(file.id, args.version).map_err(internal)? else {
-                return Err(format!("{} has no version {}", file.path(), args.version.unwrap_or(0)));
+            let Some(version) =
+                readable_version(&this.db, &file, args.version, &caller).map_err(internal)?
+            else {
+                this.vault_log(Some(file.id), args.version, "denied", &caller, 0, "vault_file_get");
+                return Err(missing());
             };
             let flagged = (!version.secret_findings.is_empty()).then_some(version.secret_findings.as_str());
             let creators: Vec<String> = this
@@ -699,6 +764,7 @@ impl Lore {
                     .map(|t| t.trim().chars().take(300).collect()),
                 provenance: caller.provenance("mcp"),
                 content_type: args.content_type.clone(),
+                policy: crate::db::WritePolicy::Agent(caller.agent.clone()),
             };
             let guard = this.call_guard();
             let saved = filevault::save_bytes(
@@ -739,10 +805,26 @@ impl Lore {
         notice: Option<String>,
         source: &str,
     ) -> String {
-        let path = if folder.is_empty() {
+        let asked = if folder.is_empty() {
             name.to_string()
         } else {
             format!("{folder}/{name}")
+        };
+        // Where it really went: the name is decided again when the row is
+        // written, so it may differ from what was planned.
+        let path = self
+            .db
+            .vault_file(saved.file_id())
+            .ok()
+            .flatten()
+            .map(|file| file.path())
+            .unwrap_or(asked.clone());
+        let notice = if path != asked {
+            Some(format!(
+                "{asked} was taken by another file meanwhile; saved as {path}"
+            ))
+        } else {
+            notice
         };
         let flagged = self
             .db
@@ -1070,7 +1152,15 @@ async fn download(
                 lore.vault_log(Some(file.id), None, "denied", &caller, 0, "download");
                 return Ok(None);
             }
-            let Some(version) = lore.db.vault_version(file.id, query.version)? else {
+            let Some(version) = readable_version(&lore.db, &file, query.version, &caller)? else {
+                lore.vault_log(
+                    Some(file.id),
+                    query.version,
+                    "denied",
+                    &caller,
+                    0,
+                    "download",
+                );
                 return Ok(None);
             };
             Ok(Some((file, version)))
@@ -1153,8 +1243,9 @@ async fn upload(
         session_id: ticket.session_id.clone(),
         ..caller
     };
-    // The room is checked again: other saves may have used it since.
-    {
+    // The room is reserved now (other saves may have used it since the URL
+    // was handed out), and held until the version is in.
+    let _room = {
         let (db, vault, writer, size) = (
             lore.db.clone(),
             lore.file_vault.clone(),
@@ -1162,10 +1253,10 @@ async fn upload(
             ticket.size,
         );
         let room =
-            tokio::task::spawn_blocking(move || filevault::check_room(&db, &vault, &writer, size))
+            tokio::task::spawn_blocking(move || filevault::reserve(&db, &vault, &writer, size))
                 .await;
         match room {
-            Ok(Ok(())) => {}
+            Ok(Ok(room)) => room,
             Ok(Err(error)) => {
                 return json_error(
                     StatusCode::from_u16(error.status()).unwrap_or(StatusCode::BAD_REQUEST),
@@ -1174,7 +1265,7 @@ async fn upload(
             }
             Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
         }
-    }
+    };
     let meta = VersionMeta {
         folder: ticket.folder.clone(),
         name: ticket.name.clone(),
@@ -1186,6 +1277,7 @@ async fn upload(
             ..caller.provenance("upload_url")
         },
         content_type: (!ticket.content_type.is_empty()).then(|| ticket.content_type.clone()),
+        policy: crate::db::WritePolicy::Agent(caller.agent.clone()),
     };
     let guard = {
         let lore = lore.clone();
@@ -1231,8 +1323,8 @@ async fn upload(
                 StatusCode::CREATED,
                 Json(json!({
                     "id": saved.file_id(),
-                    "folder": ticket.folder,
-                    "name": ticket.name,
+                    "folder": answer.as_ref().map_or(ticket.folder.clone(), |f| f.folder.clone()),
+                    "name": answer.as_ref().map_or(ticket.name.clone(), |f| f.name.clone()),
                     "version": saved.version(),
                     "size": answer.as_ref().map_or(ticket.size as i64, |f| f.size),
                     "sha256": answer.as_ref().map(|f| f.sha256.clone()).unwrap_or_default(),
@@ -1452,6 +1544,7 @@ pub(crate) mod tests {
                     ..Default::default()
                 },
                 content_type: None,
+                policy: crate::db::WritePolicy::default(),
             },
             content,
         )
@@ -2370,5 +2463,185 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), 401);
+    }
+
+    /// Review finding 2: an upload ticket handed out before the owner
+    /// created the same name never becomes a version of the owner's file.
+    #[tokio::test]
+    async fn review_a_ticket_versions_a_file_the_owner_created_meanwhile() {
+        let lore = test_lore("review-toctou");
+        let base = serve(&lore, false).await;
+        let host = base.trim_start_matches("http://").to_string();
+        let codex = hello(&lore, "codex").await;
+        let answer = lore
+            .vault_file_upload_url_tool(
+                &parts("codex", &host),
+                args(
+                    &codex,
+                    json!({"name": "deploy.sh", "size": 5, "folder": "shared"}),
+                ),
+            )
+            .await
+            .unwrap();
+        let url = answer
+            .split_whitespace()
+            .find(|w| w.contains("/vault/upload/"))
+            .unwrap()
+            .trim_matches('\'')
+            .replace("https://", "http://");
+        let id = owner_file(&lore, "shared", "deploy.sh", b"owner");
+        let response = reqwest::Client::new()
+            .put(&url)
+            .bearer_auth(CODEX_TOKEN)
+            .body("agent")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 201);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["name"], "deploy.codex-2.sh", "{body}");
+        let file = lore.db.vault_file(id).unwrap().unwrap();
+        let latest = lore.db.vault_version(id, None).unwrap().unwrap();
+        assert_eq!(
+            (
+                file.owner_kind.as_str(),
+                latest.version,
+                latest.created_kind.as_str()
+            ),
+            ("user", 1, "user")
+        );
+    }
+
+    /// Review finding 3: an agent that adds a version (agents_may_version
+    /// = all) to a file it may not read reads its own version, not the
+    /// others.
+    #[tokio::test]
+    async fn review_adding_a_version_opens_every_version() {
+        let lore = test_lore("review-readall");
+        let base = serve(&lore, false).await;
+        let codex = hello(&lore, "codex").await;
+        let id = owner_file(&lore, "drop", "box.txt", b"owner secret v1");
+        lore.db
+            .update_vault_file(
+                id,
+                &crate::db::FileEdit {
+                    agent_access: Some("chosen".into()),
+                    agents_may_version: Some("all".into()),
+                    agents: Some(vec!["claude".into()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let uid = lore.db.vault_file(id).unwrap().unwrap().uid;
+        let get = |version: i64| {
+            let url = format!("{base}/vault/files/{uid}?version={version}");
+            async move {
+                let response = reqwest::Client::new()
+                    .get(url)
+                    .bearer_auth(CODEX_TOKEN)
+                    .send()
+                    .await
+                    .unwrap();
+                (response.status().as_u16(), response.text().await.unwrap())
+            }
+        };
+        assert_eq!(get(1).await.0, 404);
+        let saved = lore
+            .vault_file_save_tool(
+                &parts("codex", "lore.test"),
+                args(
+                    &codex,
+                    json!({"name": "box.txt", "folder": "drop", "content": "x"}),
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(saved.starts_with("Saved drop/box.txt v2"), "{saved}");
+        assert_eq!(get(1).await.0, 404);
+        assert_eq!(get(2).await, (200, "x".to_string()));
+        // Without a number: the newest version it may read.
+        let text = lore
+            .vault_file_get_tool(
+                &parts("codex", "lore.test"),
+                args(&codex, json!({"file": id.to_string()})),
+            )
+            .await
+            .unwrap();
+        let text = text_of(&text);
+        assert!(
+            text.contains(" v2 ") && !text.contains("owner secret"),
+            "{text}"
+        );
+    }
+
+    /// Review finding 4: concurrent uploads cannot pass the agent's quota
+    /// together.
+    #[tokio::test]
+    async fn review_concurrent_uploads_exceed_the_agent_quota() {
+        let files = FileVault::new(crate::filevault::FileConfig {
+            agent_quota: 10,
+            ..Default::default()
+        });
+        *files.free_space.lock().unwrap() = Some(u64::MAX / 2);
+        let lore = test_lore("review-quota").with_file_vault(std::sync::Arc::new(files));
+        let base = serve(&lore, false).await;
+        let host = base.trim_start_matches("http://").to_string();
+        let codex = hello(&lore, "codex").await;
+        let mut urls = Vec::new();
+        for name in ["a.bin", "b.bin", "c.bin"] {
+            let answer = lore
+                .vault_file_upload_url_tool(
+                    &parts("codex", &host),
+                    args(&codex, json!({"name": name, "size": 8})),
+                )
+                .await
+                .unwrap();
+            urls.push(
+                answer
+                    .split_whitespace()
+                    .find(|w| w.contains("/vault/upload/"))
+                    .unwrap()
+                    .trim_matches('\'')
+                    .replace("https://", "http://"),
+            );
+        }
+        let mut senders = Vec::new();
+        let mut requests = Vec::new();
+        for url in urls {
+            let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(1);
+            senders.push(tx);
+            let body = reqwest::Body::wrap_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+            requests.push(tokio::spawn(
+                reqwest::Client::new()
+                    .put(url)
+                    .bearer_auth(CODEX_TOKEN)
+                    .header("content-length", "8")
+                    .body(body)
+                    .send(),
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        for tx in &senders {
+            let _ = tx.send(Ok(b"12345678".to_vec())).await;
+        }
+        drop(senders);
+        let mut statuses = Vec::new();
+        for request in requests {
+            statuses.push(
+                request
+                    .await
+                    .unwrap()
+                    .map(|r| r.status().as_u16())
+                    .unwrap_or(0),
+            );
+        }
+        let used = lore.db.vault_usage_agent("codex").unwrap();
+        assert!(used <= 10, "statuses={statuses:?} used={used}");
+        assert_eq!(
+            statuses.iter().filter(|s| **s == 201).count(),
+            1,
+            "{statuses:?}"
+        );
+        assert!(statuses.contains(&507), "{statuses:?}");
     }
 }

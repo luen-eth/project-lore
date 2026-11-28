@@ -585,6 +585,7 @@ impl Db {
     }
 
     /// Records the host key a scan was offered (the state stays as it is).
+    #[cfg(test)]
     pub fn record_seen_host_key(&self, id: i64, key: &str, fingerprint: &str) -> Result<()> {
         self.lock().execute(
             &format!(
@@ -633,17 +634,44 @@ impl Db {
     }
 
     /// Marks a pinned server's host key as changed: every command is
-    /// refused until the owner verifies the new key.
-    pub fn mark_host_key_mismatch(&self, id: i64, offered: &str, fingerprint: &str) -> Result<()> {
-        self.lock().execute(
+    /// refused until the owner verifies the new key. Only while the row
+    /// still pins `pinned`, the key the refused call checked against: a
+    /// key the owner trusted meanwhile is not undone.
+    pub fn mark_host_key_mismatch(
+        &self,
+        id: i64,
+        pinned: &str,
+        offered: &str,
+        fingerprint: &str,
+    ) -> Result<bool> {
+        Ok(self.lock().execute(
             &format!(
                 "UPDATE servers SET host_key_state = 'mismatch', seen_host_key = ?1,
                      seen_host_key_fingerprint = ?2, seen_host_key_at = {NOW}
-                 WHERE id = ?3"
+                 WHERE id = ?3 AND host_key_state = 'pinned' AND host_key = ?4"
             ),
-            params![offered, fingerprint, id],
-        )?;
-        Ok(())
+            params![offered, fingerprint, id, pinned],
+        )? == 1)
+    }
+
+    /// `record_seen_host_key`, only while the server still has the host
+    /// and port the scan connected to (an edit meanwhile wins).
+    pub fn record_seen_host_key_at(
+        &self,
+        id: i64,
+        host: &str,
+        port: u16,
+        key: &str,
+        fingerprint: &str,
+    ) -> Result<bool> {
+        Ok(self.lock().execute(
+            &format!(
+                "UPDATE servers SET seen_host_key = ?1, seen_host_key_fingerprint = ?2,
+                     seen_host_key_at = {NOW}
+                 WHERE id = ?3 AND host = ?4 AND port = ?5"
+            ),
+            params![key, fingerprint, id, host, i64::from(port)],
+        )? == 1)
     }
 
     /// Records the outcome of the page's connection test.
@@ -762,6 +790,28 @@ impl Db {
             ],
         )?;
         Ok(conn.last_insert_rowid())
+    }
+
+    /// Writes the outcome of a command into its `running` row.
+    pub fn finish_server_command(&self, id: i64, row: &ServerCommand) -> Result<()> {
+        self.lock().execute(
+            "UPDATE server_commands SET outcome = ?1, exit_status = ?2, exit_signal = ?3,
+                 stdout_bytes = ?4, stderr_bytes = ?5, detail = ?6, duration_ms = ?7,
+                 vault_file_id = COALESCE(?8, vault_file_id)
+             WHERE id = ?9",
+            params![
+                row.outcome,
+                row.exit_status,
+                row.exit_signal,
+                row.stdout_bytes,
+                row.stderr_bytes,
+                row.detail,
+                row.duration_ms,
+                row.vault_file_id,
+                id
+            ],
+        )?;
+        Ok(())
     }
 
     /// The newest commands, newest first, filtered.
@@ -1046,7 +1096,31 @@ pub struct NewVaultVersion {
     pub provenance: Provenance,
     pub secret_findings: String,
     pub scanned_bytes: i64,
+    /// What may happen when `(folder, name)` exists by the time the row is
+    /// written (decided again inside the transaction).
+    pub policy: WritePolicy,
 }
+
+/// What a save may do to a file that exists at `(folder, name)` when its
+/// row is written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum WritePolicy {
+    /// Add a version (the owner, choosing to).
+    #[default]
+    AddVersion,
+    /// Refuse: the name was free when the owner chose it.
+    NewOnly,
+    /// An agent (its token agent): a version of its own file, or of one
+    /// the owner opened to every agent; otherwise a unique name next to it.
+    Agent(String),
+}
+
+/// A file found at a folder and name: id, uid, latest version, owner
+/// kind, owner and who may add versions.
+type FoundFile = (i64, String, i64, String, String, String);
+
+/// The text of the refusal of `WritePolicy::NewOnly`.
+pub const NAME_TAKEN: &str = "a file with that folder and name was created meanwhile";
 
 /// Wraps a version's data key for (uid, version, blob): answers the nonce
 /// and the wrapped key.
@@ -1350,13 +1424,66 @@ impl Db {
     pub fn save_vault_version(&self, new: &NewVaultVersion, wrap: WrapKey<'_>) -> Result<Saved> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let existing: Option<(i64, String, i64)> = tx
-            .query_row(
-                "SELECT id, uid, latest_version FROM vault_files WHERE folder = ?1 AND name = ?2",
-                params![new.folder, new.name],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        let find = |name: &str| -> rusqlite::Result<Option<FoundFile>> {
+            tx.query_row(
+                "SELECT id, uid, latest_version, owner_kind, owner, agents_may_version
+                 FROM vault_files WHERE folder = ?1 AND name = ?2",
+                params![new.folder, name],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
             )
-            .optional()?;
+            .optional()
+        };
+        let mut name = new.name.clone();
+        let mut existing = find(&name)?;
+        // The rules are decided here, where nothing can change under them.
+        if let Some((_, _, _, owner_kind, owner, may_version)) = &existing {
+            match &new.policy {
+                WritePolicy::AddVersion => {}
+                WritePolicy::NewOnly => bail!(NAME_TAKEN),
+                WritePolicy::Agent(agent) => {
+                    let own = owner_kind == "agent" && owner == agent;
+                    let allowed = match may_version.as_str() {
+                        "all" => true,
+                        "creator" => own,
+                        _ => false,
+                    };
+                    if !allowed {
+                        let who: String = agent
+                            .chars()
+                            .map(|c| {
+                                if c.is_ascii_alphanumeric() || c == '-' {
+                                    c
+                                } else {
+                                    '-'
+                                }
+                            })
+                            .collect();
+                        let mut n = 2;
+                        name = loop {
+                            let candidate = crate::filevault::unique_name(&new.name, &who, n);
+                            if find(&candidate)?.is_none() {
+                                break candidate;
+                            }
+                            n += 1;
+                            if n > 10_000 {
+                                bail!("no free name next to {}", new.name);
+                            }
+                        };
+                        existing = None;
+                    }
+                }
+            }
+        }
+        let existing = existing.map(|(id, uid, latest, _, _, _)| (id, uid, latest));
         let (file_id, uid, version, created) = match existing {
             Some((file_id, uid, latest)) => {
                 let same: Option<(String, i64)> = tx
@@ -1392,7 +1519,7 @@ impl Db {
                     params![
                         uid,
                         new.folder,
-                        new.name,
+                        name,
                         new.description.clone().unwrap_or_default(),
                         new.tags.clone().unwrap_or_default(),
                         new.provenance.kind,
@@ -2072,8 +2199,24 @@ mod tests {
         assert_eq!(pinned.host_key.as_deref(), Some("ssh-ed25519 HOSTKEY"));
         assert_eq!(db.trust_host_key(999, "x").unwrap(), TrustOutcome::NoServer);
 
-        db.mark_host_key_mismatch(added.id, "ssh-ed25519 OTHER", "SHA256:new")
-            .unwrap();
+        assert!(
+            !db.mark_host_key_mismatch(
+                added.id,
+                "ssh-ed25519 STALE",
+                "ssh-ed25519 OTHER",
+                "SHA256:new"
+            )
+            .unwrap()
+        );
+        assert!(
+            db.mark_host_key_mismatch(
+                added.id,
+                "ssh-ed25519 HOSTKEY",
+                "ssh-ed25519 OTHER",
+                "SHA256:new"
+            )
+            .unwrap()
+        );
         let changed = db.server(added.id).unwrap().unwrap().info;
         assert_eq!(changed.host_key_state, "mismatch");
         assert_eq!(
@@ -2206,6 +2349,7 @@ mod tests {
             provenance: by,
             secret_findings: String::new(),
             scanned_bytes: size,
+            policy: WritePolicy::AddVersion,
         }
     }
 

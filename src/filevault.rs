@@ -128,6 +128,8 @@ pub struct FileVault {
     pub link_requests: crate::auth::RateLimiter,
     /// Public link misses per client address (20 in 5 minutes, then 429).
     pub link_misses: crate::auth::RateLimiter,
+    /// Bytes and saves reserved by writes in flight.
+    reserved: std::sync::Arc<Mutex<Reserved>>,
     /// Upload tickets (see `vaulttools`), by token hash.
     pub tickets: Mutex<std::collections::HashMap<String, crate::filevault::Ticket>>,
     /// How the public origin of a URL is found: `LORE_TRUST_PROXY` and
@@ -169,6 +171,7 @@ impl FileVault {
             #[cfg(test)]
             free_space: Mutex::new(None),
             tickets: Mutex::default(),
+            reserved: std::sync::Arc::default(),
             origin_rules: Mutex::default(),
             link_requests: crate::auth::RateLimiter::new(60, std::time::Duration::from_secs(60)),
             link_misses: crate::auth::RateLimiter::new(20, std::time::Duration::from_secs(5 * 60)),
@@ -223,7 +226,10 @@ impl FileVault {
         }
         match rustix::fs::statvfs(db.data_dir()) {
             Ok(stat) => stat.f_bavail.saturating_mul(stat.f_frsize),
-            Err(_) => u64::MAX,
+            Err(error) => {
+                tracing::warn!(%error, "the free space of the data volume cannot be read");
+                0
+            }
         }
     }
 }
@@ -248,6 +254,8 @@ pub enum SaveError {
     Early,
     /// The content's SHA-256 is not the declared one (409).
     Mismatch,
+    /// The name was taken meanwhile (409).
+    Taken,
     /// Storing failed.
     Failed(String),
 }
@@ -258,6 +266,10 @@ impl SaveError {
             SaveError::TooLarge(m) | SaveError::Full(m) | SaveError::Failed(m) => m.clone(),
             SaveError::Early => "the upload ended early: fewer bytes than declared".into(),
             SaveError::Mismatch => "the content's SHA-256 is not the one given".into(),
+            SaveError::Taken => format!(
+                "{}: upload it again to add a version or keep both",
+                crate::db::NAME_TAKEN
+            ),
         }
     }
 
@@ -266,7 +278,7 @@ impl SaveError {
             SaveError::TooLarge(_) => 413,
             SaveError::Full(_) => 507,
             SaveError::Early => 400,
-            SaveError::Mismatch => 409,
+            SaveError::Mismatch | SaveError::Taken => 409,
             SaveError::Failed(_) => 500,
         }
     }
@@ -281,10 +293,66 @@ fn mib(bytes: u64) -> String {
     }
 }
 
-/// The checks before a write of `size` bytes, and the most a stream may
-/// carry: the per-file limit, the vault total, the agent's and the run's
-/// quotas, the run's file count, and the free disk space.
-pub fn check_room(db: &Db, vault: &FileVault, writer: &Writer, size: u64) -> Result<(), SaveError> {
+/// How many saves one agent may have in flight at once: each holds a
+/// scan buffer of up to 8 MiB and a reservation.
+pub const AGENT_UPLOADS_AT_ONCE: usize = 4;
+
+/// Bytes and saves reserved by writes in flight, counted with what the
+/// database holds, so concurrent writes cannot pass a limit together.
+#[derive(Debug, Default)]
+pub struct Reserved {
+    total: u64,
+    agents: std::collections::HashMap<String, (u64, usize)>,
+    runs: std::collections::HashMap<String, (u64, u64)>,
+}
+
+/// A write's place in the limits, held until its row is in (or it
+/// failed); released on drop.
+#[derive(Debug)]
+pub struct Reservation {
+    reserved: std::sync::Arc<Mutex<Reserved>>,
+    size: u64,
+    agent: Option<String>,
+    run: Option<String>,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut reserved = self.reserved.lock().unwrap_or_else(|e| e.into_inner());
+        reserved.total = reserved.total.saturating_sub(self.size);
+        if let Some(agent) = &self.agent
+            && let Some(slot) = reserved.agents.get_mut(agent)
+        {
+            slot.0 = slot.0.saturating_sub(self.size);
+            slot.1 = slot.1.saturating_sub(1);
+            if slot.1 == 0 {
+                reserved.agents.remove(agent);
+            }
+        }
+        if let Some(run) = &self.run
+            && let Some(slot) = reserved.runs.get_mut(run)
+        {
+            slot.0 = slot.0.saturating_sub(self.size);
+            slot.1 = slot.1.saturating_sub(1);
+            if slot.1 == 0 {
+                reserved.runs.remove(run);
+            }
+        }
+    }
+}
+
+/// The checks before a write of `size` bytes and nothing more: the
+/// per-file limit, the vault total, the agent's and the run's quotas, the
+/// run's file count, the free disk space, each counting the writes in
+/// flight. On success the room is reserved until the reservation drops;
+/// the check and the reservation happen under one lock, so concurrent
+/// writes cannot pass a limit together.
+pub fn reserve(
+    db: &Db,
+    vault: &FileVault,
+    writer: &Writer,
+    size: u64,
+) -> Result<Reservation, SaveError> {
     let c = &vault.config;
     let failed = |e: anyhow::Error| SaveError::Failed(format!("internal error: {e}"));
     let (limit, name) = if writer.agent {
@@ -299,7 +367,8 @@ pub fn check_room(db: &Db, vault: &FileVault, writer: &Writer, size: u64) -> Res
             mib(limit)
         )));
     }
-    let total = db.vault_usage_total().map_err(failed)? as u64;
+    let mut reserved = vault.reserved.lock().unwrap_or_else(|e| e.into_inner());
+    let total = db.vault_usage_total().map_err(failed)? as u64 + reserved.total;
     if total + size > c.quota {
         return Err(SaveError::Full(format!(
             "the vault is full: {} of {} used; the owner can delete files or raise \
@@ -309,7 +378,18 @@ pub fn check_room(db: &Db, vault: &FileVault, writer: &Writer, size: u64) -> Res
         )));
     }
     if writer.agent {
-        let used = db.vault_usage_agent(&writer.token_agent).map_err(failed)? as u64;
+        let (pending, at_once) = reserved
+            .agents
+            .get(&writer.token_agent)
+            .copied()
+            .unwrap_or_default();
+        if at_once >= AGENT_UPLOADS_AT_ONCE {
+            return Err(SaveError::Full(format!(
+                "{} has {at_once} saves in progress already; try again when one ends",
+                writer.token_agent
+            )));
+        }
+        let used = db.vault_usage_agent(&writer.token_agent).map_err(failed)? as u64 + pending;
         if used + size > c.agent_quota {
             return Err(SaveError::Full(format!(
                 "{} has saved {} of its {} (LORE_VAULT_AGENT_QUOTA_MIB)",
@@ -320,21 +400,25 @@ pub fn check_room(db: &Db, vault: &FileVault, writer: &Writer, size: u64) -> Res
         }
     }
     if let Some(run) = &writer.run_id {
+        let (pending_bytes, pending_files) = reserved.runs.get(run).copied().unwrap_or_default();
         let (bytes, files) = db.vault_usage_run(run).map_err(failed)?;
-        if files as u64 >= c.run_max_files {
+        let files = files as u64 + pending_files;
+        let bytes = bytes as u64 + pending_bytes;
+        if files >= c.run_max_files {
             return Err(SaveError::Full(format!(
                 "this run has saved {files} files, its limit (LORE_VAULT_RUN_MAX_FILES)"
             )));
         }
-        if bytes as u64 + size > c.run_quota {
+        if bytes + size > c.run_quota {
             return Err(SaveError::Full(format!(
                 "this run has saved {}, its limit is {} (LORE_VAULT_RUN_QUOTA_MIB)",
-                mib(bytes as u64),
+                mib(bytes),
                 mib(c.run_quota)
             )));
         }
     }
-    let free = vault.free_bytes(db);
+    // A disk lore cannot measure counts as full: fail closed.
+    let free = vault.free_bytes(db).saturating_sub(reserved.total);
     if free.saturating_sub(size) < c.min_free {
         return Err(SaveError::Full(format!(
             "the data volume is nearly full: {} free, and {} must stay free \
@@ -343,7 +427,30 @@ pub fn check_room(db: &Db, vault: &FileVault, writer: &Writer, size: u64) -> Res
             mib(c.min_free)
         )));
     }
-    Ok(())
+    reserved.total += size;
+    let agent = writer.agent.then(|| writer.token_agent.clone());
+    if let Some(agent) = &agent {
+        let slot = reserved.agents.entry(agent.clone()).or_default();
+        slot.0 += size;
+        slot.1 += 1;
+    }
+    if let Some(run) = &writer.run_id {
+        let slot = reserved.runs.entry(run.clone()).or_default();
+        slot.0 += size;
+        slot.1 += 1;
+    }
+    Ok(Reservation {
+        reserved: vault.reserved.clone(),
+        size,
+        agent,
+        run: writer.run_id.clone(),
+    })
+}
+
+/// The checks of `reserve` without keeping the room (an upload URL is
+/// checked when it is handed out, and reserved when it is used).
+pub fn check_room(db: &Db, vault: &FileVault, writer: &Writer, size: u64) -> Result<(), SaveError> {
+    reserve(db, vault, writer, size).map(drop)
 }
 
 /// A version written to a temporary file and not yet in place.
@@ -647,6 +754,8 @@ pub struct VersionMeta {
     /// A type the writer named, kept when lore found nothing more
     /// specific than plain text or bytes (display only).
     pub content_type: Option<String>,
+    /// What happens when the name is taken by the time the row is written.
+    pub policy: crate::db::WritePolicy,
 }
 
 /// Moves a written version into place and records it; an equal latest
@@ -688,6 +797,7 @@ pub fn commit(
         provenance: meta.provenance.clone(),
         secret_findings: written.findings.clone(),
         scanned_bytes: written.scanned as i64,
+        policy: meta.policy.clone(),
     };
     let hex_key = Zeroizing::new(
         written
@@ -707,6 +817,9 @@ pub fn commit(
         Ok(saved) => Ok(saved),
         Err(error) => {
             let _ = std::fs::remove_file(&target);
+            if error.to_string() == crate::db::NAME_TAKEN {
+                return Err(SaveError::Taken);
+            }
             Err(failed(error))
         }
     }
@@ -963,7 +1076,7 @@ pub fn save_bytes(
     meta: &VersionMeta,
     content: &[u8],
 ) -> Result<Saved, SaveError> {
-    check_room(db, vault, writer, content.len() as u64)?;
+    let _room = reserve(db, vault, writer, content.len() as u64)?;
     let max = if writer.agent {
         vault.config.agent_file_max
     } else {
@@ -1015,12 +1128,25 @@ pub fn check_name(name: &str) -> Result<String, String> {
         && name != ".."
         && !name
             .chars()
-            .any(|c| c == '/' || c == '\\' || c.is_control());
+            .any(|c| c == '/' || c == '\\' || c.is_control() || is_bidi_control(c));
     if ok {
         Ok(name.to_string())
     } else {
-        Err("the name must be 1 to 200 characters without `/`, `\\` or control characters".into())
+        Err(
+            "the name must be 1 to 200 characters without `/`, `\\`, control or bidirectional \
+             formatting characters"
+                .into(),
+        )
     }
+}
+
+/// The Unicode controls that reorder text (bidi marks, embeddings,
+/// overrides and isolates): a name holding one could pose as another.
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// `report.pdf` → `report.<who>-<n>.pdf` (no extension: `<name>.<who>-<n>`).

@@ -275,6 +275,22 @@ pub fn redact_private_keys(text: &str) -> String {
         .into_owned()
 }
 
+/// Replaces every complete PEM private-key block (BEGIN … END) with a
+/// note, and nothing else: for the command log, where an open-ended
+/// redaction would hide whatever an agent wrote after a lone BEGIN line.
+pub fn redact_closed_private_keys(text: &str) -> String {
+    static BLOCK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let block = BLOCK.get_or_init(|| {
+        regex::Regex::new(
+            r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        )
+        .expect("the private-key pattern compiles")
+    });
+    block
+        .replace_all(text, "[lore: a private key was redacted]")
+        .into_owned()
+}
+
 // ---------------------------------------------------------------------------
 // The address rule
 // ---------------------------------------------------------------------------
@@ -331,8 +347,12 @@ fn embedded_v4(ip: IpAddr) -> Option<Ipv4Addr> {
         return Some(v4);
     }
     let s = v6.segments();
+    let o = v6.octets();
     if s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0) {
-        let o = v6.octets();
+        return Some(Ipv4Addr::new(o[12], o[13], o[14], o[15]));
+    }
+    // The deprecated IPv4-compatible form `::a.b.c.d` (not `::` or `::1`).
+    if s[..6].iter().all(|x| *x == 0) && !(s[6] == 0 && s[7] <= 1) {
         return Some(Ipv4Addr::new(o[12], o[13], o[14], o[15]));
     }
     None
@@ -361,6 +381,10 @@ fn v6_refusal(ip: Ipv6Addr) -> Option<&'static str> {
         Some("not a host address")
     } else if (s[0] & 0xffc0) == 0xfe80 {
         Some("a link-local address (cloud metadata services live there)")
+    } else if (s[0] & 0xffc0) == 0xfec0 {
+        Some("a site-local address (deprecated; never a target)")
+    } else if s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1 {
+        Some("in the local-use NAT64 range 64:ff9b:1::/48, which may translate to any IPv4 address")
     } else {
         None
     }
@@ -696,19 +720,30 @@ pub async fn exec(mut request: ExecRequest) -> Result<ExecOutcome, SshError> {
         .map_err(|error| SshError::Protocol(error.to_string()))?;
     let (mut read, write) = channel.split();
     let stdin = std::mem::replace(&mut request.stdin, Stdin::None);
-    let writer = async {
-        match stdin {
-            Stdin::None => {}
-            Stdin::Bytes(bytes) => {
-                let _ = write.data_bytes(bytes).await;
-            }
-            Stdin::Reader(reader) => {
-                let _ = write.data(reader).await;
-            }
-        }
-        let _ = write.eof().await;
-    };
     let deadline = tokio::time::Instant::now() + request.timeout;
+    // stdin is bounded by the command's deadline too, and stops as soon as
+    // the channel is done: a remote that stops reading cannot hold the call
+    // (and its slots) past the timeout.
+    let reader_done = tokio::sync::Notify::new();
+    let writer = async {
+        let feed = async {
+            match stdin {
+                Stdin::None => {}
+                Stdin::Bytes(bytes) => {
+                    let _ = write.data_bytes(bytes).await;
+                }
+                Stdin::Reader(reader) => {
+                    let _ = write.data(reader).await;
+                }
+            }
+            let _ = write.eof().await;
+        };
+        tokio::select! {
+            () = feed => {}
+            () = tokio::time::sleep_until(deadline) => {}
+            () = reader_done.notified() => {}
+        }
+    };
     let _ = address;
     let mut outcome = ExecOutcome::default();
     let cap = request.output_cap;
@@ -761,6 +796,7 @@ pub async fn exec(mut request: ExecRequest) -> Result<ExecOutcome, SshError> {
                 _ => {}
             }
         }
+        reader_done.notify_one();
     };
     tokio::join!(writer, reader);
     if outcome.timed_out || outcome.sink_error.is_some() {

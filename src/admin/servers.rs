@@ -251,7 +251,7 @@ async fn list(State(admin): State<Arc<Admin>>) -> Response {
 
 /// The fields of a new or edited server, checked; the address is checked
 /// against the rule when it can be (a literal, or a name that resolves).
-fn checked(
+async fn checked(
     vault: &ServerVault,
     name: &str,
     host: &str,
@@ -271,6 +271,7 @@ fn checked(
     let tags = servers::check_tags(tags)?;
     vault
         .check_address(&host)
+        .await
         .map_err(|reason| format!("the address of {name} is not allowed: {reason}"))?;
     Ok(servers::Checked {
         name,
@@ -301,7 +302,9 @@ async fn add(
         &form.username,
         &form.notes,
         &form.tags,
-    ) {
+    )
+    .await
+    {
         Ok(fields) => fields,
         Err(message) => return bad_request(&message),
     };
@@ -401,7 +404,9 @@ async fn edit(
         form.username.as_deref().unwrap_or(&current.username),
         form.notes.as_deref().unwrap_or(&current.notes),
         form.tags.as_deref().unwrap_or(&current.tags),
-    ) {
+    )
+    .await
+    {
         Ok(fields) => fields,
         Err(message) => return bad_request(&message),
     };
@@ -537,10 +542,18 @@ async fn scan(
     let state = admin.clone();
     let recorded = offer.clone();
     let name = server.name.clone();
+    let (host, port) = (server.host.clone(), server.port);
     let result = tokio::task::spawn_blocking(move || {
-        state
-            .db
-            .record_seen_host_key(id, &recorded.public_key, &recorded.fingerprint)?;
+        let current = state.db.record_seen_host_key_at(
+            id,
+            &host,
+            port,
+            &recorded.public_key,
+            &recorded.fingerprint,
+        )?;
+        if !current {
+            return Ok(false);
+        }
         note(
             &state,
             &me,
@@ -549,11 +562,18 @@ async fn scan(
                 recorded.algorithm, recorded.fingerprint
             ),
         );
-        anyhow::Ok(())
+        anyhow::Ok(true)
     })
     .await;
-    if let Err(e) = result.map_err(anyhow::Error::from).and_then(|r| r) {
-        return internal_error(e);
+    match result.map_err(anyhow::Error::from).and_then(|r| r) {
+        Ok(true) => {}
+        Ok(false) => {
+            return fail(
+                StatusCode::CONFLICT,
+                "the server's address changed while it was scanned: verify the host again",
+            );
+        }
+        Err(e) => return internal_error(e),
     }
     Json(json!({
         "algorithm": offer.algorithm,
@@ -1005,6 +1025,9 @@ pub(super) mod tests {
             ("POST", "/admin/api/servers"),
             ("PUT", "/admin/api/servers/{id}/key"),
             ("PUT", "/admin/api/servers/{id}/access"),
+            ("PUT", "/admin/api/servers/{id}"),
+            ("POST", "/admin/api/servers/{id}/scan"),
+            ("POST", "/admin/api/servers/{id}/trust"),
         ] {
             assert!(FRESH_ROUTES.contains(&route), "{route:?}");
         }

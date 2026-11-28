@@ -182,8 +182,10 @@ impl ServerVault {
         Target::Checked(self.rule.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
-    /// The address rule, for the check when a server is saved.
-    pub fn check_address(&self, host: &str) -> Result<(), String> {
+    /// The address rule, for the check when a server is saved: a literal
+    /// address, or each address a name resolves to now (a name that does
+    /// not resolve yet is checked at every connection anyway).
+    pub async fn check_address(&self, host: &str) -> Result<(), String> {
         #[cfg(test)]
         if self.unchecked.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
@@ -192,10 +194,10 @@ impl ServerVault {
         match host.parse::<std::net::IpAddr>() {
             Ok(ip) => rule.check(ip),
             Err(_) => {
-                // A name that resolves now is checked now; one that does
-                // not is checked at every connection anyway.
-                use std::net::ToSocketAddrs;
-                if let Ok(addresses) = (host, 22).to_socket_addrs() {
+                let lookup =
+                    tokio::time::timeout(ssh::CONNECT_TIMEOUT, tokio::net::lookup_host((host, 22)))
+                        .await;
+                if let Ok(Ok(addresses)) = lookup {
                     for address in addresses {
                         rule.check(address.ip())?;
                     }
@@ -469,8 +471,9 @@ pub async fn run(
             let db = db.clone();
             let id = info.id;
             let (offered_key, fp) = (offered.clone(), fingerprint.clone());
+            let pinned_key = info.host_key.clone().unwrap_or_default();
             let _ = tokio::task::spawn_blocking(move || {
-                db.mark_host_key_mismatch(id, &offered_key, &fp)
+                db.mark_host_key_mismatch(id, &pinned_key, &offered_key, &fp)
             })
             .await;
             tracing::warn!(

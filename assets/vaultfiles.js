@@ -351,16 +351,29 @@
       if (version.content_missing) line.append(el("p", "board-note", "Content missing: the stored file is not on disk."));
       const row = el("div", "board-actions");
       if (may("write") && !version.content_missing) {
-        const link = el("a", "ghost small", "Download");
-        link.href = `/admin/api/vault/files/${file.id}/download?version=${version.version}`;
-        link.setAttribute("download", file.name);
-        row.append(link);
+        /* Downloading needs a recent sign-in: a HEAD request asks first,
+           and the page confirms it is you when needed. */
+        row.append(button("Download", "", async () => {
+          const url = `/admin/api/vault/files/${file.id}/download?version=${version.version}`;
+          let probe = await api(url, { method: "HEAD" });
+          if (probe.status === 403 && typeof askReauth === "function") {
+            if (!(await askReauth())) return;
+            probe = await api(url, { method: "HEAD" });
+          }
+          if (!probe.ok) { say(`The download failed (${probe.status}).`, "bad"); return; }
+          const link = el("a");
+          link.href = url;
+          link.setAttribute("download", file.name);
+          document.body.append(link);
+          link.click();
+          link.remove();
+        }));
       }
       if (may("write")) {
         row.append(button("Delete version", "danger", async () => {
           if (!window.confirm(`Delete v${version.version} of ${file.name}? Its public links stop working.`)) return;
-          const response = await api(`/admin/api/vault/files/${file.id}/versions/${version.version}`, { method: "DELETE" });
-          say(response.ok ? "Deleted." : `Deleting failed (${response.status}).`, response.ok ? "ok" : "bad");
+          const { response, body } = await send(`/admin/api/vault/files/${file.id}/versions/${version.version}`, undefined, "DELETE");
+          say(response.ok ? "Deleted." : (body.error || `Deleting failed (${response.status}).`), response.ok ? "ok" : "bad");
           load();
         }));
       }

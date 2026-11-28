@@ -29,6 +29,7 @@ fn meta(folder: &str, name: &str, provenance: Provenance) -> VersionMeta {
         tags: None,
         provenance,
         content_type: None,
+        policy: crate::db::WritePolicy::default(),
     }
 }
 

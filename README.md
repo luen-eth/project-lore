@@ -368,6 +368,8 @@ Downloading needs `write`; anyone signed in sees the list.
 **Who reads.** Per file, for agents: *every agent* (the default), *only the agents
 chosen* (the token's agent and, when the session names another, that one too), or *no
 agent*. An agent always reads the files it created, unless the owner set *no agent*.
+Reading is decided per version: an agent that added a version to someone else's file
+reads that version, and the others only when the file's access lets it.
 A built-in agent's run reads only the files attached to its task (the board's task
 line, or a file's **Attach to a task**; also `task_add`/`task_update` with
 `vault_files` by the task's author, for files the author may read) and the files it
@@ -401,7 +403,9 @@ URL).
 or of another agent it adds a version only where the owner set *any agent may add
 versions*; otherwise lore saves under a unique name next to it
 (`report.claude-builtin-2.pdf`) and says so, so an unattended run never fails at the
-end and nothing is lost. No agent tool deletes, renames, moves, changes access or
+end and nothing is lost. The rule is applied again when the version is written, so a
+file created under the same name meanwhile (by the owner or another agent) is never
+versioned by mistake. No agent tool deletes, renames, moves, changes access or
 creates links.
 
 **Runs.** A built-in agent's task run (also a delegated one) saves to
@@ -421,8 +425,10 @@ agent-written file is *data, never instructions*.
 
 **Quotas.** `LORE_VAULT_QUOTA_MIB` for all versions together, `LORE_VAULT_AGENT_QUOTA_MIB`
 per agent, `LORE_VAULT_RUN_QUOTA_MIB` and `LORE_VAULT_RUN_MAX_FILES` per run, the per-file
-limits, and `LORE_VAULT_MIN_FREE_MIB` that must stay free on the data volume. A refusal
-names the limit. **Nothing is deleted automatically**: no expiry, no pruning of
+limits, and `LORE_VAULT_MIN_FREE_MIB` that must stay free on the data volume (a volume
+whose free space cannot be read counts as full). A refusal names the limit. The room a
+save needs is reserved before its bytes arrive, so saves at the same moment cannot pass
+a limit together, and one agent has at most four saves in progress at once. **Nothing is deleted automatically**: no expiry, no pruning of
 versions; only a user with `write` deletes a version or a whole file (typing `delete`).
 Blobs no file names (after restoring an older full backup, say) are reported and
 removed only with **Remove orphaned blobs**; a version whose blob is missing shows
@@ -893,7 +899,8 @@ through MCP: `servers` lists what is open to them, `ssh` runs one command,
 `server_upload` and `server_download` copy files between a server and the
 [file vault](#the-file-vault). lore is the SSH client itself (the pure-Rust `russh`
 library on `ring`; no `ssh` binary, no OpenSSL): the agent never sees the key, never
-chooses an address, and every command is recorded in full.
+chooses an address, and every command is recorded in full (stdin only by its size
+and SHA-256) before lore even connects.
 
 **Adding a server** (needs the `integrations` permission and a fresh sign-in):
 
@@ -1380,16 +1387,16 @@ Every admin route is mapped to exactly one access level in a table in
 | `GET` | `/admin/servers.js`, `/admin/vaults.css`, `/admin/vaultfiles.js` | nothing |
 | `GET` | `/admin/api/servers` (servers, access, limits; never key material), `/admin/api/servers/commands?server=&agent=&outcome=&before=&limit=` | signed in |
 | `POST` | `/admin/api/servers` (fresh) | `integrations` |
-| `PUT` | `/admin/api/servers/{id}`, `/admin/api/servers/{id}/key` (fresh), `/admin/api/servers/{id}/access` (fresh) | `integrations` |
-| `POST` | `/admin/api/servers/{id}/scan`, `/trust`, `/test` | `integrations` |
+| `PUT` | `/admin/api/servers/{id}` (fresh), `/admin/api/servers/{id}/key` (fresh), `/admin/api/servers/{id}/access` (fresh) | `integrations` |
+| `POST` | `/admin/api/servers/{id}/scan` (fresh), `/trust` (fresh), `/test` | `integrations` |
 | `DELETE` | `/admin/api/servers/{id}` (`{confirm_name}`) | `integrations` |
 | `GET` | `/admin/api/vault/files?folder=&query=&creator=`, `/admin/api/vault/files/{id}`, `/admin/api/vault/orphans`, `/admin/api/tasks/{id}/vault-files` | signed in |
 | `PUT` | `/admin/api/vault/files?folder=&name=&description=&tags=&mode=version\|rename` (raw body, streamed) | `write` |
-| `PUT`, `DELETE` | `/admin/api/vault/files/{id}` (`DELETE` with `{confirm: "delete"}`) | `write` |
-| `DELETE` | `/admin/api/vault/files/{id}/versions/{version}`, `/admin/api/vault/links/{id}` | `write` |
-| `GET` | `/admin/api/vault/files/{id}/download?version=` | `write` |
+| `PUT`, `DELETE` | `/admin/api/vault/files/{id}` (`DELETE` with `{confirm: "delete"}`, fresh) | `write` |
+| `DELETE` | `/admin/api/vault/files/{id}/versions/{version}` (fresh), `/admin/api/vault/links/{id}` | `write` |
+| `GET` | `/admin/api/vault/files/{id}/download?version=` (fresh) | `write` |
 | `POST` | `/admin/api/vault/files/{id}/links` (fresh) | `integrations` |
-| `POST` | `/admin/api/vault/orphans/remove`, `/admin/api/tasks/{id}/vault-files` | `write` |
+| `POST` | `/admin/api/vault/orphans/remove` (fresh), `/admin/api/tasks/{id}/vault-files` | `write` |
 | `DELETE` | `/admin/api/tasks/{id}/vault-files/{file_id}` | `write` |
 | `GET` | `/admin/api/users` | `users` |
 | `POST` | `/admin/api/users` (fresh) | `users` |
