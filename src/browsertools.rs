@@ -10,7 +10,8 @@
 //! browser's own switch and the kill switch ("Agents may operate
 //! services"); the agent's level on `browser` (the stricter of the token
 //! agent's and the session agent's; full by default for built-in agents,
-//! off for every other agent). The holder lock, the owner's control and
+//! off for every other agent), and for a run another agent asked for,
+//! that agent's level too. The holder lock, the owner's control and
 //! the URL check follow in `crate::browser`.
 
 use axum::http::request::Parts;
@@ -198,15 +199,43 @@ impl Lore {
         };
         let db = self.db.clone();
         let (token_agent, session_name) = (agent.clone(), actor.clone());
-        let (enabled, ops_on, level) = blocking(move || {
+        // A delegated run acts for the agent that asked for it: that agent
+        // must have the browser too.
+        let requester = scope
+            .as_ref()
+            .map(|scope| {
+                (
+                    scope.requested_by.trim().to_string(),
+                    scope.requested_via.trim().to_string(),
+                )
+            })
+            .filter(|(by, _)| !by.is_empty())
+            .map(|(by, via)| (if via.is_empty() { by.clone() } else { via }, by));
+        let asked = requester.clone();
+        let (enabled, ops_on, level, requester_level) = blocking(move || {
+            let requester_level = match &asked {
+                Some((via, by)) => {
+                    Some(ops::effective_level(&db, via, by, BROWSER_PROVIDER).map_err(internal)?)
+                }
+                None => None,
+            };
             Ok((
                 db.browser_enabled().map_err(internal)?,
                 db.ops_enabled().map_err(internal)?,
                 ops::effective_level(&db, &token_agent, &session_name, BROWSER_PROVIDER)
                     .map_err(internal)?,
+                requester_level,
             ))
         })
         .await?;
+        if let (Some((_, by)), Some(level)) = (&requester, requester_level)
+            && level != "full"
+        {
+            return Err(format!(
+                "this run was asked for by {by}, who has no access to the browser; the owner can \
+                 switch it on for {by} in the Integrations panel (the browser column)"
+            ));
+        }
         if !enabled {
             return Err("the browser is switched off by the owner".into());
         }
@@ -724,5 +753,41 @@ mod tests {
         .await
         .unwrap();
         assert!(lore.browser.as_ref().unwrap().state_json()["holder"].is_null());
+    }
+
+    /// Review M1: a run delegated by an agent whose browser level is off
+    /// may not drive the browser.
+    #[tokio::test]
+    async fn review_delegated_run_bypasses_requester_browser_level() {
+        let (lore, _fake) = test_lore("review-deleg", true).await;
+        let laptop = parts_of("laptop");
+        let laptop_session = hello(&lore, &laptop).await;
+        // laptop itself: no access.
+        assert!(
+            open(&lore, &laptop, &laptop_session)
+                .await
+                .unwrap_err()
+                .contains("no access to the browser")
+        );
+        lore.db
+            .set_ops_level("laptop", BROWSER_PROVIDER, "off")
+            .unwrap();
+        // A built-in run laptop delegated.
+        let mut run = parts_of("claude-builtin");
+        let run_session = hello(&lore, &run).await;
+        let mut delegated = scope(false);
+        delegated.requested_by = "laptop".into();
+        delegated.requested_via = "laptop".into();
+        run.extensions.insert(delegated);
+        let refused = open(&lore, &run, &run_session).await.unwrap_err();
+        assert!(
+            refused.contains("asked for by laptop, who has no access"),
+            "{refused}"
+        );
+        // Once laptop has the browser, its delegated run may use it.
+        lore.db
+            .set_ops_level("laptop", BROWSER_PROVIDER, "full")
+            .unwrap();
+        assert!(open(&lore, &run, &run_session).await.is_ok());
     }
 }
