@@ -16,6 +16,7 @@ use std::{
 use std::convert::Infallible;
 
 mod agents;
+mod bento;
 mod binding;
 mod builtin;
 mod factors;
@@ -526,6 +527,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
     ROUTES
         .iter()
         .chain(builtin::ROUTES)
+        .chain(bento::ROUTES)
         .chain(stats::ROUTES)
         .chain(servers::ROUTES)
         .chain(vaultfiles::ROUTES)
@@ -1165,6 +1167,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
                 .delete(delete_user),
         )
         .merge(builtin::routes())
+        .merge(bento::routes())
         .merge(stats::routes())
         .merge(servers::routes())
         .merge(vaultfiles::routes())
@@ -1194,7 +1197,12 @@ fn build_id() -> String {
         stats::STYLE,
         servers::SCRIPT,
         servers::STYLE,
-        vaultfiles::SCRIPT,
+        (
+            vaultfiles::SCRIPT,
+            bento::SCRIPT,
+            bento::STYLE,
+            bento::GALAXY,
+        ),
     )
         .hash(&mut hasher);
     format!("{:016x}", hasher.finish())
@@ -6853,6 +6861,9 @@ mod tests {
             "/admin/app.css",
             "/admin/builtin.js",
             "/admin/builtin.css",
+            "/admin/bento.js",
+            "/admin/bento.css",
+            "/admin/galaxy.js",
             "/admin/terminal",
             "/admin/terminal.js",
             "/admin/terminal.css",
