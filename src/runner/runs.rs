@@ -1183,6 +1183,11 @@ pub fn mcp_arguments(
                 format!("mcp_servers.lore.url={}", toml_string(mcp_url)),
                 "-c".into(),
                 "mcp_servers.lore.bearer_token_env_var=\"LORE_AGENT_TOKEN\"".into(),
+                "-c".into(),
+                format!(
+                    "developer_instructions={}",
+                    toml_string(&codex_lore_instructions())
+                ),
             ]);
             if required {
                 args.extend(["-c".into(), "mcp_servers.lore.required=true".into()]);
@@ -1217,6 +1222,26 @@ pub fn mcp_arguments(
         }
     }
     Ok((args, env))
+}
+
+/// What Codex is told about lore, as `developer_instructions`. Codex
+/// 0.166 connects lore's MCP server but tells the model nothing about it:
+/// MCP tools are always deferred (in code mode they are only on the
+/// `tools` object of `exec` and in `ALL_TOOLS`, never named in the
+/// prompt) and the server's own instructions are dropped. Asked about
+/// lore, the model then says it has no lore and never calls `hello`.
+/// Claude Code and opencode pass lore's instructions on; this gives Codex
+/// the same text, after a note on where the tools are.
+fn codex_lore_instructions() -> String {
+    format!(
+        "Lore's MCP server is connected to this session as `lore`. Its tools are \
+         deferred, so they are not listed in this prompt, but they are available: \
+         they are named `mcp__lore__<tool>` (for example `mcp__lore__hello`); in code \
+         mode call them inside `exec` as `await tools.mcp__lore__<tool>({{...}})`, and \
+         find them in `ALL_TOOLS`. Never say that lore or its MCP server is \
+         unavailable without looking there first. Lore's own instructions follow.\n\n{}",
+        crate::server::INSTRUCTIONS
+    )
 }
 
 /// A TOML basic string.
@@ -1632,6 +1657,39 @@ mod tests {
         assert_eq!(parse_event(Kind::Opencode, "plain words").lines[0].0, "raw");
     }
 
+    /// Codex 0.166 connects lore's MCP server but defers its tools and
+    /// drops its instructions, so the model is told about lore in
+    /// `developer_instructions`: one `-c` override, a TOML basic string
+    /// with only the escapes TOML shares with JSON, that names the tools
+    /// and carries lore's own instructions.
+    fn assert_codex_is_told_about_lore(args: &[String]) {
+        let overrides: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-c")
+            .map(|pair| pair[1].as_str())
+            .filter(|value| value.starts_with("developer_instructions="))
+            .collect();
+        assert_eq!(overrides.len(), 1, "{args:?}");
+        let value = overrides[0].trim_start_matches("developer_instructions=");
+        assert!(value.starts_with('"') && value.ends_with('"'), "{value}");
+        let mut escapes = value.match_indices('\\');
+        let inner = &value[1..value.len() - 1];
+        assert!(!inner.contains('\n') && !inner.contains('\r'), "one line");
+        while let Some((at, _)) = escapes.next() {
+            let next = value[at + 1..].chars().next();
+            assert!(matches!(next, Some('n' | '"' | '\\')), "escape at {at}");
+            if next == Some('\\') {
+                escapes.next();
+            }
+        }
+        let text: String = serde_json::from_str(value).unwrap();
+        assert_eq!(text, codex_lore_instructions());
+        assert!(text.contains("`mcp__lore__hello`"), "{text}");
+        assert!(text.contains("ALL_TOOLS"), "{text}");
+        assert!(text.ends_with(crate::server::INSTRUCTIONS), "{text}");
+        assert!(!text.contains("lore_run_") && !text.contains("lore_term_"));
+    }
+
     #[test]
     fn command_lines_name_lore_and_the_model_and_hold_no_token() {
         let dir = std::env::temp_dir().join(format!("lore-runs-args-{}", std::process::id()));
@@ -1663,6 +1721,7 @@ mod tests {
                 Kind::Codex => {
                     assert!(joined.contains("mcp_servers.lore.required=true"));
                     assert!(joined.contains("mcp_servers.lore.url=\"http://lore:8080/mcp\""));
+                    assert_codex_is_told_about_lore(&args);
                 }
                 Kind::Opencode => {
                     assert!(joined.contains("--model deepseek/m1"));
@@ -1764,6 +1823,7 @@ mod tests {
                     );
                     // A terminal still starts when lore cannot be reached.
                     assert!(!joined.contains("mcp_servers.lore.required"), "{joined}");
+                    assert_codex_is_told_about_lore(&args);
                 }
                 Kind::Opencode => {
                     let config = env

@@ -30,7 +30,7 @@ mod accounts;
 #[path = "repotools.rs"]
 mod repotools;
 
-const INSTRUCTIONS: &str = "\
+pub(crate) const INSTRUCTIONS: &str = "\
 Lore is the user's shared long-term memory across coding agents and sessions.
 
 Every new chat must begin with `hello`, before any other lore tool. It opens a session \

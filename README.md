@@ -2279,7 +2279,14 @@ owner's model and the prompt lore built:
 - Codex: `codex exec --json -C /work/<run>/repo -s danger-full-access -c
   approval_policy="never" -c mcp_servers.lore.url="<lore>/mcp" -c
   mcp_servers.lore.bearer_token_env_var="LORE_AGENT_TOKEN" -c
-  mcp_servers.lore.required=true [-m <model>] <prompt>`.
+  developer_instructions="<about lore>" -c mcp_servers.lore.required=true [-m
+  <model>] <prompt>`. Codex (0.166) connects lore's MCP server but tells the model
+  nothing about it: MCP tools are always deferred (in code mode they are only on
+  `exec`'s `tools` object and in `ALL_TOOLS`, never named in the prompt) and the
+  server's instructions are dropped, so the model would say it has no lore and never
+  call `hello`. `developer_instructions` (`runs::codex_lore_instructions`) says where
+  the tools are and carries lore's own instructions, as Claude Code and opencode get
+  them from the server. Terminals and `ask` get the same.
 - opencode: `opencode run --standalone --format json --auto --archived --title "lore
   run <id>" [--model deepseek/<model>] <prompt>`, with `OPENCODE_CONFIG` pointing at
   a private configuration that adds lore as a remote MCP server (`"oauth": false`,
