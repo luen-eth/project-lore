@@ -11,6 +11,20 @@ const AGENT_COLORS = ["#ffd479", "#8be9fd", "#ff9ecd", "#b4f8c8", "#d0b3ff", "#f
 const KINDS = ["update", "decision", "bug", "note", "todo"];
 const KIND_LABEL = { update: "Update", decision: "Decision", bug: "Bug", note: "Note", todo: "Todo" };
 const KIND_RADIUS = { update: 3.4, decision: 4.6, bug: 3.9, note: 3.1, todo: 3.4 };
+/* How clearly the memory graph's links show, in the engine's 3D (WebGL)
+   and 2D (canvas) views alike: one alpha per kind of link, drawn with
+   normal alpha blending (never additive), so a dense web stays a web of
+   distinct coloured lines instead of saturating to white. Every link
+   between memories shows, across projects too, whatever its length
+   (lengthFade: true brings back the older look, where links between
+   projects faded out with their length). Tune here. */
+const LINK_VISIBILITY = {
+  hub: 0.16, // a project hub to each of its memories
+  sameProject: 0.24, sameProjectGain: 0.3, // + similarity × gain
+  crossProject: 0.2, crossProjectGain: 0.3, // between memories of two projects
+  agent: 0.14, // an agent to each project it wrote in
+  lengthFade: false,
+};
 const TOOLS = {
   hello: { verb: "opened a session", tone: "write" },
   checkin: { verb: "checked in", tone: "write" },
@@ -66,6 +80,10 @@ const FEED_MAX = 120;
 const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const $ = (id) => document.getElementById(id);
+/* Tells the page's other modules (bento.js) that some data changed:
+   "brain" (memories, agents, counters), "sessions", "board", "feed",
+   "agents", "session" (signed in or out). */
+const notifyPage = (what) => window.dispatchEvent(new CustomEvent("lore-page", { detail: what }));
 const el = (tag, className, text) => {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -408,9 +426,8 @@ class FlatGraph {
     const thin = 1 / Math.sqrt(k);
 
     // Links, batched by colour and brightness.
-    // Links stay dimmer than the nodes; agents' links are faint and links
-    // between projects fade with length, unless a hover or filter lights
-    // them.
+    // Links: alphas from LINK_VISIBILITY, brighter under a hover or a
+    // filter, the rest dimmed.
     const batches = new Map();
     const reach = 150;
     for (const link of this.links) {
@@ -418,10 +435,14 @@ class FlatGraph {
       const color = link.kind === "synapse" ? link.b.color : link.a.color;
       let alpha = 0.012;
       if (lit) {
-        if (link.kind === "hub") alpha = 0.14;
-        else if (link.kind === "agent") alpha = dimming ? 0.3 : 0.035;
-        else if (link.a.hub === link.b.hub || dimming) alpha = 0.12 + link.strength * 0.3;
-        else alpha = (0.08 + link.strength * 0.16) * Math.min(Math.max(1.3 - Math.hypot(link.b.x - link.a.x, link.b.y - link.a.y) / reach, 0.05), 1);
+        const V = LINK_VISIBILITY;
+        if (link.kind === "hub") alpha = V.hub;
+        else if (link.kind === "agent") alpha = dimming ? 0.3 : V.agent;
+        else if (link.a.hub === link.b.hub || dimming) alpha = V.sameProject + link.strength * V.sameProjectGain;
+        else {
+          alpha = V.crossProject + link.strength * V.crossProjectGain;
+          if (V.lengthFade) alpha *= Math.min(Math.max(1.3 - Math.hypot(link.b.x - link.a.x, link.b.y - link.a.y) / reach, 0.05), 1);
+        }
       }
       if (alpha < 0.008) continue;
       alpha = Math.round(alpha * 40) / 40 || 0.01;
@@ -1317,18 +1338,19 @@ class Graph3D {
       const c = rgb(node.color), o = node.i * 3;
       this.nodeColor[o] = c[0]; this.nodeColor[o + 1] = c[1]; this.nodeColor[o + 2] = c[2];
     }
-    // Links stay dimmer than the nodes. Agents' links are faint (an agent
-    // reaches hundreds of memories) but keep that at any length (+2, see
-    // LINE_VS); links between projects fade out with length.
+    // Links: alphas from LINK_VISIBILITY; +2 keeps a link's alpha at any
+    // length (see LINE_VS), so links between projects stay visible unless
+    // LINK_VISIBILITY.lengthFade asks for the older fading.
     for (let l = 0; l < this.linkA.length; l++) {
       const kind = this.linkKind[l];
       const a = this.nodes[this.linkA[l]], b = this.nodes[this.linkB[l]];
       const source = kind === LINK_CODE.synapse ? b : a;
       const c = rgb(source.color);
-      if (kind === LINK_CODE.hub) this.linkBase[l] = 0.11;
-      else if (kind === LINK_CODE.agent) this.linkBase[l] = 2.04;
-      else if (a.hub === b.hub) this.linkBase[l] = 0.1 + this.linkStrength[l] * 0.26;
-      else this.linkBase[l] = 0.08 + this.linkStrength[l] * 0.16;
+      const V = LINK_VISIBILITY;
+      if (kind === LINK_CODE.hub) this.linkBase[l] = V.hub;
+      else if (kind === LINK_CODE.agent) this.linkBase[l] = 2 + V.agent;
+      else if (a.hub === b.hub) this.linkBase[l] = V.sameProject + this.linkStrength[l] * V.sameProjectGain;
+      else this.linkBase[l] = (V.lengthFade ? 0 : 2) + V.crossProject + this.linkStrength[l] * V.crossProjectGain;
       for (let v = 0; v < 2; v++) {
         const o = l * 8 + v * 4;
         this.lineColor[o] = c[0]; this.lineColor[o + 1] = c[1]; this.lineColor[o + 2] = c[2];
@@ -2696,6 +2718,7 @@ function applySession(session) {
   }
   if (!can("users")) closeUsers();
   if (!can("agents")) closeAgentsPanel();
+  notifyPage("session");
 }
 
 /* ---------- Loading ---------- */
@@ -2946,6 +2969,7 @@ async function load(first) {
       renderBars(payload.brain.activity);
       applyFocus();
       $("empty").hidden = payload.brain.neurons.length > 0;
+      notifyPage("brain");
       // The counters, the lists and the graph are drawn: the loader goes
       // without waiting for the sessions.
       bootDone(true);
@@ -2966,6 +2990,7 @@ async function loadSessions() {
     ]);
     state.sessions = [...open, ...closed];
     renderSessions();
+    notifyPage("sessions");
     if ($("load-notice-text").dataset.what === "sessions") $("load-notice").hidden = true;
   } catch (error) {
     // Signed out: the sign-in shows. Otherwise say so (the next refresh
@@ -3147,6 +3172,7 @@ function addToFeed(activity, live) {
   while (list.children.length > FEED_MAX) list.lastElementChild.remove();
   $("feed-empty").hidden = true;
   $("feed-count").textContent = `${list.children.length} shown`;
+  notifyPage("feed");
 }
 
 /* ---------- Panels ---------- */
@@ -3236,6 +3262,7 @@ function renderAgents(flash) {
     const node = graph.byId.get("a:" + agent.name);
     if (node) node.online = seen !== null && seen < 300;
   }
+  notifyPage("agents");
 }
 
 function renderProjects() {
@@ -4024,6 +4051,7 @@ function loadBoard() {
         board.data = await response.json();
         state.openTasks = board.data.counts.open_tasks;
         renderStats();
+        notifyPage("board");
         if (!$("board").hidden) renderBoard();
       } while (board.again);
     } catch (_) {
@@ -6620,7 +6648,7 @@ function closeMore() {
 }
 
 function currentDestination() {
-  for (const name of ["integrations", "profile", "users", "agents", "backup", "notes", "todo", "board", "files", "side", "feed"]) {
+  for (const name of ["integrations", "profile", "users", "agents", "backup", "notes", "todo", "board", "files", "side", "feed", "memories", "graphview"]) {
     if (DESTINATIONS[name] && DESTINATIONS[name].shown()) return name;
   }
   return "graph";

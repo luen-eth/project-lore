@@ -1,5 +1,866 @@
-/* The Bento layout: the overview grid, the views (Overview, Memories,
-   Graph, Projects, Board), the Agents and Settings menus and the bell. */
+/* The Bento layout: the overview grid of cards, the views of the top bar
+   (Overview, Memories, Graph, Projects, Board), the Agents and Settings
+   menus, the bell, Ctrl+K, and the memory graph's two modes.
+
+   It sits on top of app.js: it reads the page's state (state, board,
+   graph and their helpers are app.js's globals), listens to the
+   "lore-page" events app.js sends when data changes, and opens the
+   existing panels through their own toggles and destinations, so every
+   permission check and every panel behaves as before. Nothing here
+   writes on its own: the one write (ticking a task done) is the board's
+   own call, offered only with the write permission. DOM is built with el()
+   and textContent only.
+
+   The memory graph: "Galaxy" (galaxy.js, the default) or "Engine" (the
+   WebGL 3D/2D view of app.js), picked under Settings and remembered per
+   browser (lore.graph.style). Either is drawn inside the graph card. */
 (() => {
   "use strict";
+
+  const app = $("app");
+  if (!app || !$("bento")) return;
+
+  const SVG = "http://www.w3.org/2000/svg";
+  function icon(paths, size) {
+    const node = document.createElementNS(SVG, "svg");
+    node.setAttribute("viewBox", "0 0 24 24");
+    node.setAttribute("width", String(size || 16));
+    node.setAttribute("height", String(size || 16));
+    node.setAttribute("aria-hidden", "true");
+    node.setAttribute("fill", "none");
+    node.setAttribute("stroke", "currentColor");
+    node.setAttribute("stroke-width", "1.7");
+    node.setAttribute("stroke-linecap", "round");
+    node.setAttribute("stroke-linejoin", "round");
+    for (const d of paths) {
+      const path = document.createElementNS(SVG, "path");
+      path.setAttribute("d", d);
+      node.append(path);
+    }
+    return node;
+  }
+  const ICONS = {
+    terminal: ["M4.5 5h15a1.5 1.5 0 0 1 1.5 1.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11A1.5 1.5 0 0 1 4.5 5z", "M7 9.5l3 2.5-3 2.5M12.5 15H17"],
+    more: ["M5.5 12h.01M12 12h.01M18.5 12h.01"],
+    file: ["M6.5 3.5h7l4 4v13h-11z", "M13.5 3.5v4h4"],
+    note: ["M5 19.5l1-4L16.5 5a2 2 0 0 1 3 3L9 18.5z", "M14.5 7l3 3"],
+    code: ["M8.5 8 4.5 12l4 4M15.5 8l4 4-4 4"],
+    write: ["M12 5v14M5 12h14"],
+    read: ["M3.5 12s3-6 8.5-6 8.5 6 8.5 6-3 6-8.5 6-8.5-6-8.5-6z", "M12 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"],
+    remove: ["M5 7h14M9.5 7V4.5h5V7M7 7l1 12.5h8L17 7"],
+    session: ["M4.5 6h15v10h-15z", "M8 20h8"],
+    task: ["M5 5h14v14H5z", "M8.5 12l2.5 2.5 4.5-5"],
+    link: ["M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1", "M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"],
+  };
+  const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+  const since = (iso) => {
+    const text = relative(secondsSince(iso));
+    return text === "now" || text === "never" ? text : text + " ago";
+  };
+  const store = {
+    get(key) { try { return localStorage.getItem(key); } catch { return null; } },
+    set(key, value) { try { localStorage.setItem(key, value); } catch { /* private mode */ } },
+  };
+
+  /* ---------- The memory graph in its card ---------- */
+
+  const stage = $("graph-stage");
+  const STYLE_KEY = "lore.graph.style";
+
+  /* The engine sizes itself to the window and reads pointer positions in
+     window coordinates. Mounted in the card it measures the card instead,
+     and the positions are made relative to its canvas, on this instance
+     only: its layout, physics and drawing stay as they are. */
+  function mountEngine(g) {
+    if (!g || g.mode === "galaxy" || g.bentoMounted) return;
+    g.bentoMounted = true;
+    const proto = Object.getPrototypeOf(g);
+    const measure = (side) => () => Math.max(1, Math.round(side === "w" ? stage.clientWidth : stage.clientHeight));
+    Object.defineProperty(g, "width", { configurable: true, get: measure("w"), set() {} });
+    Object.defineProperty(g, "height", { configurable: true, get: measure("h"), set() {} });
+    // The engine leaves room for the old side columns while "chrome" is on;
+    // in the card nothing covers it.
+    Object.defineProperty(g, "chrome", { configurable: true, get: () => false, set() {} });
+    if ("_chrome" in g) g._chrome = false;
+    const local = (x, y) => {
+      const box = g.canvas.getBoundingClientRect();
+      return [x - box.left, y - box.top];
+    };
+    g.nodeAt = function (x, y, slop) { const [a, b] = local(x, y); return proto.nodeAt.call(this, a, b, slop); };
+    if (proto.unproject) {
+      g.unproject = function (x, y, w, out) { const [a, b] = local(x, y); return proto.unproject.call(this, a, b, w, out); };
+    }
+    g.resize();
+  }
+
+  /* The flat engine zooms about the pointer in window coordinates; in the
+     card that point is the canvas's. */
+  stage.addEventListener("wheel", (event) => {
+    if (!graph || graph.mode !== "2d" || event.target.id !== "graph") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const box = graph.canvas.getBoundingClientRect();
+    zoomEngine(Math.exp(-event.deltaY * 0.0015), event.clientX - box.left, event.clientY - box.top);
+  }, { capture: true, passive: false });
+
+  function zoomEngine(factor, cx, cy) {
+    const g = graph;
+    if (!g) return;
+    if (g.zoomBy) { g.zoomBy(factor, cx, cy); return; }
+    if (g.camera) {
+      g.camera.dist = Math.min(Math.max(g.camera.dist / factor, 40), 20000);
+      g.touched = true;
+      if (g.interact) g.interact(); else if (g.invalidate) g.invalidate();
+      return;
+    }
+    if (g.view) {
+      const x = cx === undefined ? g.width / 2 : cx, y = cy === undefined ? g.height / 2 : cy;
+      const k = Math.min(Math.max(g.view.k * factor, 0.15), 6), scale = k / g.view.k;
+      g.view.x = x - (x - g.view.x) * scale;
+      g.view.y = y - (y - g.view.y) * scale;
+      g.view.k = k;
+      g.touched = true;
+    }
+  }
+
+  function fitGraph() {
+    const g = graph;
+    if (!g) return;
+    if (g.refit) { g.refit(); return; }
+    g.touched = false;
+    if (g.camera) { g.fit(false); if (g.invalidate) g.invalidate(); } else g.fit();
+  }
+
+  new ResizeObserver(() => { if (graph && graph.mode !== "galaxy" && graph.bentoMounted) graph.resize(); }).observe(stage);
+
+  function graphStyle() {
+    const asked = new URLSearchParams(location.search).get("graph");
+    if (asked === "2d" || asked === "3d") return "engine";
+    return store.get(STYLE_KEY) === "engine" ? "engine" : "galaxy";
+  }
+
+  /* Swaps the global graph between the galaxy and the engine, carrying
+     over what the page set on it, as switchGraph does for 3D and 2D. */
+  function useStyle(style, remember) {
+    const old = graph;
+    const galaxy = style !== "engine";
+    if (galaxy === (old.mode === "galaxy")) {
+      mountEngine(old);
+    } else {
+      let fresh;
+      const engineCanvas = $("graph"), galaxyCanvas = $("galaxy");
+      if (galaxy) {
+        // A fresh canvas: the engine's WebGL context goes with the old one.
+        const clean = engineCanvas.cloneNode(false);
+        engineCanvas.replaceWith(clean);
+        clean.hidden = true;
+        old.destroy();
+        galaxyCanvas.hidden = false;
+        fresh = new window.LoreGalaxy(galaxyCanvas, stage);
+      } else {
+        old.destroy();
+        galaxyCanvas.hidden = true;
+        engineCanvas.hidden = false;
+        fresh = createGraph(engineCanvas, wantedGraphMode());
+        mountEngine(fresh);
+      }
+      fresh.onCamera = old.onCamera; fresh.onHover = old.onHover; fresh.onSelect = old.onSelect;
+      fresh.showLabels = old.showLabels;
+      fresh.feedHidden = old.feedHidden;
+      graph = fresh;
+      if (state.brain && !state.decorative) {
+        const { nodes, links } = toGraph(state.brain, state.colors, state.counts, state.agents);
+        graph.setData(nodes, links);
+      }
+      for (const [project, work] of old.working) {
+        graph.work(project, { agent: work.agent, run_id: work.run_id, avatar: work.avatar, color: work.color });
+        if (work.image) work.image.remove();
+      }
+      applyFocus();
+      if (old.selected && !$("detail").hidden) graph.selected = graph.byId.get(old.selected.key) || null;
+      $("tooltip").hidden = true;
+      showGraphMode();
+    }
+    app.classList.toggle("graph-galaxy", galaxy);
+    app.classList.toggle("graph-engine", !galaxy);
+    for (const choice of document.querySelectorAll("#graph-mode-choice [data-mode]")) {
+      choice.setAttribute("aria-checked", String(choice.dataset.mode === (galaxy ? "galaxy" : "engine")));
+    }
+    $("graph-hint").textContent = galaxy ? "scroll to zoom · drag to move" : $("graph-hint").textContent;
+    if (remember) store.set(STYLE_KEY, galaxy ? "galaxy" : "engine");
+  }
+
+  for (const choice of document.querySelectorAll("#graph-mode-choice [data-mode]")) {
+    choice.addEventListener("click", () => useStyle(choice.dataset.mode, true));
+  }
+  // The engine's own 3D/2D button makes a new engine: mount it too.
+  $("graph-mode").addEventListener("click", () => mountEngine(graph));
+  $("graph-center").addEventListener("click", fitGraph);
+  $("graph-zoom-in").addEventListener("click", () => zoomEngine(1.25));
+  $("graph-zoom-out").addEventListener("click", () => zoomEngine(0.8));
+  useStyle(graphStyle(), false);
+
+  /* ---------- Views ---------- */
+
+  const memoriesView = $("memories-view");
+  DESTINATIONS.memories = {
+    shown: () => !memoriesView.hidden,
+    open: () => { memoriesView.hidden = false; renderMemories(); },
+    close: () => { memoriesView.hidden = true; },
+  };
+  DESTINATIONS.graphview = {
+    shown: () => app.classList.contains("view-graph"),
+    open: () => { app.classList.add("view-graph"); syncNav(); },
+    close: () => { app.classList.remove("view-graph"); syncNav(); },
+  };
+  TAB_OF.memories = "more";
+  TAB_OF.graphview = "more";
+
+  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board" };
+  function openView(name) {
+    closeMenus();
+    const destination = VIEW_DESTINATION[name] || "graph";
+    if (name === "board" && DESTINATIONS.board.shown()) { showDestination("graph"); syncNav(); return; }
+    showDestination(destination);
+    syncNav();
+  }
+
+  function currentView() {
+    const shown = (name) => DESTINATIONS[name] && DESTINATIONS[name].shown();
+    if (shown("board")) return "board";
+    if (shown("memories")) return "memories";
+    if (shown("graphview")) return "graph";
+    if (shown("side")) return "projects";
+    return "overview";
+  }
+
+  function syncNav() {
+    const view = currentView();
+    for (const pill of document.querySelectorAll("#nav [data-view]")) {
+      if (pill.dataset.view === view) pill.setAttribute("aria-current", "page");
+      else pill.removeAttribute("aria-current");
+    }
+    app.dataset.view = view;
+  }
+
+  for (const pill of document.querySelectorAll("#nav [data-view]")) {
+    pill.addEventListener("click", () => openView(pill.dataset.view));
+  }
+  $("graph-full").addEventListener("click", () => openView(currentView() === "graph" ? "overview" : "graph"));
+  {
+    const watch = new MutationObserver(syncNav);
+    for (const node of [$("side"), $("board"), memoriesView]) {
+      watch.observe(node, { attributes: true, attributeFilter: ["hidden", "class"] });
+    }
+  }
+  $("more-memories").addEventListener("click", () => showDestination("memories"));
+  $("more-graph").addEventListener("click", () => showDestination("graphview"));
+
+  /* ---------- Menus: Agents and Settings ---------- */
+
+  const menus = {
+    agents: { button: $("nav-agents"), menu: $("agents-menu") },
+    settings: { button: $("settings-open"), menu: $("settings-menu") },
+  };
+  function closeMenus(except) {
+    for (const [name, { button, menu }] of Object.entries(menus)) {
+      if (name === except || menu.hidden) continue;
+      menu.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+    }
+  }
+  function openMenu(name, from) {
+    const { button, menu } = menus[name];
+    closeMenus(name);
+    if (!menu.hidden) { closeMenus(); return; }
+    menu.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    // Under its button, inside the window (a sheet on a phone, by CSS).
+    const anchor = (from || button).getBoundingClientRect();
+    const box = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(anchor.left + anchor.width / 2 - box.width / 2, window.innerWidth - box.width - 8));
+    menu.style.setProperty("--menu-left", Math.round(left) + "px");
+    menu.style.setProperty("--menu-top", Math.round(anchor.bottom + 8) + "px");
+    const first = menu.querySelector("button:not([hidden]):not([disabled])");
+    if (first) first.focus({ preventScroll: true });
+  }
+  menus.agents.button.addEventListener("click", () => { fillAgentsMenu(); openMenu("agents"); });
+  menus.settings.button.addEventListener("click", () => openMenu("settings"));
+  $("more-agents-menu").addEventListener("click", () => { closeMore(); fillAgentsMenu(); openMenu("agents", $("settings-open")); });
+  $("more-settings").addEventListener("click", () => { closeMore(); openMenu("settings"); });
+  document.addEventListener("pointerdown", (event) => {
+    for (const { button, menu } of Object.values(menus)) {
+      if (!menu.hidden && !menu.contains(event.target) && !button.contains(event.target)) closeMenus();
+    }
+  });
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const open = Object.values(menus).find(({ menu }) => !menu.hidden);
+    if (!open) return;
+    event.stopPropagation();
+    closeMenus();
+    open.button.focus();
+  }, true);
+  window.addEventListener("resize", () => closeMenus());
+  // A pick in the Settings menu (a section, Sign out) closes it; the
+  // graph mode stays open to show the choice.
+  menus.settings.menu.addEventListener("click", (event) => {
+    if (event.target.closest("button") && !event.target.closest("#graph-mode-choice")) closeMenus();
+  });
+  for (const item of menus.agents.menu.querySelectorAll(".menu-item")) item.addEventListener("click", () => closeMenus());
+  $("agents-menu-manage").addEventListener("click", () => showDestination("agents"));
+
+  /* The built-in agents in the Agents menu, from the terminal launcher's
+     list (builtin.js): a connected agent opens its terminal window. */
+  async function fillAgentsMenu() {
+    const box = $("agents-menu-terminals");
+    const terminals = window.loreTerminals;
+    $("agents-menu-manage").hidden = $("agents-toggle").hidden;
+    const draw = () => {
+      box.replaceChildren();
+      if (!terminals || !terminals.available()) {
+        box.append(el("p", "menu-note", can("agents")
+          ? "No built-in agents on this server."
+          : "Terminals need the agents permission."));
+        return;
+      }
+      const agents = terminals.agents();
+      if (!agents.length) box.append(el("p", "menu-note", "No built-in agents on this server."));
+      for (const agent of agents) {
+        const item = el("button", "menu-item");
+        item.type = "button";
+        item.setAttribute("role", "menuitem");
+        item.disabled = !agent.connected;
+        const image = el("img", "menu-avatar");
+        image.src = `/admin/avatars/${encodeURIComponent(agent.avatar || "orbit")}.svg`;
+        image.alt = "";
+        const text = el("span");
+        const running = terminals.running(agent, "cli");
+        text.append(el("strong", "", agent.display_name || agent.name),
+          el("small", "", !agent.connected ? "not connected" : running ? "terminal running · resume" : agent.signed_in ? "signed in · open terminal" : "not signed in · open terminal"));
+        item.append(image, text, icon(ICONS.terminal, 16));
+        item.title = agent.name;
+        item.addEventListener("click", () => { closeMenus(); terminals.open(agent.name); });
+        box.append(item);
+      }
+    };
+    draw();
+    if (terminals) { await terminals.load(); if (!menus.agents.menu.hidden) draw(); }
+  }
+
+  /* The agent browser (browser.js, when the page has it): its panel toggle
+     lands in the Settings menu and its chip at the start of it; the chip
+     belongs in the top bar, the panel in the Agents menu. */
+  function adoptBrowser() {
+    const chip = $("browser-chip");
+    if (chip && !chip.closest(".top-tools")) $("bell").before(chip);
+    const toggle = $("browser-toggle");
+    const entry = $("agents-menu-browser");
+    if (!toggle) return;
+    toggle.classList.add("bento-moved");
+    entry.hidden = toggle.hidden;
+    if (!toggle.dataset.bentoWatched) {
+      toggle.dataset.bentoWatched = "1";
+      new MutationObserver(() => { entry.hidden = toggle.hidden; }).observe(toggle, { attributes: true, attributeFilter: ["hidden"] });
+    }
+  }
+  $("agents-menu-browser").addEventListener("click", () => {
+    const chip = $("browser-chip");
+    if (chip && !chip.hidden) chip.click();
+    else if ($("browser-toggle")) $("browser-toggle").click();
+  });
+  window.addEventListener("load", adoptBrowser);
+  new MutationObserver(adoptBrowser).observe(menus.settings.menu, { childList: true });
+
+  /* ---------- Search: Ctrl+K, Enter lists the matches ---------- */
+
+  const search = $("search");
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || "");
+  $("search-key").textContent = mac ? "⌘K" : "Ctrl K";
+  window.addEventListener("keydown", (event) => {
+    if (event.key.toLowerCase() !== "k" || !(event.ctrlKey || event.metaKey) || event.altKey || app.hidden) return;
+    // The terminal's frame keeps its keys; this is the page's.
+    event.preventDefault();
+    if (isPhone()) openSearch(); else { search.focus(); search.select(); }
+  });
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !isPhone()) showDestination("memories");
+  });
+  search.addEventListener("input", () => {
+    if ($("memories-search").value !== search.value) $("memories-search").value = search.value;
+    if (!memoriesView.hidden) renderMemories();
+  });
+  $("memories-search").addEventListener("input", (event) => {
+    search.value = event.target.value;
+    state.query = event.target.value;
+    applyFocus();
+    renderMemories();
+  });
+
+  /* ---------- Memories view ---------- */
+
+  const memories = { shown: 120 };
+  function renderMemories() {
+    if (memoriesView.hidden) return;
+    const brain = state.brain;
+    const list = $("memories-list");
+    list.replaceChildren();
+    if (!brain) { list.append(el("li", "none", "Loading…")); return; }
+    const projectSelect = $("memories-project"), kindSelect = $("memories-kind");
+    fillSelect(projectSelect, [["", "All projects"], ...state.counts.map(([project, count]) => [project, `${project} (${count})`])]);
+    fillSelect(kindSelect, [["", "All kinds"], ...KINDS.map((kind) => [kind, KIND_LABEL[kind]])]);
+    const query = state.query.trim().toLowerCase();
+    const project = projectSelect.value, kind = kindSelect.value;
+    const matches = brain.neurons.filter((neuron) => {
+      if (project && neuron.project !== project) return false;
+      if (kind && neuron.kind !== kind) return false;
+      if (!query) return true;
+      return `${neuron.title} ${neuron.tags} ${neuron.project} ${neuron.kind} ${neuron.agent}`.toLowerCase().includes(query);
+    }).sort((a, b) => (b.created_at || "").localeCompare(a.created_at || "") || b.id - a.id);
+    $("memories-count").textContent = `${plural(matches.length, "memory", "memories")}`
+      + (brain.total_entries > brain.neurons.length ? ` of the ${brain.neurons.length.toLocaleString()} newest in the graph` : "");
+    if (!matches.length) list.append(el("li", "none", query ? "No memory matches." : "No memories yet."));
+    for (const neuron of matches.slice(0, memories.shown)) {
+      const item = el("li", "board-item memory-item");
+      const head = el("div", "board-item-head");
+      const dot = el("span", "dot");
+      dot.style.setProperty("--dot", state.colors.get(neuron.project) || "#8a94ad");
+      head.append(dot, el("span", "board-title", neuron.title), el("span", "board-id", "#" + neuron.id));
+      const meta = [KIND_LABEL[neuron.kind] || neuron.kind, neuron.project, neuron.agent ? displayName(neuron.agent) : "", since(neuron.created_at)];
+      item.append(head, el("div", "board-meta", meta.filter(Boolean).join(" · ")));
+      clickable(item, () => {
+        const node = graph.byId.get("n:" + neuron.id);
+        if (node) openDetail(node);
+      });
+      list.append(item);
+    }
+    if (matches.length > memories.shown) {
+      const more = el("button", "ghost small", `Show ${Math.min(120, matches.length - memories.shown)} more`);
+      more.type = "button";
+      more.addEventListener("click", () => { memories.shown += 120; renderMemories(); });
+      const row = el("li", "none");
+      row.append(more);
+      list.append(row);
+    }
+  }
+  $("memories-project").addEventListener("change", () => { memories.shown = 120; renderMemories(); });
+  $("memories-kind").addEventListener("change", () => { memories.shown = 120; renderMemories(); });
+
+  /* ---------- System stats: recent projects ---------- */
+
+  /* A project's last activity: its newest memory, an action in the feed
+     or a session's last sign of life, whichever is latest, with the agent
+     that did it. */
+  function recentProjects() {
+    const latest = new Map();
+    const see = (project, agent, at) => {
+      if (!project || !at) return;
+      const time = Date.parse(at);
+      if (isNaN(time)) return;
+      const seen = latest.get(project);
+      if (!seen || time > seen.time) latest.set(project, { project, agent: agent || (seen && seen.agent) || "", time, at });
+    };
+    if (state.brain) for (const neuron of state.brain.neurons) see(neuron.project, neuron.agent, neuron.created_at);
+    for (const activity of state.feed) see(activity.project, activity.agent, activity.at);
+    for (const session of state.sessions) see(session.project, session.agent, session.last_seen_at);
+    return [...latest.values()].sort((a, b) => b.time - a.time).slice(0, 5);
+  }
+
+  function agentChip(name) {
+    const chip = el("span", "agent-chip");
+    if (!name) { chip.append(el("span", "", "—")); return chip; }
+    chip.append(avatarNode(name, "small"), el("span", "", displayName(name)));
+    chip.title = name;
+    return chip;
+  }
+
+  function renderRecentProjects() {
+    const list = $("recent-projects");
+    if (!state.brain) return;
+    list.replaceChildren();
+    const rows = recentProjects();
+    if (!rows.length) list.append(el("li", "none", "Nothing yet."));
+    for (const row of rows) {
+      const item = el("li", isFilter("project", row.project) ? "active" : "");
+      const dot = el("span", "dot");
+      dot.style.setProperty("--dot", state.colors.get(row.project) || "#8a94ad");
+      const when = el("span", "when", since(row.at));
+      when.dataset.at = row.at;
+      when.title = shortDate(row.at);
+      item.append(dot, el("span", "name", row.project), agentChip(row.agent), when);
+      clickable(item, () => toggleFilter("project", row.project));
+      list.append(item);
+    }
+  }
+
+  /* ---------- Graph card: counts and clusters ---------- */
+
+  function renderGraphCard() {
+    const brain = state.brain;
+    if (!brain) return;
+    $("graph-counts").textContent = `${brain.neurons.length.toLocaleString()} nodes · ${brain.synapses.length.toLocaleString()} links`;
+    $("graph-counts").title = brain.total_entries > brain.neurons.length
+      ? `The graph shows the newest ${brain.neurons.length.toLocaleString()} of ${brain.total_entries.toLocaleString()} memories`
+      : "";
+    const list = $("clusters");
+    list.replaceChildren();
+    const total = brain.neurons.length || 1;
+    const top = state.counts.slice(0, 7);
+    const rest = state.counts.slice(7).reduce((sum, [, count]) => sum + count, 0);
+    const row = (label, count, color, project) => {
+      const item = el("li", project && isFilter("project", project) ? "active" : "");
+      const dot = el("span", "dot");
+      dot.style.setProperty("--dot", color);
+      item.append(dot, el("span", "name", label), el("span", "pct", ((count / total) * 100).toFixed(1) + "%"));
+      item.title = `${label}: ${plural(count, "memory", "memories")} in the graph`;
+      if (project) clickable(item, () => toggleFilter("project", project));
+      list.append(item);
+    };
+    for (const [project, count] of top) row(project, count, state.colors.get(project), project);
+    if (rest) row(`Other (${state.counts.length - top.length} projects)`, rest, "#4b5468", null);
+    if (!top.length) list.append(el("li", "none", "No memories yet."));
+  }
+
+  /* ---------- Agents card ---------- */
+
+  function agentState(agent) {
+    for (const work of graph.working.values()) if (work.agent === agent.name) return ["working", "Working"];
+    const seen = agent.seconds_since_seen;
+    if (seen !== null && seen < 300) return ["active", "Active"];
+    const terminals = window.loreTerminals;
+    const builtin = terminals && terminals.available() ? terminals.agents().find((one) => one.name === agent.name) : null;
+    if (builtin && builtin.signed_in) return ["signed", "Signed in"];
+    if (state.sessions.some((session) => session.status === "open" && session.agent === agent.name)) return ["session", "Session open"];
+    if (seen === null) return ["never", "Never seen"];
+    return ["idle", "Idle"];
+  }
+
+  function agentLine(agent) {
+    const last = state.lastAction.get(agent.name);
+    if (last) {
+      const tool = TOOLS[last.tool] || { verb: last.tool };
+      return `${tool.verb}${last.summary ? " · " + last.summary : ""}`;
+    }
+    if (agent.seconds_since_seen === null) return "never connected";
+    return agent.client || `last seen ${relative(agent.seconds_since_seen)} ago`;
+  }
+
+  let agentMenu = null;
+  function closeAgentMenu() { if (agentMenu) { agentMenu.remove(); agentMenu = null; } }
+  function openAgentMenu(agent, from) {
+    closeAgentMenu();
+    const menu = el("div", "menu agent-actions");
+    menu.setAttribute("role", "menu");
+    const add = (label, onClick) => {
+      const item = el("button", "menu-item", label);
+      item.type = "button";
+      item.setAttribute("role", "menuitem");
+      item.addEventListener("click", () => { closeAgentMenu(); onClick(); });
+      menu.append(item);
+    };
+    const terminals = window.loreTerminals;
+    const builtin = terminals && terminals.available() ? terminals.agents().find((one) => one.name === agent.name && one.connected) : null;
+    if (builtin) add(terminals.running(builtin, "cli") ? "Resume terminal" : "Open terminal", () => terminals.open(agent.name));
+    add(isFilter("agent", agent.name) ? "Show every memory" : "Show its memories in the graph", () => toggleFilter("agent", agent.name));
+    if (can("agents")) add("Agent details", () => showDestination("agents"));
+    document.body.append(menu);
+    agentMenu = menu;
+    const anchor = from.getBoundingClientRect(), box = menu.getBoundingClientRect();
+    menu.style.setProperty("--menu-left", Math.max(8, Math.min(anchor.right - box.width, window.innerWidth - box.width - 8)) + "px");
+    let top = anchor.bottom + 6;
+    if (top + box.height > window.innerHeight - 8) top = Math.max(8, anchor.top - 6 - box.height);
+    menu.style.setProperty("--menu-top", top + "px");
+    const first = menu.querySelector("button");
+    if (first) first.focus();
+  }
+  document.addEventListener("pointerdown", (event) => {
+    if (agentMenu && !agentMenu.contains(event.target) && !event.target.closest(".agent-more")) closeAgentMenu();
+  });
+  window.addEventListener("keydown", (event) => { if (event.key === "Escape" && agentMenu) { event.stopPropagation(); closeAgentMenu(); } }, true);
+
+  function renderAgentsCard() {
+    const list = $("bento-agents");
+    if (!state.brain) return;
+    list.replaceChildren();
+    const agents = state.agents.filter((agent) => agent.name !== "admin" && !agent.name.startsWith("admin:"));
+    const ordered = agents.slice().sort((a, b) =>
+      (a.seconds_since_seen ?? Infinity) - (b.seconds_since_seen ?? Infinity) || a.name.localeCompare(b.name));
+    const active = agents.filter((agent) => agent.seconds_since_seen !== null && agent.seconds_since_seen < 300).length;
+    $("agents-summary").textContent = `${agents.length} total · ${active} active`;
+    if (!agents.length) list.append(el("li", "none", "No agent has connected yet."));
+    for (const agent of ordered) {
+      const [key, label] = agentState(agent);
+      const item = el("li", "agent-row state-" + key);
+      const avatar = avatarNode(agent.name, "", agent.avatar);
+      const text = el("div", "agent-text");
+      const name = el("strong", "", displayName(agent.name));
+      name.title = agent.name;
+      text.append(name, el("span", "agent-line", agentLine(agent)));
+      const pill = el("span", "state-pill " + key, label);
+      const more = el("button", "ghost tool agent-more");
+      more.type = "button";
+      more.setAttribute("aria-label", `Actions for ${displayName(agent.name)}`);
+      more.setAttribute("aria-haspopup", "menu");
+      more.append(icon(ICONS.more, 18));
+      more.addEventListener("click", (event) => { event.stopPropagation(); openAgentMenu(agent, more); });
+      item.append(avatar, text, pill, more);
+      list.append(item);
+    }
+  }
+
+  /* ---------- Board card ---------- */
+
+  const LANE_SHOWN = 4;
+  function renderBoardCard() {
+    const data = board.data;
+    if (!data) return;
+    const tasks = data.tasks;
+    const lanes = {
+      open: tasks.filter((task) => task.status === "open"),
+      claimed: tasks.filter((task) => task.status === "claimed"),
+      done: tasks.filter((task) => task.status === "done")
+        .sort((a, b) => (b.done_at || b.updated_at || "").localeCompare(a.done_at || a.updated_at || "") || b.id - a.id),
+    };
+    const counts = { open: data.counts.open_tasks, claimed: data.counts.claimed_tasks, done: lanes.done.length };
+    $("board-summary").textContent = `${counts.open} open · ${counts.claimed} in progress · ${counts.done} done`;
+    $("board-summary").title = "Done: among the newest 300 tasks";
+    const writer = can("write");
+    for (const lane of ["open", "claimed", "done"]) {
+      $(`lane-${lane}-count`).textContent = String(counts[lane]);
+      const list = $(`lane-${lane}`);
+      list.replaceChildren();
+      if (!lanes[lane].length) list.append(el("li", "none", lane === "done" ? "Nothing done yet." : "Nothing here."));
+      for (const task of lanes[lane].slice(0, LANE_SHOWN)) {
+        const item = el("li", "lane-task");
+        const done = task.status === "done";
+        const check = el("button", "task-check" + (done ? " done" : ""));
+        check.type = "button";
+        check.setAttribute("role", "checkbox");
+        check.setAttribute("aria-checked", String(done));
+        check.setAttribute("aria-label", done ? `#${task.id} is done` : `Mark #${task.id} done`);
+        check.disabled = done || !writer;
+        if (!writer && !done) check.title = "Marking a task done needs the write permission";
+        check.addEventListener("click", async () => {
+          check.disabled = true;
+          try {
+            const response = await api("/admin/api/tasks/" + task.id, {
+              method: "PUT", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "done", note: "" }),
+            });
+            if (!response.ok) check.disabled = false;
+          } catch (_) { check.disabled = false; }
+          loadBoard();
+        });
+        const body = el("div", "lane-body");
+        const title = el("span", "lane-title", task.title);
+        title.title = `#${task.id} ${task.title}`;
+        const tags = el("div", "lane-tags");
+        tags.append(el("span", "tag", task.project));
+        if (task.manual) tags.append(el("span", "tag manual", "manual"));
+        if (task.status === "claimed" && task.claimed_by) tags.append(el("span", "tag who", displayName(task.claimed_by)));
+        body.append(title, tags);
+        clickable(body, () => openBoard("tasks"));
+        item.append(check, body);
+        list.append(item);
+      }
+      if (lanes[lane].length > LANE_SHOWN) {
+        const more = el("li", "lane-more", `+ ${lanes[lane].length - LANE_SHOWN} more`);
+        clickable(more, () => openBoard("tasks"));
+        list.append(more);
+      }
+    }
+    document.querySelector(".lane-add").hidden = !writer;
+    renderBell();
+  }
+
+  function openBoard(tab) {
+    board.tab = tab;
+    if (!DESTINATIONS.board.shown()) showDestination("board");
+    renderBoard();
+  }
+  document.querySelector(".lane-add").addEventListener("click", () => {
+    openBoard("tasks");
+    const field = $("task-title");
+    if (!$("task-form").hidden) { field.scrollIntoView({ block: "center" }); $("task-project").focus(); }
+  });
+
+  /* ---------- The bell: board messages waiting ---------- */
+
+  function waitingMessages() {
+    if (!board.data) return [];
+    return board.data.messages.filter((message) => (message.kind === "handoff" ? !message.delivered_at : !message.read_by.length));
+  }
+  function renderBell() {
+    const waiting = waitingMessages();
+    const dot = $("bell-dot");
+    dot.hidden = !waiting.length;
+    dot.textContent = waiting.length > 9 ? "9+" : String(waiting.length);
+    $("bell").title = waiting.length
+      ? `${plural(waiting.length, "board message", "board messages")} not read yet (handoff notes waiting for a session included)`
+      : "Board messages: none waiting";
+  }
+  $("bell").addEventListener("click", () => openBoard("messages"));
+
+  /* ---------- Files and notes card ---------- */
+
+  const files = { list: [], loading: false, timer: 0 };
+  async function loadRecentFiles() {
+    if (files.loading || app.hidden) return;
+    files.loading = true;
+    try {
+      const response = await api("/admin/api/files?limit=40");
+      if (response.ok) files.list = (await response.json()).files || [];
+    } catch (_) { /* signed out or offline: the next change retries */ }
+    files.loading = false;
+    renderFilesCard();
+  }
+  function renderFilesCard() {
+    const list = $("recent-files");
+    if (!state.brain) return;
+    const rows = [];
+    const seen = new Set();
+    for (const file of files.list) {
+      const key = file.project + "\u0000" + file.path;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push({ kind: "file", at: file.created_at, file });
+    }
+    for (const neuron of state.brain.neurons) if (neuron.kind === "note") rows.push({ kind: "note", at: neuron.created_at, neuron });
+    rows.sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+    list.replaceChildren();
+    if (!rows.length) list.append(el("li", "none", "No files or notes yet."));
+    for (const row of rows.slice(0, 5)) {
+      const item = el("li");
+      if (row.kind === "file") {
+        const code = /\.(js|ts|rs|py|go|json|toml|ya?ml|sh|css|html)$/i.test(row.file.path);
+        item.append(icon(code ? ICONS.code : ICONS.file, 17), el("span", "name", row.file.path),
+          el("span", "tag", row.file.project), el("span", "when", (row.file.version > 1 ? "updated " : "saved ") + since(row.at)));
+        item.title = row.file.description || row.file.path;
+        clickable(item, () => { showDestination("files"); openFile(row.file.id); });
+      } else {
+        item.append(icon(ICONS.note, 17), el("span", "name", row.neuron.title),
+          el("span", "tag", row.neuron.project), el("span", "when", "noted " + since(row.at)));
+        clickable(item, () => {
+          const node = graph.byId.get("n:" + row.neuron.id);
+          if (node) openDetail(node);
+        });
+      }
+      list.append(item);
+    }
+    const writer = can("write");
+    $("files-new-note").hidden = !writer;
+    $("files-upload").hidden = !writer;
+  }
+  $("files-new-note").addEventListener("click", () => {
+    showDestination("notes");
+    const field = $("note-title");
+    setTimeout(() => { if (!$("note-form").hidden) { field.scrollIntoView({ block: "center" }); $("note-project").focus(); } }, 0);
+  });
+  $("files-upload").addEventListener("click", () => {
+    showDestination("files");
+    const picker = $("file-picker");
+    if (!$("file-form").hidden) { picker.scrollIntoView({ block: "center" }); picker.click(); }
+  });
+
+  /* ---------- Live activity: the clock time on each row ---------- */
+
+  function stampFeed() {
+    for (const item of $("feed-list").children) {
+      if (item.querySelector(".clock") || !item.dataset.at) continue;
+      const at = new Date(item.dataset.at);
+      if (isNaN(at)) continue;
+      const clock = el("span", "clock", at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+      clock.title = shortDate(item.dataset.at);
+      item.prepend(clock);
+    }
+  }
+
+  /* ---------- The server card and the Live pills ---------- */
+
+  function placeServer() {
+    const widget = $("srv");
+    const slot = $("card-server");
+    if (!widget || widget.parentElement === slot) return;
+    widget.classList.add("card");
+    slot.append(widget);
+  }
+  placeServer();
+  window.addEventListener("lore-stats", (event) => {
+    placeServer();
+    const sample = event.detail || {};
+    const values = [sample.cpu && sample.cpu.percent, sample.memory && sample.memory.percent, sample.disk && sample.disk.percent]
+      .filter((value) => typeof value === "number" && isFinite(value));
+    if (!values.length) return;
+    const worst = Math.max(...values);
+    // Healthy: everything under 75%; busy: something at 75% or more;
+    // critical: something at 90% or more (red in the bars too).
+    const [key, label] = worst >= 90 ? ["critical", "Critical"] : worst >= 75 ? ["busy", "Busy"] : ["healthy", "Healthy"];
+    const head = document.querySelector("#srv .srv-head");
+    if (!head) return;
+    let pill = head.querySelector(".health-pill");
+    if (!pill) {
+      pill = el("span", "health-pill");
+      head.querySelector(".srv-chevron").before(pill);
+    }
+    pill.className = "health-pill " + key;
+    pill.textContent = label;
+    pill.title = `Highest of CPU, RAM and disk: ${Math.round(worst)}% (healthy under 75%, critical from 90%)`;
+  });
+
+  function mirrorLive() {
+    const off = $("live").classList.contains("off");
+    for (const pill of document.querySelectorAll(".live-mirror")) {
+      pill.classList.toggle("off", off);
+      pill.lastChild.textContent = off ? $("live-text").textContent : "Live";
+    }
+  }
+  new MutationObserver(mirrorLive).observe($("live"), { attributes: true, attributeFilter: ["class"], subtree: true, childList: true, characterData: true });
+  mirrorLive();
+
+  /* ---------- Data events ---------- */
+
+  const BOARD_TOOLS = new Set(["task_add", "task_update", "send", "handoff", "inbox", "import", "restore", "project_rename"]);
+  const FILE_TOOLS = new Set(["file_save", "file_delete", "import", "restore", "project_rename"]);
+  let boardTimer = 0, filesTimer = 0;
+  window.addEventListener("lore-page", (event) => {
+    const what = event.detail;
+    if (what === "brain") {
+      renderRecentProjects(); renderGraphCard(); renderAgentsCard(); renderFilesCard(); renderMemories();
+    } else if (what === "sessions") {
+      renderRecentProjects(); renderAgentsCard();
+    } else if (what === "agents") {
+      renderAgentsCard();
+    } else if (what === "board") {
+      renderBoardCard();
+    } else if (what === "feed") {
+      stampFeed();
+      const latest = state.feed[0];
+      if (!state.brain || !latest) return;
+      renderRecentProjects();
+      if (BOARD_TOOLS.has(latest.tool)) { clearTimeout(boardTimer); boardTimer = setTimeout(loadBoard, 400); }
+      if (FILE_TOOLS.has(latest.tool)) { clearTimeout(filesTimer); filesTimer = setTimeout(loadRecentFiles, 400); }
+    } else if (what === "session") {
+      loadBoard();
+      loadRecentFiles();
+    }
+  });
+  // Filters change what the cards mark as picked.
+  for (const id of ["projects", "agents"]) {
+    new MutationObserver(() => { renderRecentProjects(); renderGraphCard(); }).observe($(id), { childList: true });
+  }
+  // Relative times move on; the board and the files follow a slow poll as
+  // the counters do.
+  setInterval(() => {
+    if (app.hidden || document.hidden) return;
+    for (const when of document.querySelectorAll("#recent-projects .when")) when.textContent = since(when.dataset.at);
+    renderAgentsCard();
+  }, 15000);
+  setInterval(() => { if (!app.hidden && !document.hidden) { loadBoard(); loadRecentFiles(); } }, 60000);
+
+  /* Signing out closes what this file opened. */
+  new MutationObserver(() => {
+    if (app.hidden) { closeMenus(); closeAgentMenu(); app.classList.remove("view-graph"); memoriesView.hidden = true; }
+  }).observe(app, { attributes: true, attributeFilter: ["hidden"] });
+
+  syncNav();
 })();

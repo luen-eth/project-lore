@@ -1240,6 +1240,28 @@
     launcherLoad();
   }
 
+  /* For the top bar's Agents menu (bento.js): the same list and the same
+     opening as the launcher above. */
+  window.loreTerminals = {
+    load: launcherLoad,
+    available: () => launcherVisible(),
+    agents: () => launch.agents.slice(),
+    running: (agent, mode) => sessionOf(agent, mode || "cli"),
+    isOpen: () => Boolean(term.win),
+    open(name) {
+      const agent = launch.agents.find((one) => one.name === name);
+      if (!agent || !launcherVisible()) return false;
+      if (term.win && term.win.dataset.agent === name) {
+        // Shown already: bring it back into place and give it the keys.
+        window.dispatchEvent(new Event("resize"));
+        focusTerminal();
+        return true;
+      }
+      pickAgent(agent);
+      return true;
+    },
+  };
+
   /* ---------- Task runner ---------- */
 
   const runner = {
