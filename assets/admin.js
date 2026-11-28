@@ -1097,6 +1097,7 @@ class Graph3D {
     this.uploadStatic();
 
     if (this._selected) this._selected = this.byId.get(this._selected.key) || null;
+    if (this.pointer.node) this.pointer.node = this.byId.get(this.pointer.node.key) || null;
     this.hover = null;
     this.beams = this.beams.filter((beam) => this.byId.has(beam.a.key) && this.byId.has(beam.b.key))
       .map((beam) => ({ ...beam, a: this.byId.get(beam.a.key), b: this.byId.get(beam.b.key) }));

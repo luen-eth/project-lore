@@ -4818,6 +4818,46 @@ mod tests {
         serve_with(Some(test_vault_key())).await
     }
 
+    /// The graph's layout worker is served to anyone (the sign-in page draws
+    /// a decorative graph too) as JavaScript, and the page's policy lets it
+    /// start a worker from its own origin and nowhere else.
+    #[tokio::test]
+    async fn the_graph_worker_is_served_and_allowed_by_the_policy() {
+        let (base, _admin) = serve().await;
+        let client = reqwest::Client::new();
+        let response = client
+            .get(format!("{base}/admin/graph-worker.js"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = response.text().await.unwrap();
+        assert!(body.contains("self.onmessage"), "not the worker");
+
+        let page = client.get(format!("{base}/admin")).send().await.unwrap();
+        let policy = page.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .to_string();
+        let directives: Vec<&str> = policy.split(';').map(str::trim).collect();
+        assert!(directives.contains(&"worker-src 'self'"), "{policy}");
+        assert!(
+            directives
+                .iter()
+                .any(|d| d.starts_with("script-src 'self'") && !d.contains("'unsafe")),
+            "{policy}"
+        );
+        assert!(!policy.contains("blob:"), "{policy}");
+        let script = page.text().await.unwrap();
+        assert!(script.contains("/admin/app.js"));
+        assert!(SCRIPT.contains("new Worker(\"/admin/graph-worker.js\")"));
+    }
+
     #[tokio::test]
     async fn server_stats_need_a_session_and_reach_the_viewer() {
         let (base, _admin) = serve().await;
@@ -6757,6 +6797,7 @@ mod tests {
         for page in [
             "/admin",
             "/admin/app.js",
+            "/admin/graph-worker.js",
             "/admin/signin.js",
             "/admin/app.css",
             "/admin/builtin.js",

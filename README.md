@@ -833,6 +833,29 @@ Click a neuron to read the entry, with the commit it was logged at and its relat
 memories. Click a project, an agent or a kind (decision, bug, todo…) to isolate that
 part of the graph, or type in the search box to highlight matches.
 
+**The graph is 3D.** The memories float as a cloud of neuron clusters, one per
+project around its hub, with the agents' diamonds among them; the whole cloud turns
+slowly about its vertical axis, and far nodes are smaller and dimmer (depth fog).
+Drag to turn it, shift-drag (or drag with the right mouse button) to move it, scroll
+to zoom; on a touch screen one finger turns and two pinch and move. Dragging a node
+moves it. Hovering a node, opening an entry or touching the controls stops the
+turning; it picks up again a moment later. The camera frames the whole cloud
+until you move it, and opening an entry flies to it. Project and memory labels show
+for nearby, large nodes only; **Hide labels** keeps the agents' names.
+
+When the system asks for reduced motion the cloud does not turn, nothing pulses,
+breathes or streaks, and the graph is drawn only when something changes.
+
+How it is drawn: hand-written WebGL (WebGL 2, or WebGL 1 where that is all there is;
+no library) renders the nodes as glowing point sprites, the links as thin lines that
+fade with depth and length, and the outlines in shaders; labels are plain text over
+the canvas. The force layout runs in 3D in a Web Worker (`/admin/graph-worker.js`,
+allowed by the page's `worker-src 'self'`), stops once it settles and while the tab
+is hidden, and hands positions back without copying. Once settled the page draws
+about 30 frames a second while the cloud turns, and pauses when the tab is hidden.
+A browser without WebGL gets the earlier flat 2D graph (also available with
+`/admin?graph=2d`), so the page always works.
+
 The **Profile** button opens the dialog where the form of address, the reply
 language, per-agent addresses and the rule list are edited; a signed-in viewer
 sees it read-only.
