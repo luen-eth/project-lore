@@ -892,7 +892,8 @@ a.button-link:hover { background: rgba(255, 255, 255, 0.11); }
 .key.ring { border: 1.5px solid var(--violet); width: 11px; height: 11px; }
 .key.agent { border-radius: 3px; background: #ffd479; transform: rotate(45deg); }
 
-.labels-toggle { position: fixed; left: calc(var(--side) + 36px); bottom: 44px; z-index: 1; }
+/* Show labels and the 3D/2D switch, side by side under Hide activity. */
+.graph-tools { position: fixed; left: calc(var(--side) + 36px); bottom: 44px; z-index: 1; display: flex; gap: 8px; }
 /* Hides the Live activity column on wide screens; below that width the
    Activity button in the top bar opens it instead. */
 .feed-hide { position: fixed; left: calc(var(--side) + 36px); bottom: 78px; z-index: 1; }
@@ -1027,7 +1028,8 @@ a.button-link:hover { background: rgba(255, 255, 255, 0.11); }
   .board-scroll { flex: 1; overscroll-behavior: contain; }
   .detail { z-index: 7; padding-top: 0; }
   .legend, .tooltip { display: none !important; }
-  .labels-toggle { left: 12px; bottom: calc(var(--tab-h) + 12px); min-height: 36px; }
+  .graph-tools { left: 12px; bottom: calc(var(--tab-h) + 12px); }
+  .graph-tools .ghost { min-height: 36px; }
 
   /* Overview: the stat cards as a tidy grid of solid tiles */
   .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }

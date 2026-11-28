@@ -104,8 +104,10 @@ function avatarNode(name, className, id) {
 
 /* ---------- Graph (flat, 2D canvas) ---------- */
 
-/* The renderer for browsers without WebGL: the graph flat on a 2D canvas,
-   its layout on the main thread. Graph3D below is the usual one. */
+/* The graph flat on a 2D canvas: the view for browsers without WebGL, and
+   the one the 3D/2D button (or /admin?graph=2d) switches to. Its layout
+   runs in the same worker as the 3D one, in two dimensions (on the main
+   thread only if a worker cannot start). Graph3D below is the usual one. */
 class FlatGraph {
   constructor(canvas) {
     this.canvas = canvas;
@@ -115,6 +117,7 @@ class FlatGraph {
     this.links = [];
     this.byId = new Map();
     this.neighbours = new Map();
+    this.agentHubs = new Map();
     this.pulses = [];
     this.rings = [];
     this.beams = [];
@@ -132,10 +135,52 @@ class FlatGraph {
     this.pointer = { down: false, moved: false, node: null, x: 0, y: 0 };
     this.touched = false;
     this.chrome = false; // true while the side columns cover the edges
+    this.showLabels = true;
+    this.feedHidden = false;
+    this.ready = true;
+    this.generation = 0;
+    this.startWorker();
     this.resize();
-    window.addEventListener("resize", () => this.resize());
+    this.onResize = () => this.resize();
+    window.addEventListener("resize", this.onResize);
     this.bind();
     requestAnimationFrame((t) => this.frame(t));
+  }
+
+  startWorker() {
+    this.worker = null;
+    try {
+      this.worker = new Worker("/admin/graph-worker.js");
+    } catch (_) {
+      return; // the layout runs on the main thread
+    }
+    this.worker.onmessage = (event) => this.positions(event.data);
+    this.worker.onerror = () => { this.worker = null; this.ready = true; this.alpha = Math.max(this.alpha, 0.5); };
+  }
+
+  /* Positions from the worker (x, y of each node; z is 0); the buffer goes
+     back for the next ones. */
+  positions(message) {
+    if (message.type !== "positions") return;
+    const buffer = message.positions;
+    if (message.generation === this.generation && buffer.length === this.nodes.length * 3) {
+      const held = this.pointer.node;
+      for (let i = 0; i < this.nodes.length; i++) {
+        const node = this.nodes[i];
+        if (node === held) continue; // stays under the pointer
+        node.x = buffer[i * 3]; node.y = buffer[i * 3 + 1];
+      }
+      this.ready = true;
+      if (!this.touched) this.fit();
+    }
+    if (this.worker) this.worker.postMessage({ type: "return", positions: buffer }, [buffer.buffer]);
+  }
+
+  /* Stops drawing and the layout: the view is being replaced. */
+  destroy() {
+    this.destroyed = true;
+    if (this.worker) { this.worker.terminate(); this.worker = null; }
+    window.removeEventListener("resize", this.onResize);
   }
 
   resize() {
@@ -175,10 +220,15 @@ class FlatGraph {
     });
     this.links = [];
     this.neighbours = new Map();
+    this.agentHubs = new Map(); // agent key → the keys of the projects it wrote in
     for (const link of links) {
       const a = this.byId.get(link.source), b = this.byId.get(link.target);
       if (!a || !b) continue;
       this.links.push({ ...link, a, b });
+      if (link.kind === "agent") {
+        if (!this.agentHubs.has(a.key)) this.agentHubs.set(a.key, new Set());
+        this.agentHubs.get(a.key).add(b.key);
+      }
       if (link.kind === "synapse") {
         if (!this.neighbours.has(a.key)) this.neighbours.set(a.key, []);
         if (!this.neighbours.has(b.key)) this.neighbours.set(b.key, []);
@@ -198,10 +248,28 @@ class FlatGraph {
     this.beams = this.beams.filter((beam) => this.byId.has(beam.a.key) && this.byId.has(beam.b.key))
       .map((beam) => ({ ...beam, a: this.byId.get(beam.a.key), b: this.byId.get(beam.b.key) }));
     this.alpha = hadNodes ? Math.max(this.alpha, 0.5) : 1;
-    if (!hadNodes) {
+    if (!hadNodes) this.touched = false;
+    this.generation++;
+    if (this.worker && this.nodes.length) {
+      const count = this.nodes.length, index = new Map(this.nodes.map((n, i) => [n, i]));
+      const positions = new Float32Array(count * 3), known = new Uint8Array(count);
+      this.nodes.forEach((n, i) => { positions[i * 3] = n.x; positions[i * 3 + 1] = n.y; known[i] = previous.has(n.key) ? 1 : 0; });
+      const message = {
+        type: "data", generation: this.generation, dims: 2, positions, known,
+        kind: Uint8Array.from(this.nodes, (n) => KIND_CODE[n.kind] || 0),
+        members: Float32Array.from(this.nodes, (n) => n.members || 0),
+        group: Int32Array.from(this.nodes, (n, i) => (n.kind === "hub" ? i : n.hub && this.byId.has(n.hub) ? index.get(this.byId.get(n.hub)) : -1)),
+        linkA: Int32Array.from(this.links, (l) => index.get(l.a)), linkB: Int32Array.from(this.links, (l) => index.get(l.b)),
+        linkKind: Uint8Array.from(this.links, (l) => LINK_CODE[l.kind] || 0), linkStrength: Float32Array.from(this.links, (l) => l.strength || 0),
+        alpha: hadNodes ? 0.5 : 1, update: hadNodes, warmup: hadNodes ? 0 : 240,
+      };
+      // Until the first positions come, nothing is drawn (no jump).
+      if (!hadNodes) this.ready = false;
+      this.worker.postMessage(message, [positions.buffer, known.buffer, message.kind.buffer, message.members.buffer, message.group.buffer,
+        message.linkA.buffer, message.linkB.buffer, message.linkKind.buffer, message.linkStrength.buffer]);
+    } else if (!hadNodes) {
       // Settle off-screen so the first paint is already organised.
       for (let i = 0; i < 240; i++) this.tick();
-      this.touched = false;
       this.fit();
     }
   }
@@ -285,7 +353,10 @@ class FlatGraph {
     if (this.hover) {
       if (node === this.hover) return true;
       if (this.hover.kind === "hub") return node.hub === this.hover.key;
-      if (this.hover.kind === "agent") return node.data && node.data.agent === this.hover.label;
+      if (this.hover.kind === "agent") {
+        if (node.kind === "hub") return (this.agentHubs.get(this.hover.key) || EMPTY_SET).has(node.key);
+        return !!node.data && node.data.agent === this.hover.name;
+      }
       return (this.neighbours.get(this.hover.key) || []).some((n) => n.node === node)
         || node.key === this.hover.hub;
     }
@@ -316,10 +387,11 @@ class FlatGraph {
   }
 
   frame(time) {
+    if (this.destroyed) return;
     requestAnimationFrame((t) => this.frame(t));
     const dt = Math.min((time - (this.last || time)) / 1000, 0.05);
     this.last = time;
-    if (this.alpha > 0.02) {
+    if (this.alpha > 0.02 && !this.worker) {
       this.tick();
       // Until the user moves the camera, keep the whole graph framed while it settles.
       if (!this.touched) this.fit();
@@ -329,20 +401,31 @@ class FlatGraph {
     this.onCamera(x, y, k);
     ctx.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
-    if (!this.nodes.length) return;
+    if (!this.nodes.length || !this.ready) return;
 
     ctx.setTransform(this.ratio * k, 0, 0, this.ratio * k, this.ratio * x, this.ratio * y);
     const dimming = this.hover || this.focus;
     const thin = 1 / Math.sqrt(k);
 
     // Links, batched by colour and brightness.
+    // Links stay dimmer than the nodes; agents' links are faint and links
+    // between projects fade with length, unless a hover or filter lights
+    // them.
     const batches = new Map();
+    const reach = 150;
     for (const link of this.links) {
       const lit = !dimming || (this.bright(link.a) && this.bright(link.b));
       const color = link.kind === "synapse" ? link.b.color : link.a.color;
-      let alpha = 0.03;
-      if (lit) alpha = link.kind === "hub" ? 0.16 : link.kind === "agent" ? 0.1 : 0.2 + link.strength * 0.4;
-      const key = color + "|" + alpha.toFixed(2) + "|" + link.kind;
+      let alpha = 0.012;
+      if (lit) {
+        if (link.kind === "hub") alpha = 0.14;
+        else if (link.kind === "agent") alpha = dimming ? 0.3 : 0.035;
+        else if (link.a.hub === link.b.hub || dimming) alpha = 0.12 + link.strength * 0.3;
+        else alpha = (0.08 + link.strength * 0.16) * Math.min(Math.max(1.3 - Math.hypot(link.b.x - link.a.x, link.b.y - link.a.y) / reach, 0.05), 1);
+      }
+      if (alpha < 0.008) continue;
+      alpha = Math.round(alpha * 40) / 40 || 0.01;
+      const key = color + "|" + alpha.toFixed(3) + "|" + link.kind;
       if (!batches.has(key)) batches.set(key, { color, alpha, kind: link.kind, lines: [] });
       batches.get(key).lines.push(link);
     }
@@ -351,7 +434,7 @@ class FlatGraph {
       for (const { a, b } of batch.lines) { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
       ctx.strokeStyle = batch.color;
       ctx.globalAlpha = batch.alpha;
-      ctx.lineWidth = (batch.kind === "synapse" ? 0.9 : 0.5) * thin;
+      ctx.lineWidth = (batch.kind === "synapse" ? 0.7 : 0.5) * thin;
       ctx.setLineDash(batch.kind === "agent" ? [3 * thin, 5 * thin] : []);
       ctx.stroke();
     }
@@ -387,7 +470,8 @@ class FlatGraph {
       const lit = !dimming || this.bright(node);
       const breathing = REDUCED_MOTION ? 1 : 1 + Math.sin(time / 900 + node.phase) * 0.07;
       const r = node.radius * (node === this.hover || node === this.selected ? 1.5 : 1) * breathing;
-      const glow = r * (node.kind === "neuron" ? 3.2 : 2.5);
+      // However far out the view is, a node keeps a readable size.
+      const glow = Math.max(r * (node.kind === "neuron" ? 3.2 : 2.5), (5 * Math.sqrt(r / 3.4)) / k);
       ctx.globalAlpha = lit ? (node.hollow ? 0.55 : 1) : 0.1;
       ctx.drawImage(this.sprite(node.color), node.x - glow, node.y - glow, glow * 2, glow * 2);
     }
@@ -478,13 +562,45 @@ class FlatGraph {
       return true;
     });
 
-    // Labels: projects and agents always, entries when zoomed in.
+    // Labels: agents always, projects (largest first) and entries when
+    // zoomed in with labels on, none covering another.
     ctx.textAlign = "center";
+    const boxes = [];
+    const fits = (x0, y0, x1, y1) => {
+      for (const b of boxes) if (x0 < b[2] && b[0] < x1 && y0 < b[3] && b[1] < y1) return false;
+      boxes.push([x0, y0, x1, y1]);
+      return true;
+    };
+    const near = this.hover || this.selected;
+    const nearHub = near ? (near.kind === "hub" ? near.key : near.hub || null) : null;
+    const order = this.labelOrder || (this.labelOrder = []);
+    order.length = 0;
     for (const node of this.nodes) {
-      const lit = !dimming || this.bright(node);
       if (!node.label) continue;
-      // With labels hidden only the agents keep their names.
-      if (!this.showLabels && node.kind !== "agent") continue;
+      // With labels hidden only the agents keep their names (and the
+      // project under the pointer).
+      if (!this.showLabels && node.kind !== "agent" && node.key !== nearHub) continue;
+      if (dimming && node.kind !== "agent" && !this.bright(node)) continue;
+      if (node.kind === "neuron" && k <= 2.1) continue;
+      const sx = node.x * k + x, sy = node.y * k + y;
+      if (sx < -80 || sx > this.width + 80 || sy < -20 || sy > this.height + 20) continue;
+      node.labelRank = node.kind === "agent" ? 3e9 : node.key === nearHub ? 2e9 : node.kind === "hub" ? 1e9 + (node.members || 0) : node.radius;
+      order.push(node);
+    }
+    order.sort((a, b) => b.labelRank - a.labelRank);
+    for (const node of order) {
+      const lit = !dimming || this.bright(node);
+      const sx = node.x * k + x, sy = node.y * k + y;
+      if (node.kind === "hub") {
+        const half = node.label.length * 3.5 + 4, bottom = sy - node.radius * 2 * k - 7;
+        if (!fits(sx - half, bottom - 15, sx + half, bottom + 2)) continue;
+      } else if (node.kind === "agent") {
+        const half = node.label.length * 3.4 + 4, top = sy + node.radius * 1.9 * k + 4;
+        if (!fits(sx - half, top, sx + half, top + 15)) continue;
+      } else {
+        const half = Math.min(node.label.length, 34) * 3 + 4, top = sy + node.radius * k + 2;
+        if (!fits(sx - half, top, sx + half, top + 14)) continue;
+      }
       if (node.kind === "hub") {
         ctx.globalAlpha = lit ? 0.94 : 0.15;
         ctx.fillStyle = "#e9eefb";
@@ -591,6 +707,8 @@ class FlatGraph {
         if (pointer.node) {
           pointer.node.x += dx / this.view.k; pointer.node.y += dy / this.view.k;
           this.alpha = Math.max(this.alpha, 0.3);
+          const i = this.nodes.indexOf(pointer.node);
+          if (this.worker && i >= 0) this.worker.postMessage({ type: "drag", index: i, x: pointer.node.x, y: pointer.node.y, z: 0 });
         } else {
           this.view.x += dx; this.view.y += dy;
           this.touched = true;
@@ -619,7 +737,11 @@ class FlatGraph {
       if (!pointer.down) return;
       pointer.down = false;
       canvas.classList.remove("dragging");
-      if (pointer.node) pointer.node.fixed = false;
+      if (pointer.node) {
+        pointer.node.fixed = false;
+        const i = this.nodes.indexOf(pointer.node);
+        if (this.worker && i >= 0) this.worker.postMessage({ type: "release", index: i });
+      }
       if (!pointer.moved && event.type === "pointerup") this.onSelect(pointer.node);
       pointer.node = null;
     };
@@ -655,6 +777,7 @@ const SPIN = 0.055; // idle rotation, radians per second
 const MAX_PULSES = 60;
 const MAX_FX = 160; // pulses and beam heads
 const KIND_CODE = { neuron: 0, hub: 1, agent: 2 };
+const EMPTY_SET = new Set();
 const LINK_CODE = { hub: 0, synapse: 1, agent: 2 };
 
 const NODE_VS = `
@@ -668,6 +791,7 @@ uniform float uTime;
 uniform float uBreath;
 uniform vec2 uFog;
 uniform float uMaxSize;
+uniform float uMinPx;
 uniform float uFade;
 varying vec3 vColor;
 varying float vAlpha;
@@ -678,9 +802,12 @@ void main() {
   float fog = clamp((depth - uFog.x) / (uFog.y - uFog.x), 0.0, 1.0);
   float breath = 1.0 + sin(uTime / 0.9 + aInfo.y) * 0.07 * uBreath;
   float size = 2.0 * aInfo.x * aInfo.w * breath * uPx / depth;
-  gl_PointSize = clamp(size * (1.0 - 0.3 * fog), 1.5, uMaxSize);
+  // However far the camera is, a node keeps a readable size, larger for
+  // the larger (better connected, project) ones.
+  float least = uMinPx * sqrt(aInfo.x / 10.0) * aInfo.w * breath;
+  gl_PointSize = clamp(max(size * (1.0 - 0.3 * fog), least * (1.0 - 0.25 * fog)), 1.5, uMaxSize);
   vColor = aColor;
-  vAlpha = view.z > -1.0 ? 0.0 : aInfo.z * (1.0 - 0.8 * fog) * uFade;
+  vAlpha = view.z > -1.0 ? 0.0 : aInfo.z * (1.0 - 0.6 * fog) * uFade;
 }`;
 
 const NODE_FS = `
@@ -691,12 +818,13 @@ varying float vAlpha;
 void main() {
   vec4 t = texture2D(uSprite, gl_PointCoord);
   float a = t.a * vAlpha;
-  gl_FragColor = vec4(mix(vColor, vec3(1.0), t.r) * a, a);
+  // The core covers what is behind it (green: how much); the halo adds.
+  gl_FragColor = vec4(mix(vColor, vec3(1.0), t.r) * a, a * t.g);
 }`;
 
 const LINE_VS = `
 attribute vec4 aPos;   // xyz, the link's length
-attribute vec4 aColor; // rgb, alpha
+attribute vec4 aColor; // rgb, alpha (plus 2: the link keeps its alpha at any length)
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec2 uFog;
@@ -707,8 +835,10 @@ void main() {
   vec4 view = uView * vec4(aPos.xyz, 1.0);
   gl_Position = uProj * view;
   float fog = clamp((-view.z - uFog.x) / (uFog.y - uFog.x), 0.0, 1.0);
-  float reach = uReach > 0.0 ? clamp(1.25 - aPos.w / uReach, 0.3, 1.0) : 1.0;
-  vColor = vec4(aColor.rgb, aColor.a * (1.0 - 0.8 * fog) * reach * uFade);
+  float keep = step(1.5, aColor.a);
+  // Links longer than a cluster (across the cloud) all but vanish.
+  float reach = uReach > 0.0 ? mix(clamp(1.3 - aPos.w / uReach, 0.05, 1.0), 1.0, keep) : 1.0;
+  vColor = vec4(aColor.rgb, (aColor.a - 2.0 * keep) * (1.0 - 0.75 * fog) * reach * uFade);
 }`;
 
 const LINE_FS = `
@@ -821,6 +951,7 @@ class Graph3D {
     this.links = [];
     this.byId = new Map();
     this.neighbours = new Map();
+    this.agentHubs = new Map();
     this.working = new Map();
     this.rings = [];
     this.beams = [];
@@ -893,8 +1024,10 @@ class Graph3D {
     this.idleTimer = 0;
     this.frameCallback = (time) => this.frame(time);
     this.resize();
-    window.addEventListener("resize", () => this.resize());
-    document.addEventListener("visibilitychange", () => this.visibility());
+    this.onResize = () => this.resize();
+    this.onVisibility = () => this.visibility();
+    window.addEventListener("resize", this.onResize);
+    document.addEventListener("visibilitychange", this.onVisibility);
     canvas.addEventListener("webglcontextlost", (event) => { event.preventDefault(); this.lost = true; });
     canvas.addEventListener("webglcontextrestored", () => {
       this.lost = false;
@@ -938,18 +1071,21 @@ class Graph3D {
     this.buffers = {};
     for (const name of ["pos", "color", "info", "linePos", "lineColor", "marks", "fx", "fxLines"]) this.buffers[name] = gl.createBuffer();
 
-    // The glow, computed once: alpha is the glow, red how white the core is.
+    // The glow, computed once: alpha is the glow, red how white-hot the
+    // core is, green how much of what is behind the core it covers. A
+    // neuron reads as a solid bead in a halo, in front of its links.
     const size = 64, data = new Uint8Array(size * size * 4);
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const r = Math.min(Math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) / (size / 2), 1);
         let a;
-        if (r < 0.16) a = 1;
-        else if (r < 0.3) a = 1 - ((r - 0.16) / 0.14) * 0.6;
-        else a = 0.4 * Math.pow(1 - (r - 0.3) / 0.7, 1.7);
-        const white = r < 0.16 ? 1 - r / 0.16 : 0;
+        if (r < 0.2) a = 1;
+        else if (r < 0.36) a = 1 - ((r - 0.2) / 0.16) * 0.5;
+        else a = 0.5 * Math.pow(1 - (r - 0.36) / 0.64, 2.2);
+        const white = r < 0.2 ? Math.pow(1 - r / 0.2, 1.6) * 0.85 : 0;
+        const cover = r < 0.22 ? 1 : r < 0.3 ? 1 - (r - 0.22) / 0.08 : 0;
         const o = (y * size + x) * 4;
-        data[o] = Math.round(white * white * 255); data[o + 1] = 0; data[o + 2] = 0; data[o + 3] = Math.round(a * 255);
+        data[o] = Math.round(white * 255); data[o + 1] = Math.round(cover * 255); data[o + 2] = 0; data[o + 3] = Math.round(a * 255);
       }
     }
     this.sprite = gl.createTexture();
@@ -963,6 +1099,19 @@ class Graph3D {
     this.maxPoint = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1] || 64;
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
+  }
+
+  /* Stops drawing and the layout, and lets go of the page: the view is
+     being replaced by the other one (3D or 2D). */
+  destroy() {
+    this.destroyed = true;
+    clearTimeout(this.idleTimer); this.idleTimer = 0;
+    if (this.worker) { this.worker.terminate(); this.worker = null; }
+    window.removeEventListener("resize", this.onResize);
+    document.removeEventListener("visibilitychange", this.onVisibility);
+    this.labelLayer.remove();
+    const lose = this.gl.getExtension("WEBGL_lose_context");
+    if (lose) lose.loseContext();
   }
 
   startWorker() {
@@ -989,7 +1138,7 @@ class Graph3D {
   get chrome() { return this._chrome; }
   set chrome(on) { this._chrome = !!on; if (!this.touched) this.fit(true); this.invalidate(); }
 
-  restyle() { this.styleDirty = true; this.invalidate(); }
+  restyle() { this.styleDirty = true; this.memoryPickedAt = 0; this.invalidate(); }
 
   resize() {
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -1025,6 +1174,7 @@ class Graph3D {
       return placed;
     });
     let fresh = 0;
+    const known = new Uint8Array(count); // positions the worker keeps
     const random = Math.random;
     const gauss = () => (random() + random() + random() - 1.5) * 1.15;
     const hubs = this.nodes.filter((node) => node.kind === "hub");
@@ -1034,6 +1184,7 @@ class Graph3D {
       const o = node.i * 3;
       if (old && old.i !== undefined && old.i * 3 + 2 < previousPos.length) {
         pos[o] = previousPos[old.i * 3]; pos[o + 1] = previousPos[old.i * 3 + 1]; pos[o + 2] = previousPos[old.i * 3 + 2];
+        known[node.i] = 1;
         return;
       }
       fresh++;
@@ -1058,11 +1209,16 @@ class Graph3D {
 
     this.links = [];
     this.neighbours = new Map();
+    this.agentHubs = new Map(); // agent key → the keys of the projects it wrote in
     const linkA = [], linkB = [], linkKind = [], linkStrength = [];
     for (const link of links) {
       const a = this.byId.get(link.source), b = this.byId.get(link.target);
       if (!a || !b) continue;
       this.links.push({ ...link, a, b });
+      if (link.kind === "agent") {
+        if (!this.agentHubs.has(a.key)) this.agentHubs.set(a.key, new Set());
+        this.agentHubs.get(a.key).add(b.key);
+      }
       linkA.push(a.i); linkB.push(b.i); linkKind.push(LINK_CODE[link.kind] || 0); linkStrength.push(link.strength || 0);
       if (link.kind === "synapse") {
         if (!this.neighbours.has(a.key)) this.neighbours.set(a.key, []);
@@ -1071,10 +1227,11 @@ class Graph3D {
         this.neighbours.get(b.key).push({ node: a, strength: link.strength });
       }
     }
+    // Better connected memories are larger.
     for (const node of this.nodes) {
       if (node.kind === "neuron") {
         const degree = (this.neighbours.get(node.key) || []).length;
-        node.radius = node.baseRadius + Math.min(degree, 6) * 0.45;
+        node.radius = node.baseRadius * (1 + 0.14 * Math.min(degree, 8));
       }
     }
     const linksChanged = linkA.length !== this.linkA.length;
@@ -1113,14 +1270,14 @@ class Graph3D {
     if (this.worker) {
       const copy = pos.slice();
       const message = {
-        type: "data", generation: this.generation, positions: copy,
+        type: "data", generation: this.generation, positions: copy, dims: 3, known,
         kind: Uint8Array.from(this.nodes, (n) => KIND_CODE[n.kind] || 0),
         members: Float32Array.from(this.nodes, (n) => n.members || 0),
         group: Int32Array.from(this.nodes, (n) => (n.kind === "hub" ? n.i : n.hub && this.byId.has(n.hub) ? this.byId.get(n.hub).i : -1)),
         linkA: this.linkA.slice(), linkB: this.linkB.slice(), linkKind: this.linkKind.slice(), linkStrength: this.linkStrength.slice(),
         alpha, update: hadNodes, warmup: hadNodes ? 0 : 140,
       };
-      this.worker.postMessage(message, [copy.buffer, message.kind.buffer, message.members.buffer, message.group.buffer, message.linkA.buffer,
+      this.worker.postMessage(message, [copy.buffer, known.buffer, message.kind.buffer, message.members.buffer, message.group.buffer, message.linkA.buffer,
         message.linkB.buffer, message.linkKind.buffer, message.linkStrength.buffer]);
     }
     this.bounds();
@@ -1160,11 +1317,18 @@ class Graph3D {
       const c = rgb(node.color), o = node.i * 3;
       this.nodeColor[o] = c[0]; this.nodeColor[o + 1] = c[1]; this.nodeColor[o + 2] = c[2];
     }
+    // Links stay dimmer than the nodes. Agents' links are faint (an agent
+    // reaches hundreds of memories) but keep that at any length (+2, see
+    // LINE_VS); links between projects fade out with length.
     for (let l = 0; l < this.linkA.length; l++) {
       const kind = this.linkKind[l];
-      const source = this.nodes[kind === LINK_CODE.synapse ? this.linkB[l] : this.linkA[l]];
+      const a = this.nodes[this.linkA[l]], b = this.nodes[this.linkB[l]];
+      const source = kind === LINK_CODE.synapse ? b : a;
       const c = rgb(source.color);
-      this.linkBase[l] = kind === LINK_CODE.hub ? 0.15 : kind === LINK_CODE.agent ? 0.1 : 0.16 + this.linkStrength[l] * 0.34;
+      if (kind === LINK_CODE.hub) this.linkBase[l] = 0.11;
+      else if (kind === LINK_CODE.agent) this.linkBase[l] = 2.04;
+      else if (a.hub === b.hub) this.linkBase[l] = 0.1 + this.linkStrength[l] * 0.26;
+      else this.linkBase[l] = 0.08 + this.linkStrength[l] * 0.16;
       for (let v = 0; v < 2; v++) {
         const o = l * 8 + v * 4;
         this.lineColor[o] = c[0]; this.lineColor[o + 1] = c[1]; this.lineColor[o + 2] = c[2];
@@ -1192,7 +1356,10 @@ class Graph3D {
     if (this.hover) {
       if (node === this.hover) return true;
       if (this.hover.kind === "hub") return node.hub === this.hover.key;
-      if (this.hover.kind === "agent") return node.data && node.data.agent === this.hover.label;
+      if (this.hover.kind === "agent") {
+        if (node.kind === "hub") return (this.agentHubs.get(this.hover.key) || EMPTY_SET).has(node.key);
+        return !!node.data && node.data.agent === this.hover.name;
+      }
       return (this.neighbours.get(this.hover.key) || []).some((n) => n.node === node)
         || node.key === this.hover.hub;
     }
@@ -1210,13 +1377,20 @@ class Graph3D {
       const on = !dimming || this.bright(node);
       lit[node.i] = on ? 1 : 0;
       const o = node.i * 4;
-      this.nodeInfo[o] = node.radius * (node.kind === "neuron" ? 2.9 : 2.5);
+      this.nodeInfo[o] = node.radius * (node.kind === "neuron" ? 3 : 2.5);
       this.nodeInfo[o + 1] = node.phase || 0;
       this.nodeInfo[o + 2] = on ? (node.hollow ? 0.55 : 1) : 0.1;
       this.nodeInfo[o + 3] = node === this.hover || node === this._selected ? 1.5 : 1;
     }
+    // Under a hover or a filter the links of what is lit show at full
+    // length and brighter (an agent's reach, a memory's relatives in other
+    // projects); the rest nearly go.
     for (let l = 0; l < this.linkA.length; l++) {
-      const alpha = !dimming || (lit[this.linkA[l]] && lit[this.linkB[l]]) ? this.linkBase[l] : 0.025;
+      let alpha = this.linkBase[l];
+      if (dimming) {
+        if (lit[this.linkA[l]] && lit[this.linkB[l]]) alpha = this.linkKind[l] === LINK_CODE.agent ? 2.3 : 2 + Math.min((alpha % 2) * 1.8, 0.7);
+        else alpha = 0.012;
+      }
       this.lineColor[l * 8 + 3] = alpha; this.lineColor[l * 8 + 7] = alpha;
     }
     const gl = this.gl;
@@ -1258,15 +1432,17 @@ class Graph3D {
     }
     const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, cz = (minZ + maxZ) / 2;
     if (!this.distances || this.distances.length !== n) this.distances = new Float32Array(n);
-    let m = 0;
+    let m = 0, agents = 0;
     for (let i = 0; i < n; i++) {
-      if (this.nodes[i].kind === "agent" && n > 12) continue;
       const dx = pos[i * 3] - cx, dy = pos[i * 3 + 1] - cy, dz = pos[i * 3 + 2] - cz;
-      this.distances[m++] = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      // Agents ring the cloud: all of them in the frame, with their names.
+      if (this.nodes[i].kind === "agent" && n > 12) agents = Math.max(agents, d + 30);
+      else this.distances[m++] = d;
     }
     const sorted = this.distances.subarray(0, m).sort();
     this.center[0] = cx; this.center[1] = cy; this.center[2] = cz;
-    this.radius = Math.max(sorted[Math.min(m - 1, Math.floor(m * 0.97))] * 1.08, 120);
+    this.radius = Math.max(m ? sorted[Math.min(m - 1, Math.floor(m * 0.98))] * 1.06 : 0, agents, 120);
   }
 
   /* The free part of the screen, between the side columns. */
@@ -1439,7 +1615,7 @@ class Graph3D {
   /* ---- Frames ---- */
 
   invalidate() {
-    if (this.frameRequested || this.hidden) return;
+    if (this.frameRequested || this.hidden || this.destroyed) return;
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = 0; }
     this.frameRequested = true;
     requestAnimationFrame(this.frameCallback);
@@ -1454,7 +1630,7 @@ class Graph3D {
 
   frame(now) {
     this.frameRequested = false;
-    if (this.hidden || this.lost) return;
+    if (this.hidden || this.lost || this.destroyed) return;
     const dt = this.last ? Math.min((now - this.last) / 1000, 0.1) : 0;
     this.last = now;
     this.advance(now, dt);
@@ -1552,11 +1728,12 @@ class Graph3D {
     const fade = REDUCED_MOTION || !this.fadeStart ? 1 : Math.min((now - this.fadeStart) / 600, 1);
     const time = now / 1000;
 
-    // Lines: additive, fading with depth and length.
-    gl.blendFunc(gl.ONE, gl.ONE);
+    // Lines: blended over (many faint ones never add up to a white
+    // hairball), fading with depth and length.
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const lines = this.lineProgram;
     this.common(lines, fade);
-    gl.uniform1f(lines.u.uReach, this.radius * 0.9);
+    gl.uniform1f(lines.u.uReach, 190);
     this.attribute(lines, "aPos", this.buffers.linePos, 4, 4, 0);
     this.attribute(lines, "aColor", this.buffers.lineColor, 4, 4, 0);
     gl.drawArrays(gl.LINES, 0, this.linkA.length * 2);
@@ -1592,9 +1769,11 @@ class Graph3D {
       this.release(lines);
     }
 
-    // Nodes: glowing sprites, additive.
+    // Nodes: glowing sprites; the halo adds, the core covers the lines.
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const nodes = this.nodeProgram;
     this.common(nodes, fade);
+    gl.uniform1f(nodes.u.uMinPx, 9 * this.ratio);
     gl.uniform1f(nodes.u.uTime, time);
     gl.uniform1f(nodes.u.uBreath, REDUCED_MOTION ? 0 : 1);
     gl.activeTexture(gl.TEXTURE0);
@@ -1620,6 +1799,7 @@ class Graph3D {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.fx);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.fx.subarray(0, this.fxCount * 10));
       this.common(nodes, fade);
+      gl.uniform1f(nodes.u.uMinPx, 5 * this.ratio);
       gl.uniform1f(nodes.u.uBreath, 0);
       this.attribute(nodes, "aPos", this.buffers.fx, 3, 10, 0);
       this.attribute(nodes, "aColor", this.buffers.fx, 3, 10, 3);
@@ -1710,7 +1890,10 @@ class Graph3D {
       if (node.kind === "agent") element.style.color = node.color;
       element.hidden = true;
       this.labelLayer.prepend(element);
-      this.fixedLabels.push({ node, element, x: NaN, y: NaN, o: -1, shown: false });
+      // Roughly how wide it is set (12.5px sans for projects, 11px mono for
+      // agents), for keeping labels apart without measuring the page.
+      const width = node.label.length * (node.kind === "hub" ? 7 : 6.8) + 8;
+      this.fixedLabels.push({ node, element, x: NaN, y: NaN, o: -1, shown: false, picked: false, rank: 0, width });
     }
     for (const label of this.memoryLabels) label.node = null;
     this.memoryPickedAt = 0;
@@ -1744,25 +1927,26 @@ class Graph3D {
   placeLabels(now, fade) {
     const out = this.scratchLabel || (this.scratchLabel = new Float32Array(3));
     const unit = this.pixelsPerUnit();
+    // Which labels show is decided a few times a second (and at once after
+    // a hover or a filter), so that none of them overlap; in between they
+    // only follow their nodes.
+    if (now - this.memoryPickedAt > 150) {
+      this.memoryPickedAt = now;
+      this.pickLabels(unit);
+    }
     for (const label of this.fixedLabels) {
       const node = label.node;
-      if (node.kind === "hub" && !this._showLabels) { this.showLabel(label, false); continue; }
+      if (!label.picked) { this.showLabel(label, false); continue; }
       this.project(node.i, out);
       const w = out[2];
       if (w <= 0 || out[0] < -100 || out[0] > this.width + 100 || out[1] < -40 || out[1] > this.height + 40) {
         this.showLabel(label, false); continue;
       }
       const lit = this.nodeInfo[node.i * 4 + 2] > 0.2;
-      const r = (node.radius * unit) / w;
-      const y = node.kind === "hub" ? out[1] - r * 2 - 7 : out[1] + r * 1.9 + 5;
+      const r = this.labelRadius(node, unit, w);
+      const y = node.kind === "hub" ? out[1] - r - 5 : out[1] + r + 4;
       this.showLabel(label, true);
-      this.moveLabel(label, out[0], y, (lit ? 0.95 : 0.15) * this.fogAt(w) * fade);
-    }
-    // Memories: only the nearest, largest few, and only when close enough
-    // to read. Which ones is decided a few times a second.
-    if (now - this.memoryPickedAt > 150) {
-      this.memoryPickedAt = now;
-      this.pickMemoryLabels(unit);
+      this.moveLabel(label, out[0], y, (lit ? 0.95 : 0.3) * this.fogAt(w) * fade);
     }
     for (const label of this.memoryLabels) {
       const node = label.node;
@@ -1784,11 +1968,64 @@ class Graph3D {
     }
   }
 
-  pickMemoryLabels(unit) {
+  /* On-screen radius of a hub's ring or an agent's diamond, which its
+     label clears: the drawn size, or the sprite's least size. */
+  labelRadius(node, unit, w) {
+    const k = node.kind === "hub" ? 1.7 : 1.9;
+    return Math.max((node.radius * k * unit) / w, 4.5 * Math.sqrt((node.radius * 2.5) / 10));
+  }
+
+  /* Labels that do not overlap: agents first (their names show even with
+     labels off), then the projects in order of importance (the hovered or
+     selected one, the ones a filter keeps, then by size), then the nearest,
+     largest memories. A label is skipped where it would cover one placed
+     before it. */
+  pickLabels(unit) {
+    this.projectAll();
+    const boxes = this.labelBoxes || (this.labelBoxes = []);
+    boxes.length = 0;
+    const fits = (x0, y0, x1, y1) => {
+      for (let k = 0; k < boxes.length; k++) {
+        const b = boxes[k];
+        if (x0 < b[2] && b[0] < x1 && y0 < b[3] && b[1] < y1) return false;
+      }
+      boxes.push([x0, y0, x1, y1]);
+      return true;
+    };
+    const dimming = !!(this.hover || this._focus);
+    const near = this.hover || this._selected;
+    const nearHub = near ? (near.kind === "hub" ? near.key : near.hub || null) : null;
+    const order = this.labelOrder || (this.labelOrder = []);
+    order.length = 0;
+    for (const label of this.fixedLabels) {
+      label.picked = false;
+      const node = label.node, i = node.i;
+      if (node.kind === "hub" && !this._showLabels && node.key !== nearHub) continue;
+      const lit = this.nodeInfo[i * 4 + 2] > 0.2;
+      if (dimming && !lit && node.kind === "hub") continue;
+      const w = this.screen[i * 3 + 2], x = this.screen[i * 3], y = this.screen[i * 3 + 1];
+      if (w <= 0 || x < -60 || x > this.width + 60 || y < -20 || y > this.height + 20) continue;
+      label.rank = node.kind === "agent" ? 3e9 : (node.key === nearHub ? 2e9 : 0) + (lit && dimming ? 1e9 : 0) + (node.members || 0) * 1000 - w;
+      order.push(label);
+    }
+    order.sort((a, b) => b.rank - a.rank);
+    let hubsShown = 0;
+    for (const label of order) {
+      const node = label.node, i = node.i;
+      const x = this.screen[i * 3], y = this.screen[i * 3 + 1], r = this.labelRadius(node, unit, this.screen[i * 3 + 2]);
+      const half = label.width / 2;
+      if (node.kind === "hub") {
+        if (hubsShown >= 60) continue;
+        if (fits(x - half, y - r - 21, x + half, y - r - 3)) { label.picked = true; hubsShown++; }
+      } else if (fits(x - half, y + r + 2, x + half, y + r + 19)) {
+        label.picked = true;
+      }
+    }
+    // Memories: only the nearest, largest few, and only when close enough
+    // to read.
     const chosen = this.chosenScratch || (this.chosenScratch = []);
     chosen.length = 0;
     if (this._showLabels) {
-      this.projectAll();
       for (let i = 0; i < this.count; i++) {
         const node = this.nodes[i];
         if (node.kind !== "neuron" || !node.label || this.nodeInfo[i * 4 + 2] < 0.2) continue;
@@ -1801,12 +2038,16 @@ class Graph3D {
       }
       chosen.sort((a, b) => b.labelSize - a.labelSize);
     }
-    for (let k = 0; k < this.memoryLabels.length; k++) {
-      const label = this.memoryLabels[k], node = chosen[k] || null;
-      if (label.node === node) continue;
-      label.node = node;
-      if (node) label.element.textContent = node.label.length > 34 ? node.label.slice(0, 33) + "…" : node.label;
+    let k = 0;
+    for (const node of chosen) {
+      if (k >= this.memoryLabels.length) break;
+      const text = node.label.length > 34 ? node.label.slice(0, 33) + "…" : node.label;
+      const half = text.length * 3 + 4, x = this.screen[node.i * 3], y = this.screen[node.i * 3 + 1] + node.labelSize + 5;
+      if (!fits(x - half, y, x + half, y + 15)) continue;
+      const label = this.memoryLabels[k++];
+      if (label.node !== node) { label.node = node; label.element.textContent = text; }
     }
+    for (; k < this.memoryLabels.length; k++) this.memoryLabels[k].node = null;
   }
 
   /* ---- Pointer ---- */
@@ -1938,10 +2179,10 @@ class Graph3D {
   }
 }
 
-/* WebGL when the browser has it, the flat canvas renderer otherwise (or
-   with ?graph=2d), so the page always works. */
-function createGraph(canvas) {
-  if (new URLSearchParams(location.search).get("graph") !== "2d") {
+/* The 3D view (WebGL) unless 2D is asked for, and the flat canvas view
+   whenever WebGL is not there, so the page always works. */
+function createGraph(canvas, mode) {
+  if (mode !== "2d") {
     try {
       return new Graph3D(canvas);
     } catch (error) {
@@ -2097,8 +2338,65 @@ window.addEventListener("resize", drawStars);
 
 /* ---------- App ---------- */
 
-const graph = createGraph($("graph"));
-if (graph.mode !== "2d") $("graph-hint").textContent = "drag to turn · shift-drag to move · scroll to zoom";
+// 3D or 2D: /admin?graph=2d (or 3d) asks for one, otherwise the last choice
+// made with the button in this browser, otherwise 3D.
+const GRAPH_MODE_KEY = "lore.graph.mode";
+function wantedGraphMode() {
+  const asked = new URLSearchParams(location.search).get("graph");
+  if (asked === "2d" || asked === "3d") return asked;
+  let stored = null;
+  try { stored = localStorage.getItem(GRAPH_MODE_KEY); } catch { /* private mode */ }
+  return stored === "2d" ? "2d" : "3d";
+}
+let graph = createGraph($("graph"), wantedGraphMode());
+
+function showGraphMode() {
+  const flat = graph.mode === "2d";
+  $("graph-hint").textContent = flat ? "scroll to zoom · drag to move" : "drag to turn · shift-drag to move · scroll to zoom";
+  const button = $("graph-mode");
+  button.textContent = flat ? "Show 3D" : "Show 2D";
+  button.setAttribute("aria-pressed", String(flat));
+  button.title = flat ? "Show the memory graph in 3D" : "Show the memory graph flat, in 2D";
+}
+showGraphMode();
+
+/* Swaps the 3D view for the 2D one or back, carrying over what the page set
+   on it (labels, the side columns, the hover and click handlers, a filter,
+   the open entry, agents at work) and the data. */
+function switchGraph(mode, remember) {
+  const old = graph;
+  if ((old.mode === "2d") === (mode === "2d")) return;
+  const canvas = $("graph"), fresh = canvas.cloneNode(false);
+  canvas.replaceWith(fresh);
+  old.destroy();
+  graph = createGraph(fresh, mode);
+  graph.onCamera = old.onCamera; graph.onHover = old.onHover; graph.onSelect = old.onSelect;
+  graph.showLabels = old.showLabels;
+  graph.feedHidden = old.feedHidden;
+  graph.chrome = old.chrome;
+  if (state.decorative) {
+    const fake = decorativeGraph();
+    graph.setData(fake.nodes, fake.links);
+  } else if (state.brain) {
+    const { nodes, links } = toGraph(state.brain, state.colors, state.counts, state.agents);
+    graph.setData(nodes, links);
+  }
+  for (const [project, work] of old.working) {
+    graph.work(project, { agent: work.agent, run_id: work.run_id, avatar: work.avatar, color: work.color });
+  }
+  if (old.working.size) for (const work of old.working.values()) if (work.image) work.image.remove();
+  applyFocus();
+  if (old.selected && !$("detail").hidden) graph.selected = graph.byId.get(old.selected.key) || null;
+  $("tooltip").hidden = true;
+  if (remember) {
+    try { localStorage.setItem(GRAPH_MODE_KEY, graph.mode === "2d" ? "2d" : "3d"); } catch { /* private mode */ }
+    // The address no longer asks for a view the button has changed.
+    const url = new URL(location.href);
+    if (url.searchParams.has("graph")) { url.searchParams.delete("graph"); history.replaceState(history.state, "", url); }
+  }
+  showGraphMode();
+}
+$("graph-mode").addEventListener("click", () => switchGraph(graph.mode === "2d" ? "3d" : "2d", true));
 
 // Project and memory labels are off until the owner shows them; the choice is
 // remembered per browser. (The key changed when the default became "off", so
