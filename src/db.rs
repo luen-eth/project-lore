@@ -395,10 +395,24 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// server vault (`servers`, `server_access`, `server_commands`) and the
 /// file vault (`vault_files`, `vault_file_versions`, `vault_file_agents`,
 /// `vault_links`, `vault_log`, `task_vault_files`); an older binary
-/// ignores them. 12: `entries.embedding_next` and `files.embedding_next`,
-/// the vectors of the model a runtime switch moves to (NULL outside a
-/// switch); an older binary ignores them.
-pub const SCHEMA_VERSION: i64 = 12;
+/// ignores them. 12: reserved for the shared browser branch. 13: reserved
+/// for brokered database access. 14: `entries.embedding_next` and
+/// `files.embedding_next`, the vectors of the model a runtime switch moves
+/// to (NULL outside a switch; see `EMBEDDING_SWITCH_SCHEMA_VERSION`); an
+/// older binary ignores them.
+pub const SCHEMA_VERSION: i64 = EMBEDDING_SWITCH_SCHEMA_VERSION;
+
+/// The schema version that adds the embedding switch's columns.
+pub const EMBEDDING_SWITCH_SCHEMA_VERSION: i64 = 14;
+
+/// The embedding switch's columns: the next model's vectors while a switch
+/// runs. Added whenever missing, whatever version the database records
+/// (11, 12, 13 or a later build's), so the step is additive, idempotent and
+/// independent of the migrations before it.
+const EMBEDDING_SWITCH_COLUMNS: &[(&str, &str, &str)] = &[
+    ("entries", "embedding_next", "BLOB"),
+    ("files", "embedding_next", "BLOB"),
+];
 
 /// Columns every database lore ever created has in `entries`: a full
 /// backup without them is not a lore database.
@@ -429,9 +443,6 @@ const SNAPSHOTS_KEPT: usize = 3;
 
 /// Columns added after the first release, as (table, name, definition).
 const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
-    // The next model's vectors while an embedding model switch runs.
-    ("entries", "embedding_next", "BLOB"),
-    ("files", "embedding_next", "BLOB"),
     ("entries", "path", "TEXT NOT NULL DEFAULT ''"),
     ("entries", "repo", "TEXT NOT NULL DEFAULT ''"),
     ("entries", "commit_hash", "TEXT NOT NULL DEFAULT ''"),
@@ -5128,6 +5139,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(signin::SCHEMA)?;
     conn.execute_batch(vaults::SCHEMA)?;
     add_missing_columns(conn)?;
+    add_columns(conn, EMBEDDING_SWITCH_COLUMNS)?;
     migrate_fts(conn)?;
     // A database from before the registry: every agent it has seen gets a
     // registry row, once, so it can have an avatar and be disabled.
@@ -5580,7 +5592,12 @@ fn refuse_taken(
 
 /// Adds columns introduced after a database was first created.
 fn add_missing_columns(conn: &Connection) -> Result<()> {
-    for (table, name, definition) in ADDED_COLUMNS {
+    add_columns(conn, ADDED_COLUMNS)
+}
+
+/// Adds each `(table, column, definition)` the table does not have yet.
+fn add_columns(conn: &Connection, columns: &[(&str, &str, &str)]) -> Result<()> {
+    for (table, name, definition) in columns {
         let existing: Vec<String> = conn
             .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?
             .query_map([], |row| row.get(0))?
@@ -7234,6 +7251,50 @@ mod tests {
             Some("e5-small")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The embedding switch's columns are added to a database at any
+    /// earlier schema (11, or 12 / 13 from the branches merged alongside),
+    /// and opening it again changes nothing.
+    #[test]
+    fn the_embedding_switch_columns_arrive_from_any_earlier_schema() {
+        for from in [11, 12, 13] {
+            let dir = std::env::temp_dir().join(format!(
+                "lore-db-switch-schema-{from}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let path = dir.join("lore.db");
+            let db = Db::open(&path).unwrap();
+            db.lock()
+                .execute_batch(&format!(
+                    "ALTER TABLE entries DROP COLUMN embedding_next;
+                     ALTER TABLE files DROP COLUMN embedding_next;
+                     UPDATE meta SET value = '{from}' WHERE key = 'schema_version';"
+                ))
+                .unwrap();
+            drop(db);
+            for _ in 0..2 {
+                let db = Db::open(&path).unwrap();
+                let conn = db.lock();
+                assert_eq!(schema_version(&conn).unwrap(), 14);
+                for table in ["entries", "files"] {
+                    let has: bool = conn
+                        .query_row(
+                            &format!(
+                                "SELECT COUNT(*) = 1 FROM pragma_table_info('{table}')
+                                 WHERE name = 'embedding_next'"
+                            ),
+                            [],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    assert!(has, "{table} after schema {from}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert_eq!(SCHEMA_VERSION, EMBEDDING_SWITCH_SCHEMA_VERSION);
     }
 
     #[test]
