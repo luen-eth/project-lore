@@ -1034,6 +1034,54 @@ graph as diamonds.
 
 ![An agent searching: beams run from the agent to the entries it found](docs/live.jpg)
 
+**The layout (Bento).** A top bar holds the views (**Overview**, **Memories**,
+**Graph**, **Projects**, **Board**), the **Agents** menu, the search (Ctrl+K or ⌘K
+focuses it; Enter lists the matches under Memories), a bell and the settings gear.
+Overview is a grid of cards, each filled from what the page already loads:
+
+- **System stats**: memories, links, projects, agents active (seen in the last five
+  minutes), open tasks and open sessions, and the five **recent projects**: each
+  project's latest sign of life (its newest memory, an action in the feed or a
+  session's last activity) with the agent that did it;
+- **Server**: the CPU, RAM and disk widget described below, with a health pill
+  (healthy while all three are under 75%, busy from 75%, critical from 90%);
+- **Memory graph**: the graph, its node and link counts, the seven largest projects
+  by share of the memories shown (click one to isolate it) and the controls (fit,
+  zoom, labels, and 3D/2D in Engine mode); the expand button or Graph shows it full
+  size;
+- **Live activity**: the live feed as a timeline;
+- **Agents**: every agent with its state (working: a built-in run in progress; active:
+  seen in the last five minutes; signed in: a built-in agent signed in to its CLI;
+  session open; idle) and a menu (open its terminal, show its memories, its card);
+- **Board**: open, in progress (claimed) and done tasks; the box marks a task done
+  with the write permission, + opens the add-task form;
+- **Files and notes**: the newest project files and notes, with New note and Upload
+  files (the write permission).
+
+Projects shows the projects list (renaming included), the sessions, the connected
+models and the last 30 days. The **Agents** menu lists the built-in agents and opens
+their terminal (the windows float above the page, movable and resizable as before)
+and opens the Agents panel. The **bell** counts board messages no agent has read
+yet and handoff notes still waiting for a session; it opens Board → Messages. The
+**settings gear** holds the graph mode and every other section (To-do, Notes, Files,
+Integrations, Servers, Vault, Profile and rules, Users, Backup and restore, Sign
+out), each shown with the same permissions as before. On a phone the cards stack
+in one column and the tab bar reads Overview, Projects, Activity, Board, Files and
+More (with Memories, the graph full size, the Agents menu and the graph mode).
+
+**Graph mode** (settings gear → Memory graph, remembered per browser as
+`lore.graph.style`): **Galaxy**, the default, is a calm flat map (`galaxy.js`, a 2D
+canvas): small glowing rings coloured by project, a soft core under every larger
+cluster, every link as a thin coloured line, the agents on the rim with their names
+and a fan of lines to the memories they wrote; hovering shows the memory, a click
+opens it. Its layout is the engine's own 2D layout (`graph-worker.js`), and it draws
+only when something changes. **Engine** is the WebGL view described below, drawn in
+the card. In both, links are drawn with normal alpha blending, never additive, so a
+dense web stays a web of distinct lines; the engine's link alphas are in
+`LINK_VISIBILITY` at the top of `assets/admin.js`, the galaxy's in `LOOK` at the top
+of `assets/galaxy.js`. `/admin?graph=3d` or `?graph=2d` opens the engine for that
+visit.
+
 **While it loads** (a reload, a sign-in) the page shows the lore mark with "Loading
 memories…" over the graph, a dash in every counter and grey rows in the lists and in
 Live activity, never zeros: the first numbers shown are the real ones, and an empty
@@ -1058,16 +1106,11 @@ nothing needs a reload:
 - **Open sessions**, **Open tasks** and **Files** in the stats row count the chats
   live right now, the tasks nobody has claimed yet and the files kept.
 
-On a wide screen **Hide activity** (above *Show labels*) hides the Live activity
-column and gives its room to the graph; **Show activity** brings it back. Like the
-labels, the choice is remembered per browser (`lore.feed.hidden` in local storage).
-On narrower screens the **Activity** button in the top bar opens the column as
-before, and the phone layout is unchanged. With the `agents` permission and built-in
-agents, a terminal icon in the column's head (and beside **Hide activity**) opens a
+Live activity is a card of the overview (on a phone, the Activity tab). With the
+`agents` permission and built-in agents, a terminal icon in its head opens a
 built-in agent's terminal; see [Terminal](#terminal).
 
-**Server resources.** A small glass panel in the bottom right corner (left of Live
-activity; above the tab bar on a phone) shows the machine lore runs on, live: three
+**Server resources.** The Server card shows the machine lore runs on, live: three
 bars for **CPU**, **RAM** and **Disk** with their percentages, shading from green
 through amber to red as they fill, and a sparkline of CPU over the last two minutes.
 Click the bars for the details: the 1, 5 and 15 minute load averages and the number of
