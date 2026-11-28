@@ -948,9 +948,10 @@ impl Guard {
     }
 }
 
-/// Every credential stored in the vault, decrypted: each service's and the
-/// mailbox password. A row the key cannot open is skipped. Read once per
-/// call and dropped with it; never logged.
+/// Every credential stored in the vault, decrypted: each service's, the
+/// mailbox password, and every server key (see
+/// `servers::stored_key_secrets`). A row the key cannot open is skipped.
+/// Read once per call and dropped with it; never logged.
 pub fn stored_secrets(db: &Db, key: &VaultKey) -> anyhow::Result<Vec<Secret>> {
     let mut secrets = Vec::new();
     for provider in ALL {
@@ -966,6 +967,8 @@ pub fn stored_secrets(db: &Db, key: &VaultKey) -> anyhow::Result<Vec<Secret>> {
     {
         secrets.push(password);
     }
+    // Every stored server key, as its PEM and each of its lines.
+    secrets.extend(crate::servers::stored_key_secrets(db, key)?);
     Ok(secrets)
 }
 

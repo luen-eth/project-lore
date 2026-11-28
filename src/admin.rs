@@ -21,6 +21,7 @@ mod builtin;
 mod factors;
 mod notes;
 mod security;
+mod servers;
 mod stats;
 
 pub use binding::IpBind;
@@ -470,6 +471,10 @@ const FRESH_ROUTES: &[(&str, &str)] = &[
     // Adding or deleting a user changes who can sign in.
     ("POST", "/admin/api/users"),
     ("DELETE", "/admin/api/users/{id}"),
+    // The server vault: storing a server key, and giving an agent a shell.
+    ("POST", "/admin/api/servers"),
+    ("PUT", "/admin/api/servers/{id}/key"),
+    ("PUT", "/admin/api/servers/{id}/access"),
 ];
 
 /// Whether a passkey relying-party id may be used on `host`: equal to it,
@@ -504,6 +509,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
         .iter()
         .chain(builtin::ROUTES)
         .chain(stats::ROUTES)
+        .chain(servers::ROUTES)
         .find(|(m, path, _)| *m == method && *path == pattern)
         .map(|(_, _, access)| *access)
 }
@@ -593,6 +599,8 @@ pub struct Admin {
     sign_in: SignInOptions,
     /// The server-stats sampler, running while a page listens.
     stats: crate::stats::Stats,
+    /// The server vault's limits, address rule and slots.
+    server_vault: Arc<crate::servers::ServerVault>,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -671,6 +679,7 @@ impl Admin {
             terminal_recheck: TERMINAL_RECHECK,
             sign_in: SignInOptions::default(),
             stats,
+            server_vault: Arc::default(),
         }
     }
 
@@ -695,6 +704,13 @@ impl Admin {
     #[cfg(test)]
     fn with_recaptcha_verify_url(mut self, url: &str) -> Self {
         self.recaptcha_verify_url = url.into();
+        self
+    }
+
+    /// Shares the server vault's limits, address rule and slots with the
+    /// MCP tools.
+    pub fn with_server_vault(mut self, vault: Arc<crate::servers::ServerVault>) -> Self {
+        self.server_vault = vault;
         self
     }
 
@@ -1122,6 +1138,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         )
         .merge(builtin::routes())
         .merge(stats::routes())
+        .merge(servers::routes())
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(admin.clone(), guard))
         // Before the guard: a cross-site write is refused whoever sent it.

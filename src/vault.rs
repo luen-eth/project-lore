@@ -19,14 +19,8 @@ const NONCE_LEN: usize = 24;
 pub struct Secret(String);
 
 impl Secret {
-    /// Wraps a credential that was just decrypted.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "decryption builds one directly; only the tests spell one out"
-        )
-    )]
+    /// Wraps a credential that was just decrypted, or a form of one (the
+    /// lines of a stored server key).
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }

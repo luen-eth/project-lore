@@ -16,6 +16,7 @@ mod packscan;
 mod runner;
 mod runscope;
 mod server;
+mod servers;
 mod shutdown;
 mod ssh;
 mod stats;
@@ -240,6 +241,14 @@ async fn run() -> Result<()> {
         guard.clone(),
     );
 
+    // The server vault: its limits (LORE_SSH_*), the address rule and the
+    // slots, shared by the page and the tools.
+    let server_vault = Arc::new(servers::ServerVault::new(servers::SshConfig::from_env()?));
+    match (vault.is_some(), db.server_count()) {
+        (true, Ok(count)) => tracing::info!("server vault enabled ({count} servers)"),
+        (false, _) => tracing::info!("server and file vaults disabled (LORE_VAULT_KEY not set)"),
+        (_, Err(error)) => tracing::warn!(%error, "counting the servers failed"),
+    }
     let admin = match admin_password()? {
         Some(password) => {
             let viewer_password = viewer_password(&password)?;
@@ -267,7 +276,8 @@ async fn run() -> Result<()> {
                     vault.clone(),
                     guard.clone(),
                 )
-                .with_sign_in(sign_in),
+                .with_sign_in(sign_in)
+                .with_server_vault(server_vault.clone()),
             )
         }
         None => {
@@ -343,6 +353,37 @@ async fn run() -> Result<()> {
             );
         }
         runner_listener = Some((listeners, hub.clone().router()));
+    }
+    // SSH never reaches the agent networks (nor the configured agent
+    // subnets, when lore's environment names them).
+    {
+        let mut ranges = builtin::agent_networks(&agent_addresses);
+        for (name, value) in std::env::vars() {
+            if name.starts_with("LORE_AGENT_SUBNET_")
+                && let Some(cidr) = auth::Cidr::parse(value.trim())
+            {
+                ranges.push(cidr);
+            }
+        }
+        server_vault.deny_also(&ranges);
+    }
+    // The command log: pruned at start-up and once a day when
+    // LORE_SSH_LOG_DAYS is set (0, the default, keeps every row).
+    if server_vault.config.log_days > 0 {
+        let db = db.clone();
+        let days = server_vault.config.log_days;
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+            loop {
+                every.tick().await;
+                let db = db.clone();
+                match tokio::task::spawn_blocking(move || db.prune_server_commands(days)).await {
+                    Ok(Ok(0)) => {}
+                    Ok(Ok(removed)) => tracing::info!(removed, "pruned the SSH command log"),
+                    other => tracing::warn!(?other, "pruning the SSH command log failed"),
+                }
+            }
+        });
     }
     let trusted_proxies = auth::parse_trusted_proxies(&env_or("LORE_TRUSTED_PROXIES", ""))?;
     let trusted_hosts = auth::parse_trusted_proxy_hosts(&env_or("LORE_TRUSTED_PROXY_HOSTS", ""))?;
