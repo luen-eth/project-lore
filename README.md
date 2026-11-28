@@ -1084,7 +1084,59 @@ the page asks the user to confirm.
 `role` (`admin` when the user holds every permission, else `viewer`); also
 `second_factor_pending` (`{methods, username}` while a right password waits for its
 second step), `passkey_sign_in` (whether passkeys work at this address),
-`break_glass`, `methods` (how this session signed in) and `fresh_for` (seconds).
+`break_glass`, `methods` (how this session signed in) and `fresh_for` (seconds),
+and `signed_out: "address"` when the cookie it carries names a session lore ended
+because it was used from another address (see below).
+
+### Sessions are bound to the address they were signed in from
+
+A session (the `lore_session` cookie, 12 hours, kept in lore's memory only, so a
+restart signs everyone out) remembers the client address it was signed in from,
+whichever way: password, password and second step, passkey, the OAuth consent page,
+break-glass. The address is the one the rate limits and the sign-in log use: the
+last `X-Forwarded-For` hop when the peer is a trusted reverse proxy
+(`LORE_TRUST_PROXY`, `LORE_TRUSTED_PROXIES`, `LORE_TRUSTED_PROXY_HOSTS`), else the
+peer; an IPv4-mapped IPv6 address counts as the IPv4 one.
+
+Every request that carries the cookie (every `/admin/api` route, the event stream,
+the terminal's WebSocket upgrade, the consent page's calls, also `GET
+/admin/api/session`) is compared with it before anything reads the session. When it
+comes from another address, lore **ends the session at once**, on the server, so the
+cookie is useless afterwards from the first address too; answers as if signed out
+(`401` with `"signed_out": "address"`; an open terminal of that session closes at its
+next check, within 30 seconds); writes `session.ip_mismatch` to the sign-in log with
+the account, the new address and both addresses in the detail; and the sign-in page
+says *You were signed out because your session was used from another address*. Sign
+in again; with a passkey that is one touch. A stolen cookie therefore works only from
+the address it was stolen from.
+
+`LORE_SESSION_IP_BIND` chooses how strict:
+
+- `exact` (default): the very same address. A phone moving between Wi-Fi and mobile
+  data, a mobile network that changes the address, or an IPv6 privacy address that
+  rotates signs you out.
+- `prefix`: the same /24 for IPv4, the same /64 for IPv6: survives privacy addresses
+  and most carrier address changes within one network, at the price of accepting a
+  stolen cookie from a neighbour in the same range. Another address family (IPv4 then
+  IPv6) is another address.
+- `off`: not bound.
+
+**When lore cannot tell the address** (the peer is the reverse proxy named in
+`LORE_TRUSTED_PROXIES` / `LORE_TRUSTED_PROXY_HOSTS` and it sent no
+`X-Forwarded-For`, so its own address would stand for everyone), that is never taken
+as a match: the request is answered as signed out (`503` with `"address_unknown":
+true` from the API, `authenticated: false` from `GET /admin/api/session`) and a new
+sign-in is refused with a sentence naming the fix, but **the session is not ended**
+and no `session.ip_mismatch` is written. Ending it would let a misconfigured proxy end
+every session on every request; keeping it costs nothing, because such a request is
+not served either way, and a stolen cookie gains nothing from it. Signing out still
+works. A warning is logged at most once a minute; fix the proxy, or set
+`LORE_SESSION_IP_BIND=off`. Without a proxy list (`LORE_TRUST_PROXY=on` alone), a peer
+that sends no `X-Forwarded-For` is taken as the client, as everywhere else in lore.
+
+Only these cookie sessions are bound. MCP bearer tokens (`LORE_TOKENS`), OAuth
+access and refresh tokens, built-in agents' run tokens and the runner listener are
+not: agents legitimately call from many addresses.
 
 ### Passkeys and two-step sign-in
 
@@ -1166,7 +1218,8 @@ The sign-in log (`auth_events`, full backup only) records every sign-in, refusal
 limit, re-authentication and change of a password or second step, with the address;
 never a password, code or key. It keeps two budgets of 5000 rows each: what anyone
 can cause without an account (refused passwords, passkeys and codes, limits, pending
-sign-ins) and everything else (sign-ins, break-glass, password and second-step
+sign-ins) and everything else (sign-ins, break-glass, `session.ip_mismatch` (a
+session ended because it was used from another address), password and second-step
 changes, resets), so a flood of refused requests cannot erase the record of a
 break-glass sign-in. A limit's refusals are logged once per 15 minutes per address
 and account. Changes also appear in the
@@ -2833,6 +2886,7 @@ only ask less, never more, than before.
 | `LORE_TOOL_STATUS_LANG` | `tr` | Language of the status texts ChatGPT shows while a tool runs (see *Connecting a chat web app*): `tr`, `en` or `off`. Anything else logs a warning and uses `tr`. Read at start-up. |
 | `LORE_SESSION_IDLE_HOURS` | `12` | Hours without activity after which an open session is closed. Whole number between 1 and 720. |
 | `LORE_ALLOWED_HOSTS` | any | Hostnames accepted in the `Host` header. Passkeys are bound to the host they were made at. |
+| `LORE_SESSION_IP_BIND` | `exact` | How an admin session is bound to the address it was signed in from (*Sessions are bound to the address they were signed in from*): `exact` (the same address; a phone switching networks or a rotating IPv6 privacy address signs you out, passkey sign-in makes that quick), `prefix` (the same /24 for IPv4, /64 for IPv6) or `off`. Anything else logs a warning and uses `exact`. Bearer, OAuth and agent tokens are never bound. |
 | `LORE_TRUST_PROXY` | `on` in Docker | Read the client address from `X-Forwarded-For`. Turn off if the port is exposed directly. |
 | `LORE_TRUSTED_PROXIES` | | With `LORE_TRUST_PROXY=on`: the peers whose `X-Forwarded-For` is believed, as address ranges, comma separated (`10.0.1.7/32`, `127.0.0.1`): your reverse proxy's own address. On Dokploy prefer `LORE_TRUSTED_PROXY_HOSTS`: Traefik's address on `dokploy-network` changes when its container restarts, and a fixed `/32` then either locks every client into one rate-limit counter or, once another container gets the old address, believes that container (see *Moving a single-container install to compose*, step 6). Never the subnet of `dokploy-network`, which every Dokploy application shares. Without this and `LORE_TRUSTED_PROXY_HOSTS`: any peer, as before; with built-in agents, any private or loopback peer (and a warning at start-up). Never the agent networks, and never on the runner listener. |
 | `LORE_TRUSTED_PROXY_HOSTS` | | With `LORE_TRUST_PROXY=on`: host names of your reverse proxy, comma separated (on Dokploy `dokploy-traefik`). Resolved through the system resolver at start-up and every 30 seconds; the addresses they resolve to now are trusted in addition to `LORE_TRUSTED_PROXIES`. A name must resolve to one address per family: an answer with two (another container added the name as a network alias) never adds an address, keeps the one already trusted only while it is still answered, and else trusts nothing for the name. A new single address replaces the old one at once; a name that stops resolving keeps its last address for 90 seconds; one that does not resolve at start-up is a warning. Changes are logged at info level. Never the agent networks, and never on the runner listener. |
@@ -2976,7 +3030,8 @@ much lighter, and accept weaker matching on meaning, or `LORE_EMBEDDINGS=off` fo
   backup import and restore, the profile and rules, the board, adding and
   deleting files, the integrations, the agents and the users, and approving an
   agent on the OAuth consent page, each of which needs a signed-in
-  session (a `SameSite=Strict` cookie) holding the route's permission. It is served with a strict Content-Security-Policy and uses no third-party
+  session (a `SameSite=Strict` cookie, bound to the address it was signed in from:
+  `LORE_SESSION_IP_BIND`) holding the route's permission. It is served with a strict Content-Security-Policy and uses no third-party
   scripts apart from reCAPTCHA on the sign-in form. JSON bodies are limited to 64 KB,
   except a file upload (4 MiB, room for a 2 MiB file as base64).
 - **Kept files** are never rendered by the admin view: their text is shown as plain
