@@ -2360,7 +2360,12 @@ need. `accounts.google.com` is not: only the owner's browser opens the sign-in
 link. Its auto-updater's host
 (`antigravity-cli-auto-updater-974169037036.us-central1.run.app`) is not on the
 list, and the runner sets `AGY_CLI_DISABLE_AUTO_UPDATE=1`, so the CLI stays the
-pinned one; its telemetry host (`play.googleapis.com`) is refused. Codex is
+pinned one; its telemetry host (`play.googleapis.com`) is refused. In the agent
+image on an internal network behind the proxy, with no sign-in, `agy -p`, `agy
+models` and the interface's sign-in screen asked the proxy for
+`play.googleapis.com` only (refused), and the interface still showed its sign-in
+link; with `AGY_CLI_DISABLE_AUTO_UPDATE=1` it made no update check (no `updater`
+directory, no `last_check.timestamp` in its home). Codex is
 expected to honour the same variables but was not checked here. If a CLI does not, `Check` and the first run fail with a
 connection error, and the proxy's log shows nothing for it; the fallback is to give
 that agent a non-internal network as well, losing the egress restriction for it.
