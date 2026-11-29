@@ -498,7 +498,7 @@ class FlatGraph {
     this.pointer = { down: false, moved: false, node: null, x: 0, y: 0 };
     this.touched = false;
     this.chrome = false; // true while the side columns cover the edges
-    this.showLabels = true;
+    this.showLabels = false;
     this.feedHidden = false;
     this.ready = true;
     this.generation = 0;
@@ -1288,7 +1288,7 @@ class Graph3D {
     this.hover = null;
     this._selected = null;
     this._focus = null;
-    this._showLabels = true;
+    this._showLabels = false;
     this._feedHidden = false;
     this._chrome = false;
     this.onCamera = () => {};
@@ -2741,9 +2741,8 @@ function switchGraph(mode, remember) {
 }
 $("graph-mode").addEventListener("click", () => switchGraph(graph.mode === "2d" ? "3d" : "2d", true));
 
-// Project and agent names show, as on the classic page, until the owner
-// hides them; the choice is remembered per browser (a new key, so the old
-// "off" default does not carry over).
+// Project and agent names are hidden by default; the owner can show them and
+// the choice is remembered per browser.
 const LABELS_KEY = "lore.graph.labels.v3";
 function setLabels(show, remember) {
   graph.showLabels = show;
@@ -2755,7 +2754,7 @@ function setLabels(show, remember) {
 {
   let stored = null;
   try { stored = localStorage.getItem(LABELS_KEY); } catch { /* private mode */ }
-  setLabels(stored !== "0", false);
+  setLabels(stored === "1", false);
 }
 $("labels-toggle").addEventListener("click", () => setLabels(!graph.showLabels, true));
 
