@@ -1708,11 +1708,17 @@ fn parse_gemini(event: &Value) -> Parsed {
                     text(&init["permission_mode"])
                 ),
             ));
-            // lore is required for a run, as for Claude Code: without one
-            // of its tools listed the run ends at once.
+            // Unlike Claude Code's, agy's `init` shape (whether it lists
+            // tools, and how MCP tools are named) has not been seen in a
+            // real authenticated run yet, so a missing lore is a warning
+            // here, not the end of the run; tighten this once it has.
             if lore == 0 {
-                parsed.fatal =
-                    Some("lore's MCP server is required and none of its tools is listed".into());
+                parsed.lines.push((
+                    "lore".into(),
+                    "warning: none of lore's tools is listed at start-up; if lore's MCP \
+                     server did not load, the run cannot report back"
+                        .into(),
+                ));
             }
         }
         Some("step_update") => {
@@ -2866,12 +2872,19 @@ echo '{"event":"result","result":{"conversation_id":"c1","status":"ERROR","error
         );
         assert_eq!(init.session, None);
         assert!(init.fatal.is_none());
-        // Without one of lore's tools the run ends, as Claude's does.
+        // Without one of lore's tools the run goes on with a warning (agy's
+        // MCP tool names are not confirmed by a real run yet).
         let no_lore = parse_event(
             Kind::Gemini,
             r#"{"event":"init","conversation_id":"c3b6","init":{"cwd":"/w","tools":["run_command"],"permission_mode":"always-proceed"}}"#,
         );
-        assert!(no_lore.fatal.is_some());
+        assert!(no_lore.fatal.is_none());
+        assert!(
+            no_lore
+                .lines
+                .iter()
+                .any(|(_, line)| line.starts_with("warning: none of lore's tools"))
+        );
         assert_eq!(
             init.lines[0].1,
             "session started · model the CLI's default · 3 tools, 1 of lore's listed · \
