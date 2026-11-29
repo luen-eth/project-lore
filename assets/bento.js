@@ -225,6 +225,12 @@
   new MutationObserver(syncLabels).observe($("labels-toggle"), { attributes: true, attributeFilter: ["aria-pressed"] });
   syncLabels();
   $("graph-center").addEventListener("click", fitGraph);
+  // The graph floats on the page (no card frame, no heading): the labels
+  // and full-size buttons join the graph controls beside it.
+  {
+    const zoom = document.querySelector(".graph-controls .zoom");
+    for (const id of ["graph-labels", "graph-full"]) if ($(id)) zoom.before($(id));
+  }
   $("graph-zoom-in").addEventListener("click", () => zoomEngine(1.25));
   $("graph-zoom-out").addEventListener("click", () => zoomEngine(0.8));
   useStyle(graphStyle(), false);
@@ -312,7 +318,9 @@
   const scrim = el("div", "panel-scrim");
   scrim.hidden = true;
   app.append(scrim);
-  const POPUPS = "#app > .board, #app > .profile, #app > .backup";
+  // Files and the file vault are pages, like Memories: no scrim, no ×.
+  for (const id of ["files", "vault"]) if ($(id)) $(id).classList.add("as-page");
+  const POPUPS = "#app > .board:not(.as-page), #app > .profile, #app > .backup";
   function syncScrim() {
     const hide = isPhone() || ![...document.querySelectorAll(POPUPS)].some((node) => !node.hidden);
     if (scrim.hidden !== hide) scrim.hidden = hide;
@@ -340,7 +348,7 @@
   scrim.addEventListener("click", closePopups);
   function closePopups() {
     for (const name of ["closeBoard", "closeFiles", "closeIntegrations", "closeUsers", "closeAgentsPanel", "closeNotes", "closeTodo",
-      "closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel"]) {
+      "closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeSearchModelPanel"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* the next one */ }
     }
     for (const name of ["backup", "profile"]) {
@@ -477,17 +485,57 @@
   window.addEventListener("load", adoptBrowser);
   new MutationObserver(() => { adoptBrowser(); placeSearchModel(); }).observe(menus.settings.menu, { childList: true });
 
-  /* The search model (embeddings) lives in the Backup panel (app.js); the
-     Settings menu offers it next to Servers, Vault and Databases, with the
-     Backup panel's own gate (shown only when Backup and restore is). */
+  /* The search model (embeddings) has a panel of its own: its heading,
+     note, status and model list move out of the Backup panel (app.js keeps
+     filling them by id). The Settings menu offers it next to Servers, Vault
+     and Databases, with the Backup panel's gate (an admin's). */
+  const searchPanel = el("div", "board search-model-panel");
+  searchPanel.id = "search-model";
+  searchPanel.hidden = true;
+  {
+    const head = el("div", "board-head");
+    head.append(el("h2", "", "Search model"));
+    searchPanel.append(head);
+    const status = $("embedding-status");
+    const note = status && status.previousElementSibling;
+    const title = note && note.previousElementSibling;
+    if (title && title.tagName === "H4") title.remove();
+    for (const node of [note, status, $("embedding-models")]) if (node) searchPanel.append(node);
+    app.append(searchPanel);
+  }
+  function closeSearchModel() { searchPanel.hidden = true; searchModelButton().setAttribute("aria-expanded", "false"); }
+  function openSearchModel() {
+    for (const [name, destination] of Object.entries(DESTINATIONS)) {
+      if (name !== "searchmodel" && destination.shown()) destination.close();
+    }
+    for (const name of ["closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeNotes", "closeTodo"]) {
+      try { if (typeof window[name] === "function") window[name](); } catch (_) { /* the next one */ }
+    }
+    searchPanel.hidden = false;
+    searchModelButton().setAttribute("aria-expanded", "true");
+    loadEmbeddings();
+  }
+  window.closeSearchModelPanel = closeSearchModel;
+  DESTINATIONS.searchmodel = { shown: () => !searchPanel.hidden, open: openSearchModel, close: closeSearchModel };
+  TAB_OF.searchmodel = "more";
+  // Any other section from the Settings menu takes its place.
+  menus.settings.menu.addEventListener("click", (event) => {
+    const item = event.target.closest("button");
+    if (item && item.id !== "search-model-open" && !searchPanel.hidden) closeSearchModel();
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !searchPanel.hidden) closeSearchModel();
+  });
   const searchModel = el("button", "ghost", "Search model");
+  const searchModelButton = () => searchModel;
   searchModel.id = "search-model-open";
   searchModel.type = "button";
   searchModel.setAttribute("role", "menuitem");
+  searchModel.setAttribute("aria-controls", "search-model");
+  searchModel.setAttribute("aria-expanded", "false");
   searchModel.addEventListener("click", () => {
-    if (!DESTINATIONS.backup.shown()) showDestination("backup");
-    const head = $("embedding-models");
-    if (head) setTimeout(() => head.scrollIntoView({ block: "center" }), 0);
+    closeMenus();
+    if (searchPanel.hidden) openSearchModel(); else closeSearchModel();
   });
   function placeSearchModel() {
     const items = [...menus.settings.menu.children];

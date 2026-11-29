@@ -2882,7 +2882,7 @@ function connectStream() {
     if (state.embedding) state.embedding.status = status;
     renderEmbeddingStatus(status);
     // A switch that just ended changes which model is in use.
-    if (before && before.phase !== "ready" && status.phase === "ready" && !$("backup").hidden) loadEmbeddings();
+    if (before && before.phase !== "ready" && status.phase === "ready" && $("search-model") && !$("search-model").hidden) loadEmbeddings();
   });
   // The server's resource use, for the widget in stats.js.
   source.addEventListener("stats", (event) => {
@@ -3642,7 +3642,6 @@ $("backup-toggle").addEventListener("click", () => {
   $("backup-toggle").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) {
     backupStatus("");
-    loadEmbeddings();
     // The menus share a corner; only one is open at a time.
     $("profile").hidden = true;
     $("profile-toggle").setAttribute("aria-expanded", "false");

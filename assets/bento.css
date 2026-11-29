@@ -456,7 +456,8 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   padding: 16px 18px; border-radius: var(--radius); border: 1px solid var(--card-edge);
   background: rgba(18, 25, 42, 0.8); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); grid-template-rows: auto auto minmax(0, 1fr);
 }
-#app[data-view="projects"] .bento, #app[data-view="memories"] .bento { visibility: hidden; }
+#app[data-view="projects"] .bento, #app[data-view="memories"] .bento,
+#app[data-view="files"] .bento, #app[data-view="vaults"] .bento { visibility: hidden; }
 #memories-search { flex: 1; min-width: 180px; padding: 7px 12px; }
 #memories-project, #memories-kind { padding: 6px 9px; font-size: 13px; max-width: 240px; }
 .memories-list { overflow-y: auto; min-height: 0; align-content: start; }
@@ -842,7 +843,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 /* ---------- Panels as popups (Board, Files, Vault, Browser, Settings
    panels): centred over a dimmed page on a wide screen ---------- */
 @media (min-width: 761px) {
-  #app > .board, #app > .profile, #app > .backup {
+  #app > .board:not(.as-page), #app > .profile, #app > .backup {
     left: 50%; right: auto; top: 50%; transform: translate(-50%, -50%);
     max-height: min(860px, calc(100vh - 48px)); z-index: 9;
     width: min(720px, calc(100vw - 48px));
@@ -918,3 +919,44 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .nav-badge.active { color: #d6ffe9; background: rgba(95, 211, 154, 0.2); border-color: rgba(95, 211, 154, 0.5); }
 .nav-badge.waiting { box-shadow: 0 0 0 2px rgba(166, 140, 245, 0.55), 0 0 10px rgba(166, 140, 245, 0.6); }
 .nav-badge.waiting:empty { min-width: 9px; width: 9px; height: 9px; padding: 0; background: var(--violet); }
+
+/* Files and the file vault as pages (like Memories): the whole area under
+   the top bar, frosted like the other sheets. */
+@media (min-width: 761px) {
+  #app > .as-page {
+    position: fixed; top: var(--top); left: 16px; right: 16px; bottom: 16px;
+    width: auto; max-height: none; transform: none; z-index: 4;
+    padding: 18px 22px; border-radius: var(--radius); border: 1px solid var(--card-edge);
+    background: rgba(18, 25, 42, 0.78); backdrop-filter: blur(20px) saturate(1.2); -webkit-backdrop-filter: blur(20px) saturate(1.2);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.28);
+  }
+  #app > .as-page > .board-head { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  #app > .as-page > .board-head h2 { font-size: 13px; font-weight: 620; letter-spacing: 0.16em; text-transform: uppercase; }
+}
+@media (min-width: 1100px) {
+  /* Files page: the list on the left, the add-file form beside it. */
+  #files.as-page #files-browse { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); gap: 18px; align-items: start; }
+  #files.as-page #files-browse > #file-form { grid-column: 2; grid-row: 1 / span 3; position: sticky; top: 0; }
+  #files.as-page #files-browse > :not(#file-form) { grid-column: 1; }
+}
+
+/* The memory graph floats in the space between the cards, part of the
+   background: no frame, no heading; clusters and controls stay beside it
+   on a glass column. */
+#card-graph {
+  background: transparent; border-color: transparent; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none; padding: 0;
+}
+#card-graph > .card-head { display: none; }
+#card-graph .graph-body { grid-template-columns: minmax(0, 1fr) 236px; }
+#card-graph .graph-side {
+  align-self: start; max-height: 100%; overflow-y: auto;
+  padding: 14px 14px 16px; border: 1px solid var(--card-edge); border-radius: var(--radius);
+  background: var(--card); backdrop-filter: blur(20px) saturate(1.25); -webkit-backdrop-filter: blur(20px) saturate(1.25);
+}
+#card-graph .graph-controls { flex-wrap: wrap; }
+#card-graph .graph-controls .zoom { margin-left: 0; }
+@media (max-width: 760px) {
+  #card-graph .graph-body { grid-template-columns: minmax(0, 1fr); }
+  #card-graph .graph-side { align-self: stretch; padding: 10px 12px; }
+}
