@@ -602,8 +602,7 @@ mod tests {
         name: &str,
         forbid: bool,
     ) -> (String, Arc<Browser>, fake::Fake, Db, Arc<Admin>) {
-        let dir =
-            std::env::temp_dir().join(format!("lore-admin-browser-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-admin-browser-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         db.add_user(&crate::db::NewUser {

@@ -1345,8 +1345,7 @@ mod tests {
     /// A lore with the vault, a guard knowing one own secret, and a server
     /// vault that may reach loopback test servers.
     fn test_lore(name: &str, vault: Option<VaultKey>) -> Lore {
-        let dir =
-            std::env::temp_dir().join(format!("lore-servertools-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-servertools-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         let server_vault = crate::servers::ServerVault::default();
@@ -2220,8 +2219,7 @@ mod briefing_tests {
     /// A lore with the vault on, loopback test servers allowed, and the
     /// operations switch on.
     pub(crate) fn test_lore(name: &str) -> Lore {
-        let dir =
-            std::env::temp_dir().join(format!("lore-ssh-tools-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-ssh-tools-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         db.set_ops_enabled(true).unwrap();

@@ -639,7 +639,7 @@ mod tests {
     }
 
     async fn start_host(lore_ip: &str, debug_port: u16) -> (SocketAddr, Arc<Host>, PathBuf) {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::testdir::temp(format!(
             "lore-browserhost-{}-{debug_port}",
             std::process::id()
         ));

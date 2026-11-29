@@ -2138,7 +2138,7 @@ mod tests {
     use super::*;
 
     fn temp_db(name: &str) -> (std::path::PathBuf, Db) {
-        let dir = std::env::temp_dir().join(format!("lore-vaults-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-vaults-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("lore.db")).unwrap();

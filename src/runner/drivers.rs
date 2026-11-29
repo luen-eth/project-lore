@@ -3733,7 +3733,7 @@ mod tests {
     }
 
     fn temp(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(sandbox::random_name(&format!(
+        let dir = crate::testdir::temp(sandbox::random_name(&format!(
             "lore-drivers-{label}-{}-",
             std::process::id()
         )));
@@ -5188,7 +5188,7 @@ esac
             return;
         };
         assert!(probe.status.success());
-        let dir = std::env::temp_dir().join(format!("lore-terminal-git-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-terminal-git-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fill = |input: &str| {
             use std::io::Write;

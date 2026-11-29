@@ -3431,8 +3431,7 @@ esac
         cli: &str,
         adjust: impl FnOnce(&mut Settings),
     ) -> World {
-        let dir =
-            std::env::temp_dir().join(format!("lore-taskrunner-{label}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-taskrunner-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (home, work) = (dir.join("home"), dir.join("work"));
         std::fs::create_dir_all(&home).unwrap();
@@ -4373,8 +4372,7 @@ echo '{"type":"step_finish","timestamp":4,"sessionID":"ses_1","part":{"type":"st
 
     #[test]
     fn runs_left_open_by_a_previous_process_are_closed() {
-        let dir =
-            std::env::temp_dir().join(format!("lore-taskrunner-recover-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-taskrunner-recover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         let task = db

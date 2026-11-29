@@ -1256,8 +1256,7 @@ mod tests {
     }
 
     fn test_oauth(label: &str) -> OAuth {
-        let dir =
-            std::env::temp_dir().join(format!("lore-oauth-test-{label}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-oauth-test-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         OAuth::new(
             Db::open(&dir.join("lore.db")).unwrap(),

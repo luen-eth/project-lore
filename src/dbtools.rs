@@ -846,7 +846,7 @@ mod tests {
     }
 
     fn test_lore(name: &str) -> Lore {
-        let dir = std::env::temp_dir().join(format!("lore-dbtools-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-dbtools-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         Lore::new(

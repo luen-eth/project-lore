@@ -642,7 +642,7 @@ mod tests {
     fn temp_home(label: &str) -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-terminal-{label}-{}-{}",
             std::process::id(),
             COUNT.fetch_add(1, Ordering::SeqCst)

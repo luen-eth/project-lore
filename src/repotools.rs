@@ -2347,8 +2347,7 @@ mod tests {
     /// A lore with both GitHub credentials stored, pointed at the mock,
     /// and an open session of `claude`.
     async fn setup(name: &str) -> (Lore, Log, String) {
-        let dir =
-            std::env::temp_dir().join(format!("lore-repotools-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-repotools-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         let mut lore = Lore::new(

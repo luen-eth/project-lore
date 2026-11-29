@@ -1245,7 +1245,7 @@ mod tests {
     }
 
     fn temp_db() -> Db {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-ops-test-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
@@ -1739,8 +1739,7 @@ mod tests {
     /// other working.
     #[tokio::test]
     async fn the_two_github_accounts_stay_apart() {
-        let dir =
-            std::env::temp_dir().join(format!("lore-ops-github-org-test-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-ops-github-org-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         let key = key();
@@ -2020,7 +2019,7 @@ mod tests {
 
     #[test]
     fn every_stored_credential_is_redacted_from_every_answer() {
-        let dir = std::env::temp_dir().join(format!("lore-ops-stored-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-ops-stored-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         let key = VaultKey::from_env_value(&"ef".repeat(32)).unwrap().unwrap();

@@ -979,8 +979,7 @@ mod tests {
     };
 
     fn temp_db(label: &str) -> Db {
-        let dir =
-            std::env::temp_dir().join(format!("lore-rename-test-{label}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-rename-test-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Db::open(&dir.join("lore.db")).unwrap()
     }

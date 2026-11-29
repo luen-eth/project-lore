@@ -905,7 +905,7 @@ mod tests {
         let cache = std::env::var("LORE_TEST_MODEL_CACHE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| std::env::temp_dir().join("lore-model-cache"));
-        let dir = std::env::temp_dir().join(format!("lore-switch-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-switch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         for n in 0..60 {

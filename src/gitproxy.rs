@@ -2184,7 +2184,7 @@ mod tests {
         vault: Option<VaultKey>,
         max_scanned_push: usize,
     ) -> (String, Db, Arc<Mutex<Vec<String>>>) {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-gitproxy-test-{}-{:?}-{}",
             std::process::id(),
             std::thread::current().id(),
@@ -3488,7 +3488,7 @@ mod tests {
 
     /// A fresh repository with these files in one commit.
     fn work_repo(name: &str, files: &[(&str, String)]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-push-{name}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
@@ -3888,7 +3888,7 @@ mod tests {
                 }),
             );
         let api = serve(api).await;
-        let db = Db::open(&std::env::temp_dir().join(format!(
+        let db = Db::open(&crate::testdir::temp(format!(
             "lore-gitproxy-runpush-{}/lore.db",
             std::process::id()
         )))
@@ -4481,7 +4481,7 @@ mod tests {
     async fn serve_terminal_proxy(
         upstream: &str,
     ) -> (String, String, Db, Arc<crate::builtin::Hub>) {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-gitproxy-terminal-{}-{:?}-{}",
             std::process::id(),
             std::thread::current().id(),
@@ -4803,7 +4803,7 @@ mod tests {
         })
         .unwrap();
 
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-terminal-push-{}-{:?}",
             std::process::id(),
             std::thread::current().id()

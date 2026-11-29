@@ -753,7 +753,7 @@ mod tests {
     use crate::db::{NewUser, Perms};
 
     fn temp_db(name: &str) -> (std::path::PathBuf, Db) {
-        let dir = std::env::temp_dir().join(format!("lore-signin-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-signin-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("lore.db")).unwrap();

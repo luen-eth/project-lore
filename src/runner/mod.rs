@@ -694,8 +694,7 @@ mod tests {
 
     #[tokio::test]
     async fn commands_of_later_parts_are_answered_as_unsupported() {
-        let home =
-            std::env::temp_dir().join(format!("lore-runner-unsupported-{}", std::process::id()));
+        let home = crate::testdir::temp(format!("lore-runner-unsupported-{}", std::process::id()));
         let driver = Arc::new(Driver::new(Settings {
             kind: Kind::Claude,
             provider: "anthropic".into(),

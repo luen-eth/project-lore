@@ -5,7 +5,7 @@ fn key() -> VaultKey {
 }
 
 fn temp_db(name: &str) -> Db {
-    let dir = std::env::temp_dir().join(format!("lore-filevault-{name}-{}", std::process::id()));
+    let dir = crate::testdir::temp(format!("lore-filevault-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     Db::open(&dir.join("lore.db")).unwrap()

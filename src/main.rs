@@ -32,6 +32,9 @@ mod users;
 mod vault;
 mod webauthn;
 
+#[cfg(test)]
+mod testdir;
+
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
@@ -1060,7 +1063,7 @@ mod tests {
 
     #[test]
     fn start_up_warns_about_an_open_host_and_a_shared_agent_name() {
-        let dir = std::env::temp_dir().join(format!("lore-warnings-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-warnings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         let agents = vec!["claude".to_string(), "cursor".to_string()];
@@ -1092,7 +1095,7 @@ mod tests {
     /// routes for agents on both, behind a token.
     #[tokio::test]
     async fn public_links_never_reach_the_internal_listener() {
-        let dir = std::env::temp_dir().join(format!("lore-main-links-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-main-links-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         let tokens = auth::load_tokens("", &format!("claude:{ENV_TOKEN}")).unwrap();
@@ -1180,7 +1183,7 @@ mod tests {
     /// (from any peer), so a request can come from any address.
     async fn serve_trusting(trust_proxy: bool) -> Server {
         static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-app-test-{}-{}",
             std::process::id(),
             SERVERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -2036,7 +2039,7 @@ mod tests {
     /// its allowlist.
     #[tokio::test]
     async fn run_tokens_work_only_inside_and_only_for_their_tools() {
-        let dir = std::env::temp_dir().join(format!("lore-app-run-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-app-run-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         db.register_builtin_agents(&[("claude-builtin".into(), "claude".into(), "ember")])
@@ -2175,7 +2178,7 @@ mod tests {
     /// over MCP and says what moved.
     #[tokio::test]
     async fn an_old_project_name_reaches_every_tool_as_the_new_one() {
-        let dir = std::env::temp_dir().join(format!("lore-app-alias-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-app-alias-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         db.insert(&crate::db::NewEntry {
@@ -2424,7 +2427,7 @@ mod tests {
     /// after the failure limit, even with `LORE_TRUST_PROXY=on`.
     #[tokio::test]
     async fn the_runner_listener_never_believes_forwarded_addresses() {
-        let dir = std::env::temp_dir().join(format!("lore-internal-xff-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-internal-xff-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("lore.db")).unwrap();

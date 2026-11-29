@@ -6389,7 +6389,7 @@ mod tests {
     /// a new task that reuses the id.
     #[test]
     fn owner_notes_never_attach_to_another_task_with_the_same_id() {
-        let dir = std::env::temp_dir().join(format!("lore-db-notes-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-db-notes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = super::Db::open(&dir.join("lore.db")).unwrap();
         let backup = db.export().unwrap();
@@ -6476,13 +6476,13 @@ mod tests {
     use super::*;
 
     fn temp_db_named(name: &str) -> Db {
-        let dir = std::env::temp_dir().join(format!("lore-test-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Db::open(&dir.join("lore.db")).unwrap()
     }
 
     fn temp_db() -> Db {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-test-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
@@ -6614,7 +6614,7 @@ mod tests {
 
     #[test]
     fn old_databases_gain_the_new_columns() {
-        let dir = std::env::temp_dir().join(format!("lore-migrate-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-migrate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("lore.db");
@@ -7194,7 +7194,7 @@ mod tests {
     /// is embedded again; and the state survives a restart.
     #[test]
     fn an_embedding_switch_never_mixes_two_models() {
-        let dir = std::env::temp_dir().join(format!("lore-db-switch-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-db-switch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("lore.db");
         let db = Db::open(&path).unwrap();
@@ -7318,7 +7318,7 @@ mod tests {
     #[test]
     fn the_embedding_switch_columns_arrive_from_any_earlier_schema() {
         for from in [11, 12, 13] {
-            let dir = std::env::temp_dir().join(format!(
+            let dir = crate::testdir::temp(format!(
                 "lore-db-switch-schema-{from}-{}",
                 std::process::id()
             ));
@@ -7897,7 +7897,7 @@ mod tests {
 
     #[test]
     fn an_old_database_gains_the_board_tables() {
-        let dir = std::env::temp_dir().join(format!("lore-board-migrate-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-board-migrate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("lore.db");
@@ -8551,7 +8551,7 @@ mod tests {
 
     #[test]
     fn a_current_database_gains_the_files_table() {
-        let dir = std::env::temp_dir().join(format!("lore-files-migrate-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-files-migrate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("lore.db");
         let (entry_id, session_id) = {
@@ -8672,7 +8672,7 @@ mod tests {
     /// decrypts, and `github_org` is simply not configured.
     #[test]
     fn a_stored_github_credential_survives_the_organization_provider() {
-        let dir = std::env::temp_dir().join(format!("lore-github-org-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-github-org-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("lore.db");
         let key = vault_key();
@@ -8986,7 +8986,7 @@ mod tests {
 
     #[test]
     fn an_old_database_gains_the_vault_tables() {
-        let dir = std::env::temp_dir().join(format!("lore-vault-migrate-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-vault-migrate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("lore.db");
@@ -9115,7 +9115,7 @@ mod tests {
 
     /// A fresh, empty directory for one test.
     fn test_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("lore-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

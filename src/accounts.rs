@@ -755,7 +755,7 @@ mod tests {
     /// A lore with both GitHub credentials stored, pointed at the mock,
     /// and an open session of `claude`.
     async fn setup(name: &str) -> (Lore, Arc<Mock>, String) {
-        let dir = std::env::temp_dir().join(format!("lore-accounts-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-accounts-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         db.set_profile(&crate::db::ProfileInput {

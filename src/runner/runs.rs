@@ -1912,7 +1912,7 @@ mod tests {
 
     #[test]
     fn command_lines_name_lore_and_the_model_and_hold_no_token() {
-        let dir = std::env::temp_dir().join(format!("lore-runs-args-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-runs-args-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for kind in [Kind::Claude, Kind::Codex, Kind::Opencode, Kind::Gemini] {
             let (args, env) = cli_arguments(
@@ -2005,7 +2005,7 @@ mod tests {
     fn a_terminal_s_cli_gets_lore_s_mcp_server_and_a_shell_does_not() {
         use super::super::drivers::{Driver, Settings};
         use super::super::protocol::{Secret, TerminalMcp, TerminalMode};
-        let dir = std::env::temp_dir().join(format!("lore-runs-term-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-runs-term-{}", std::process::id()));
         let mcp = TerminalMcp {
             url: "http://lore:8081/mcp".into(),
             token: Secret::new(format!("lore_term_{}", "ab".repeat(32))),
@@ -2184,7 +2184,7 @@ mod tests {
     /// checkout.
     #[test]
     fn a_follow_up_resumes_each_cli_s_session() {
-        let dir = std::env::temp_dir().join(format!("lore-runs-resume-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-runs-resume-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let turn = Turn {
             chat: true,
@@ -2251,7 +2251,7 @@ mod tests {
     };
 
     fn temp(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(sandbox::random_name(&format!(
+        let dir = crate::testdir::temp(sandbox::random_name(&format!(
             "lore-runs-{label}-{}-",
             std::process::id()
         )));

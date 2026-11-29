@@ -5,7 +5,7 @@ use crate::db::{NewBrowserAllow, NewSession};
 use cdp::fake;
 
 fn db(name: &str) -> Db {
-    let dir = std::env::temp_dir().join(format!("lore-browser-{name}-{}", std::process::id()));
+    let dir = crate::testdir::temp(format!("lore-browser-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = Db::open(&dir.join("lore.db")).unwrap();

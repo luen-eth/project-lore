@@ -5055,7 +5055,7 @@ mod tests {
         // A counter keeps every server, even two in one test, on its own
         // database.
         static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-admin-test-{}-{}",
             std::process::id(),
             SERVERS.fetch_add(1, Ordering::SeqCst)
@@ -7884,7 +7884,7 @@ mod tests {
 
     #[test]
     fn a_session_starts_with_the_user_as_stored_now() {
-        let dir = std::env::temp_dir().join(format!("lore-admin-race-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-admin-race-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let admin = Admin::new(
             Db::open(&dir.join("lore.db")).unwrap(),
@@ -10108,8 +10108,7 @@ mod tests {
         assert_eq!(body["second_factor"]["methods"], json!(["totp"]));
         // A backup from before schema 10 has none: the environment
         // password signs in again, without a second step.
-        let path =
-            std::env::temp_dir().join(format!("lore-old-backup-{}.sqlite", std::process::id()));
+        let path = crate::testdir::temp(format!("lore-old-backup-{}.sqlite", std::process::id()));
         std::fs::write(&path, &file).unwrap();
         {
             let conn = rusqlite::Connection::open(&path).unwrap();
@@ -10174,7 +10173,7 @@ mod tests {
     /// The admin router with reCAPTCHA on, verified at `verify_url`.
     async fn serve_with_captcha(verify_url: &str) -> String {
         static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-captcha-test-{}-{}",
             std::process::id(),
             SERVERS.fetch_add(1, Ordering::SeqCst)
@@ -10692,7 +10691,7 @@ mod tests {
 
     #[test]
     fn a_full_limit_log_keeps_accounts_and_marks_what_it_drops() {
-        let dir = std::env::temp_dir().join(format!("lore-limits-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-limits-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let admin = Admin::new(
             Db::open(&dir.join("lore.db")).unwrap(),

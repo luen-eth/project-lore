@@ -680,7 +680,7 @@ mod tests {
     use super::*;
 
     fn temp_db(name: &str) -> Db {
-        let dir = std::env::temp_dir().join(format!("lore-dbs-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-dbs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Db::open(&dir.join("lore.db")).unwrap()

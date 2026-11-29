@@ -534,7 +534,7 @@ mod tests {
     use super::*;
 
     fn db() -> Db {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-browser-db-{}-{:?}",
             std::process::id(),
             std::thread::current().id()

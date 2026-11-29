@@ -514,8 +514,7 @@ mod tests {
     use std::time::Duration;
 
     async fn test_lore(name: &str, with_browser: bool) -> (Lore, Option<fake::Fake>) {
-        let dir =
-            std::env::temp_dir().join(format!("lore-browsertools-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-browsertools-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         db.register_builtin_agents(&[("claude-builtin".into(), "claude".into(), "claude")])

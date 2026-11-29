@@ -839,7 +839,7 @@ mod tests {
     use super::*;
 
     fn temp(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(random_name(&format!(
+        let dir = crate::testdir::temp(random_name(&format!(
             "lore-sandbox-{label}-{}-",
             std::process::id()
         )));

@@ -1149,7 +1149,7 @@ mod tests {
 
     fn temp_db(label: &str) -> (Db, std::path::PathBuf) {
         static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-registry-test-{label}-{}-{}",
             std::process::id(),
             COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)

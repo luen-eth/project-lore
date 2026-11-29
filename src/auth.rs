@@ -1049,7 +1049,7 @@ mod tests {
 
     #[tokio::test]
     async fn env_tokens_are_checked_before_oauth_tokens() {
-        let dir = std::env::temp_dir().join(format!("lore-auth-test-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-auth-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         // An env token shaped exactly like an OAuth token, and an OAuth
@@ -1354,7 +1354,7 @@ mod tests {
     /// listener, and only when its stored scope has the current format.
     #[tokio::test]
     async fn run_tokens_need_the_internal_listener_and_a_current_scope() {
-        let dir = std::env::temp_dir().join(format!("lore-auth-run-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-auth-run-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         db.register_builtin_agents(&[("claude-builtin".into(), "claude".into(), "ember")])

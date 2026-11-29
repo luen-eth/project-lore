@@ -1568,7 +1568,7 @@ mod tests {
     }
 
     fn temp_db() -> Db {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-mail-test-{}-{:?}",
             std::process::id(),
             std::thread::current().id()

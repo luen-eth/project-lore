@@ -2539,7 +2539,7 @@ mod tests {
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
         static COUNT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-hub-{label}-{}-{}",
             std::process::id(),
             COUNT.fetch_add(1, Ordering::SeqCst)

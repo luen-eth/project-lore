@@ -915,7 +915,7 @@ pub(super) mod tests {
         files: crate::filevault::FileVault,
     ) -> (String, Arc<Admin>) {
         static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::testdir::temp(format!(
             "lore-admin-vaults-{}-{}",
             std::process::id(),
             SERVERS.fetch_add(1, Ordering::SeqCst)

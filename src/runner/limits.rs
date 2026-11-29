@@ -1668,7 +1668,7 @@ mod tests {
     fn fake(label: &str, kind: Kind, body: &str) -> (std::path::PathBuf, Driver) {
         use crate::runner::drivers::{Fresh, Isolation, Settings};
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(sandbox::random_name(&format!(
+        let dir = crate::testdir::temp(sandbox::random_name(&format!(
             "lore-limits-{label}-{}-",
             std::process::id()
         )));

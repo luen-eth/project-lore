@@ -6091,8 +6091,7 @@ mod tests {
     use serde_json::json;
 
     fn test_lore(name: &str) -> Lore {
-        let dir =
-            std::env::temp_dir().join(format!("lore-server-test-{name}-{}", std::process::id()));
+        let dir = crate::testdir::temp(format!("lore-server-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("lore.db")).unwrap();
         db.set_profile(&crate::db::ProfileInput {
