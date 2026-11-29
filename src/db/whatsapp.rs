@@ -94,9 +94,34 @@ pub(super) const TABLES: [&str; 3] = [
     "whatsapp_messages",
 ];
 
+/// Columns added after the tables first shipped (schema 15), added in place.
+const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
+    // The owner's fixed WhatsApp @lid address, set with "This is me".
+    ("whatsapp_settings", "owner_lid", "TEXT NOT NULL DEFAULT ''"),
+    // The sender's @lid address, when WhatsApp hid the number behind one.
+    (
+        "whatsapp_messages",
+        "sender_lid",
+        "TEXT NOT NULL DEFAULT ''",
+    ),
+];
+
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
-    Ok(())
+    super::add_columns(conn, ADDED_COLUMNS)
+}
+
+/// A WhatsApp `<digits>@lid` address, or an error.
+pub fn normalize_lid(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let user = trimmed
+        .strip_suffix("@lid")
+        .ok_or("a WhatsApp @lid address ends in @lid")?;
+    let user = user.split(':').next().unwrap_or(user);
+    if user.is_empty() || user.len() > 30 || !user.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("a WhatsApp @lid address is digits followed by @lid".into());
+    }
+    Ok(format!("{user}@lid"))
 }
 
 /// Normalises an international phone number (or WhatsApp user JID) to E.164
@@ -184,6 +209,8 @@ fn clean_multiline(raw: &str, max: usize, label: &str) -> Result<String, String>
 pub struct StoredWhatsappSettings {
     pub enabled: bool,
     pub owner_phone: String,
+    /// The owner's fixed @lid address ("" when not set with "This is me").
+    pub owner_lid: String,
     pub assistant_enabled: bool,
     pub deepseek_model: String,
     pub secret_nonce: Vec<u8>,
@@ -198,6 +225,7 @@ impl Default for StoredWhatsappSettings {
         Self {
             enabled: false,
             owner_phone: String::new(),
+            owner_lid: String::new(),
             assistant_enabled: true,
             deepseek_model: DEFAULT_DEEPSEEK_MODEL.into(),
             secret_nonce: Vec::new(),
@@ -221,6 +249,8 @@ pub type SealedWhatsappSecret = (Vec<u8>, Vec<u8>, String);
 pub struct WhatsappSettingsPatch {
     pub enabled: Option<bool>,
     pub owner_phone: Option<String>,
+    /// `Some("")` clears the owner's @lid address.
+    pub owner_lid: Option<String>,
     pub assistant_enabled: Option<bool>,
     pub deepseek_model: Option<String>,
     /// `Some(Some((nonce, ciphertext, hint)))` replaces the stored key;
@@ -252,6 +282,8 @@ pub struct NewWhatsappMessage {
     /// `in` or `out`.
     pub direction: String,
     pub sender_phone: String,
+    /// The sender's `<digits>@lid` address, when WhatsApp gave one.
+    pub sender_lid: String,
     pub push_name: String,
     pub is_group: bool,
     pub body: String,
@@ -270,6 +302,8 @@ pub struct WhatsappMessageView {
     pub contact_name: String,
     pub direction: String,
     pub sender_phone: String,
+    /// The sender's `<digits>@lid` address, when WhatsApp gave one.
+    pub sender_lid: String,
     pub push_name: String,
     pub is_group: bool,
     pub body: String,
@@ -296,7 +330,8 @@ impl Db {
         let row = conn
             .query_row(
                 "SELECT enabled, owner_phone, assistant_enabled, deepseek_model,
-                        secret_nonce, secret, secret_hint, system_prompt, updated_at
+                        secret_nonce, secret, secret_hint, system_prompt, updated_at,
+                        owner_lid
                  FROM whatsapp_settings WHERE id = 1",
                 [],
                 |row| {
@@ -310,6 +345,7 @@ impl Db {
                         secret_hint: row.get(6)?,
                         system_prompt: row.get(7)?,
                         updated_at: row.get(8)?,
+                        owner_lid: row.get(9)?,
                     })
                 },
             )
@@ -323,11 +359,22 @@ impl Db {
             current.enabled = enabled;
         }
         if let Some(ref raw_phone) = patch.owner_phone {
-            if raw_phone.trim().is_empty() {
-                current.owner_phone.clear();
+            let phone = if raw_phone.trim().is_empty() {
+                String::new()
             } else {
-                current.owner_phone =
-                    normalize_phone(raw_phone).map_err(|why| anyhow::anyhow!(why))?;
+                normalize_phone(raw_phone).map_err(|why| anyhow::anyhow!(why))?
+            };
+            // A new personal number forgets the @lid address of the old one.
+            if phone != current.owner_phone {
+                current.owner_lid.clear();
+            }
+            current.owner_phone = phone;
+        }
+        if let Some(ref raw_lid) = patch.owner_lid {
+            if raw_lid.trim().is_empty() {
+                current.owner_lid.clear();
+            } else {
+                current.owner_lid = normalize_lid(raw_lid).map_err(|why| anyhow::anyhow!(why))?;
             }
         }
         if let Some(assistant_enabled) = patch.assistant_enabled {
@@ -352,17 +399,16 @@ impl Db {
             }
         }
         if let Some(ref prompt) = patch.system_prompt {
-            current.system_prompt =
-                clean_multiline(prompt, MAX_PROMPT_CHARS, "system prompt")
-                    .map_err(|why| anyhow::anyhow!(why))?;
+            current.system_prompt = clean_multiline(prompt, MAX_PROMPT_CHARS, "system prompt")
+                .map_err(|why| anyhow::anyhow!(why))?;
         }
         let conn = self.lock();
         conn.execute(
             &format!(
                 "INSERT INTO whatsapp_settings (
                     id, enabled, owner_phone, assistant_enabled, deepseek_model,
-                    secret_nonce, secret, secret_hint, system_prompt, updated_at
-                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, {NOW})
+                    secret_nonce, secret, secret_hint, system_prompt, owner_lid, updated_at
+                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW})
                  ON CONFLICT (id) DO UPDATE SET
                     enabled = excluded.enabled,
                     owner_phone = excluded.owner_phone,
@@ -372,6 +418,7 @@ impl Db {
                     secret = excluded.secret,
                     secret_hint = excluded.secret_hint,
                     system_prompt = excluded.system_prompt,
+                    owner_lid = excluded.owner_lid,
                     updated_at = excluded.updated_at"
             ),
             params![
@@ -383,6 +430,7 @@ impl Db {
                 current.secret,
                 current.secret_hint,
                 current.system_prompt,
+                current.owner_lid,
             ],
         )?;
         Ok(())
@@ -527,9 +575,15 @@ impl Db {
     ) -> Result<(String, Option<WhatsappContact>), String> {
         let trimmed = target.trim();
         if trimmed.is_empty() {
-            return Err("the call needs `to`: a phone number (+...) or a saved contact name".into());
+            return Err(
+                "the call needs `to`: a phone number (+...) or a saved contact name".into(),
+            );
         }
-        if trimmed.starts_with('+') || trimmed.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '(' | ')')) {
+        if trimmed.starts_with('+')
+            || trimmed
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '(' | ')'))
+        {
             let phone = normalize_phone(trimmed)?;
             let contact = self
                 .whatsapp_contact(&phone)
@@ -583,8 +637,9 @@ impl Db {
         };
         let phone = normalize_phone(&msg.phone).unwrap_or_default();
         let sender_phone = normalize_phone(&msg.sender_phone).unwrap_or_default();
-        let push_name = clean_single_line(&msg.push_name, MAX_NAME_CHARS, "push_name")
-            .unwrap_or_default();
+        let sender_lid = normalize_lid(&msg.sender_lid).unwrap_or_default();
+        let push_name =
+            clean_single_line(&msg.push_name, MAX_NAME_CHARS, "push_name").unwrap_or_default();
         let mut body: String = msg
             .body
             .replace("\r\n", "\n")
@@ -607,8 +662,9 @@ impl Db {
             &format!(
                 "INSERT OR IGNORE INTO whatsapp_messages (
                     msg_id, chat_jid, phone, direction, sender_phone, push_name,
-                    is_group, body, media_kind, reply_to_id, source, timestamp, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, {NOW})"
+                    is_group, body, media_kind, reply_to_id, source, timestamp, sender_lid,
+                    created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, {NOW})"
             ),
             params![
                 msg_id,
@@ -623,6 +679,7 @@ impl Db {
                 msg.reply_to_id.trim(),
                 msg.source.trim(),
                 timestamp,
+                sender_lid,
             ],
         )?;
         if inserted == 0 {
@@ -632,7 +689,15 @@ impl Db {
         // saved contact name), so the owner or an agent can see and name
         // numbers that have messaged.
         let peer_phone = if !msg.is_group && !phone.is_empty() {
-            Some((phone.as_str(), chat_jid, if direction == "in" { push_name.as_str() } else { "" }))
+            Some((
+                phone.as_str(),
+                chat_jid,
+                if direction == "in" {
+                    push_name.as_str()
+                } else {
+                    ""
+                },
+            ))
         } else if msg.is_group && direction == "in" && !sender_phone.is_empty() {
             Some((sender_phone.as_str(), "", push_name.as_str()))
         } else {
@@ -700,7 +765,8 @@ impl Db {
             "SELECT m.id, m.msg_id, m.chat_jid, m.phone, COALESCE(c.name, ''),
                     m.direction, m.sender_phone,
                     CASE WHEN m.push_name != '' THEN m.push_name ELSE COALESCE(c.push_name, '') END,
-                    m.is_group, m.body, m.media_kind, m.reply_to_id, m.source, m.timestamp
+                    m.is_group, m.body, m.media_kind, m.reply_to_id, m.source, m.timestamp,
+                    m.sender_lid
              FROM whatsapp_messages m
              LEFT JOIN whatsapp_contacts c ON c.phone = m.phone
              WHERE (?1 IS NULL OR lower(m.phone) LIKE ?1 OR lower(m.sender_phone) LIKE ?1
@@ -722,6 +788,25 @@ impl Db {
         Ok(out)
     }
 
+    /// One recorded message by its row id.
+    pub fn whatsapp_message(&self, id: i64) -> Result<Option<WhatsappMessageView>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT m.id, m.msg_id, m.chat_jid, m.phone, COALESCE(c.name, ''),
+                        m.direction, m.sender_phone,
+                        CASE WHEN m.push_name != '' THEN m.push_name ELSE COALESCE(c.push_name, '') END,
+                        m.is_group, m.body, m.media_kind, m.reply_to_id, m.source, m.timestamp,
+                        m.sender_lid
+                 FROM whatsapp_messages m
+                 LEFT JOIN whatsapp_contacts c ON c.phone = m.phone
+                 WHERE m.id = ?1",
+                params![id],
+                message_from_row,
+            )
+            .optional()?)
+    }
+
     /// Chronological 1:1 conversation history with `phone` (oldest first among
     /// the newest `limit` messages), used to give the DeepSeek assistant
     /// short-term conversational context.
@@ -737,7 +822,8 @@ impl Db {
             "SELECT m.id, m.msg_id, m.chat_jid, m.phone, COALESCE(c.name, ''),
                     m.direction, m.sender_phone,
                     CASE WHEN m.push_name != '' THEN m.push_name ELSE COALESCE(c.push_name, '') END,
-                    m.is_group, m.body, m.media_kind, m.reply_to_id, m.source, m.timestamp
+                    m.is_group, m.body, m.media_kind, m.reply_to_id, m.source, m.timestamp,
+                    m.sender_lid
              FROM whatsapp_messages m
              LEFT JOIN whatsapp_contacts c ON c.phone = m.phone
              WHERE m.is_group = 0 AND m.phone = ?1
@@ -786,12 +872,96 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WhatsappMessage
         reply_to_id: row.get(11)?,
         source: row.get(12)?,
         timestamp: row.get(13)?,
+        sender_lid: row.get(14)?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_schema_15_database_gains_the_lid_columns_and_keeps_its_rows() {
+        let dir = crate::testdir::temp(format!("lore-wa-cols-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("lore.db");
+        {
+            let db = Db::open(&path).unwrap();
+            db.save_whatsapp_settings(&WhatsappSettingsPatch {
+                owner_phone: Some("+900000000001".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            db.record_whatsapp_message(&NewWhatsappMessage {
+                sender_lid: String::new(),
+                msg_id: "OLD-1".into(),
+                chat_jid: "900000000009@s.whatsapp.net".into(),
+                phone: "+900000000009".into(),
+                direction: "in".into(),
+                sender_phone: "+900000000009".into(),
+                push_name: String::new(),
+                is_group: false,
+                body: "eski".into(),
+                media_kind: String::new(),
+                reply_to_id: String::new(),
+                source: "whatsapp".into(),
+                timestamp: "2026-11-29T20:00:00Z".into(),
+            })
+            .unwrap();
+            // What the first WhatsApp release (schema 15) wrote.
+            db.lock()
+                .execute_batch(
+                    "ALTER TABLE whatsapp_settings DROP COLUMN owner_lid;
+                     ALTER TABLE whatsapp_messages DROP COLUMN sender_lid;",
+                )
+                .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.whatsapp_settings().unwrap().owner_phone, "+900000000001");
+        let messages = db
+            .whatsapp_messages(&WhatsappMessageFilter {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].sender_lid, "");
+    }
+
+    #[test]
+    fn lid_addresses_normalize_and_a_new_number_forgets_the_old_one() {
+        assert_eq!(normalize_lid("123456@lid").unwrap(), "123456@lid");
+        assert_eq!(normalize_lid(" 123456:7@lid ").unwrap(), "123456@lid");
+        assert!(normalize_lid("123456@s.whatsapp.net").is_err());
+        assert!(normalize_lid("abc@lid").is_err());
+        assert!(normalize_lid("@lid").is_err());
+
+        let db = Db::open(
+            &crate::testdir::temp(format!("lore-wa-lid-{}", std::process::id())).join("lore.db"),
+        )
+        .unwrap();
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            owner_phone: Some("+900000000001".into()),
+            owner_lid: Some("98765@lid".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let settings = db.whatsapp_settings().unwrap();
+        assert_eq!(settings.owner_lid, "98765@lid");
+        // Saving the same number keeps the address; a new number drops it.
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            owner_phone: Some("+90 000 000 0001".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(db.whatsapp_settings().unwrap().owner_lid, "98765@lid");
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            owner_phone: Some("+900000000002".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(db.whatsapp_settings().unwrap().owner_lid, "");
+    }
 
     fn temp_db(name: &str) -> (Db, std::path::PathBuf) {
         let dir = crate::testdir::temp(format!(
@@ -806,7 +976,10 @@ mod tests {
 
     #[test]
     fn phone_numbers_and_models_normalize_strictly() {
-        assert_eq!(normalize_phone("+90 000 123-4567").unwrap(), "+900001234567");
+        assert_eq!(
+            normalize_phone("+90 000 123-4567").unwrap(),
+            "+900001234567"
+        );
         assert_eq!(
             normalize_phone("900001234567:3@s.whatsapp.net").unwrap(),
             "+900001234567"
@@ -848,6 +1021,7 @@ mod tests {
         // messages never overwrite the saved name.
         assert!(
             db.record_whatsapp_message(&NewWhatsappMessage {
+                sender_lid: String::new(),
                 msg_id: "m1".into(),
                 chat_jid: "900001112233@s.whatsapp.net".into(),
                 phone: "+900001112233".into(),
@@ -866,6 +1040,7 @@ mod tests {
         // Duplicate `(chat_jid, msg_id)` is ignored.
         assert!(
             !db.record_whatsapp_message(&NewWhatsappMessage {
+                sender_lid: String::new(),
                 msg_id: "m1".into(),
                 chat_jid: "900001112233@s.whatsapp.net".into(),
                 phone: "+900001112233".into(),
@@ -905,6 +1080,7 @@ mod tests {
 
         // Second message updates push_name / last_message_at without touching `name`.
         db.record_whatsapp_message(&NewWhatsappMessage {
+            sender_lid: String::new(),
             msg_id: "m2".into(),
             chat_jid: "900001112233@s.whatsapp.net".into(),
             phone: "+900001112233".into(),
@@ -940,6 +1116,7 @@ mod tests {
         db.save_whatsapp_settings(&WhatsappSettingsPatch {
             enabled: Some(true),
             owner_phone: Some("+90 000 000 0000".into()),
+            owner_lid: None,
             assistant_enabled: Some(true),
             deepseek_model: Some("deepseek-v4-flash".into()),
             secret: Some(Some((vec![1, 2], vec![3, 4], "ab12".into()))),

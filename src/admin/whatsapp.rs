@@ -57,9 +57,19 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
         "/admin/api/whatsapp/send",
         Access::Needs(Perm::Integrations),
     ),
+    (
+        "POST",
+        "/admin/api/whatsapp/owner",
+        Access::Needs(Perm::Integrations),
+    ),
 ];
 
-pub(super) const FRESH_ROUTES: &[(&str, &str)] = &[("POST", "/admin/api/whatsapp/logout")];
+/// Logging out, and naming whose messages may command lore, need a fresh
+/// sign-in.
+pub(super) const FRESH_ROUTES: &[(&str, &str)] = &[
+    ("POST", "/admin/api/whatsapp/logout"),
+    ("POST", "/admin/api/whatsapp/owner"),
+];
 
 pub(super) const SCRIPT: &str = include_str!("../../assets/whatsapp.js");
 
@@ -93,6 +103,10 @@ pub(super) fn routes() -> Router<Arc<Admin>> {
         .route(
             "/admin/api/whatsapp/send",
             post(send_message).layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
+        )
+        .route(
+            "/admin/api/whatsapp/owner",
+            post(mark_owner).layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
         )
 }
 
@@ -155,6 +169,7 @@ async fn overview(State(admin): State<Arc<Admin>>) -> Response {
             "settings": {
                 "enabled": settings.enabled,
                 "owner_phone": settings.owner_phone,
+                "owner_lid": settings.owner_lid,
                 "assistant_enabled": settings.assistant_enabled,
                 "deepseek_model": settings.deepseek_model,
                 "has_deepseek_key": has_key,
@@ -182,10 +197,7 @@ struct MessagesQuery {
     limit: Option<usize>,
 }
 
-async fn messages(
-    State(admin): State<Arc<Admin>>,
-    Query(query): Query<MessagesQuery>,
-) -> Response {
+async fn messages(State(admin): State<Arc<Admin>>, Query(query): Query<MessagesQuery>) -> Response {
     let state = admin.clone();
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let rows = state.db.whatsapp_messages(&WhatsappMessageFilter {
@@ -251,6 +263,7 @@ async fn save_settings(
     let patch = WhatsappSettingsPatch {
         enabled: form.enabled,
         owner_phone: form.owner_phone,
+        owner_lid: None,
         assistant_enabled: form.assistant_enabled,
         deepseek_model: form.deepseek_model,
         secret,
@@ -274,7 +287,10 @@ async fn connect_qr(
     Extension(me): Extension<SignedIn>,
 ) -> Response {
     let Some(ref hub) = admin.whatsapp else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "WhatsApp hub is not configured");
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "WhatsApp hub is not configured",
+        );
     };
     match hub.connect_qr().await {
         Ok(status) => {
@@ -297,7 +313,10 @@ async fn pair_phone(
     Json(form): Json<PairForm>,
 ) -> Response {
     let Some(ref hub) = admin.whatsapp else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "WhatsApp hub is not configured");
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "WhatsApp hub is not configured",
+        );
     };
     match hub.pair_phone(&form.phone).await {
         Ok(status) => {
@@ -313,7 +332,10 @@ async fn disconnect(
     Extension(me): Extension<SignedIn>,
 ) -> Response {
     let Some(ref hub) = admin.whatsapp else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "WhatsApp hub is not configured");
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "WhatsApp hub is not configured",
+        );
     };
     match hub.disconnect().await {
         Ok(status) => {
@@ -324,12 +346,12 @@ async fn disconnect(
     }
 }
 
-async fn logout(
-    State(admin): State<Arc<Admin>>,
-    Extension(me): Extension<SignedIn>,
-) -> Response {
+async fn logout(State(admin): State<Arc<Admin>>, Extension(me): Extension<SignedIn>) -> Response {
     let Some(ref hub) = admin.whatsapp else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "WhatsApp hub is not configured");
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "WhatsApp hub is not configured",
+        );
     };
     match hub.logout().await {
         Ok(status) => {
@@ -337,6 +359,67 @@ async fn logout(
             Json(json!({ "ok": true, "bridge": status })).into_response()
         }
         Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
+    }
+}
+
+#[derive(Deserialize)]
+struct OwnerForm {
+    /// The row id of an incoming direct message the owner sent.
+    id: i64,
+}
+
+/// "This is me": the sender of one incoming direct message becomes the
+/// owner, by their fixed @lid address (which a changed WhatsApp name does
+/// not move) and by their number when WhatsApp gave it. Their messages are
+/// then answered by the assistant, which can act on lore.
+async fn mark_owner(
+    State(admin): State<Arc<Admin>>,
+    Extension(me): Extension<SignedIn>,
+    Json(form): Json<OwnerForm>,
+) -> Response {
+    let state = admin.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Result<(), &'static str>> {
+        let Some(message) = state.db.whatsapp_message(form.id)? else {
+            return Ok(Err("no such WhatsApp message"));
+        };
+        if message.direction != "in" || message.is_group {
+            return Ok(Err("only an incoming direct message can name you"));
+        }
+        if message.sender_lid.is_empty() && message.sender_phone.is_empty() {
+            return Ok(Err("WhatsApp gave neither a number nor an id for this sender"));
+        }
+        let settings = state.db.whatsapp_settings()?;
+        if message.sender_phone.is_empty() && settings.owner_phone.is_empty() {
+            return Ok(Err(
+                "WhatsApp hid this sender's number: enter your personal number first, then press This is me again",
+            ));
+        }
+        // The number first: a changed number clears the old @lid address.
+        if !message.sender_phone.is_empty() {
+            state.db.save_whatsapp_settings(&WhatsappSettingsPatch {
+                owner_phone: Some(message.sender_phone.clone()),
+                ..Default::default()
+            })?;
+        }
+        state.db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            owner_lid: Some(message.sender_lid.clone()),
+            ..Default::default()
+        })?;
+        Ok(Ok(()))
+    })
+    .await;
+    match result {
+        Ok(Ok(Ok(()))) => {
+            note(
+                &admin,
+                &me,
+                "set whose WhatsApp messages the assistant answers",
+            );
+            Json(json!({ "ok": true })).into_response()
+        }
+        Ok(Ok(Err(why))) => fail(StatusCode::BAD_REQUEST, why),
+        Ok(Err(error)) => fail(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+        Err(error) => fail(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
 }
 
@@ -423,7 +506,10 @@ async fn send_message(
     Json(form): Json<SendForm>,
 ) -> Response {
     let Some(ref hub) = admin.whatsapp else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "WhatsApp hub is not configured");
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "WhatsApp hub is not configured",
+        );
     };
     let who = actor(&me);
     match hub
@@ -437,4 +523,3 @@ async fn send_message(
         Err(why) => fail(StatusCode::BAD_REQUEST, &why),
     }
 }
-

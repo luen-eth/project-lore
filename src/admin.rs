@@ -9794,6 +9794,63 @@ mod tests {
         assert_eq!(res.status(), 200);
         let del: serde_json::Value = res.json().await.unwrap();
         assert_eq!(del["deleted"], true);
+
+        // "This is me" on a message whose number WhatsApp hid: the sender's
+        // @lid becomes the owner's, the personal number stays.
+        let record = |msg_id: &str, direction: &str, phone: &str, lid: &str| {
+            admin
+                .db
+                .record_whatsapp_message(&crate::db::NewWhatsappMessage {
+                    msg_id: msg_id.into(),
+                    chat_jid: if phone.is_empty() { lid.into() } else { format!("{}@s.whatsapp.net", &phone[1..]) },
+                    phone: phone.into(),
+                    direction: direction.into(),
+                    sender_phone: if direction == "in" { phone.into() } else { String::new() },
+                    sender_lid: lid.into(),
+                    push_name: "Ben".into(),
+                    is_group: false,
+                    body: "naber".into(),
+                    media_kind: String::new(),
+                    reply_to_id: String::new(),
+                    source: "whatsapp".into(),
+                    timestamp: "2026-11-29T21:15:45Z".into(),
+                })
+                .unwrap();
+            admin
+                .db
+                .whatsapp_messages(&crate::db::WhatsappMessageFilter { limit: 50, ..Default::default() })
+                .unwrap()
+                .into_iter()
+                .find(|m| m.msg_id == msg_id)
+                .unwrap()
+                .id
+        };
+        let mark = |id: i64| {
+            send_as(
+                reqwest::Method::POST,
+                &base,
+                "/admin/api/whatsapp/owner",
+                "wa-admin",
+                json!({ "id": id }),
+            )
+        };
+        let hidden = record("LID-1", "in", "", "4455667788@lid");
+        assert_eq!(mark(hidden).await.status(), 200);
+        let settings = admin.db.whatsapp_settings().unwrap();
+        assert_eq!(settings.owner_lid, "4455667788@lid");
+        assert_eq!(settings.owner_phone, "+900002223344");
+
+        // An outgoing message names no one.
+        let out = record("OUT-1", "out", "+900008889900", "");
+        assert_eq!(mark(out).await.status(), 400);
+
+        // A sender whose number is known becomes the personal number, and
+        // the old @lid address goes with the old number.
+        let known = record("PN-1", "in", "+900007776655", "");
+        assert_eq!(mark(known).await.status(), 200);
+        let settings = admin.db.whatsapp_settings().unwrap();
+        assert_eq!(settings.owner_phone, "+900007776655");
+        assert_eq!(settings.owner_lid, "");
     }
 
     #[tokio::test]

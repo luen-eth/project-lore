@@ -683,6 +683,7 @@ impl WhatsappHub {
             reply.chat_jid
         };
         let _ = self.db.record_whatsapp_message(&NewWhatsappMessage {
+            sender_lid: String::new(),
             msg_id: if reply.msg_id.is_empty() {
                 format!("local-{}", crate::db::unix_now())
             } else {
@@ -841,7 +842,14 @@ impl WhatsappHub {
         if settings.owner_phone.is_empty() {
             return;
         }
-        if self.owner_lid(&settings.owner_phone).await.as_deref() != Some(lid.as_str()) {
+        // The address saved with "This is me" wins; otherwise ask WhatsApp
+        // which @lid the owner's number has.
+        let owner_lid = if settings.owner_lid.is_empty() {
+            self.owner_lid(&settings.owner_phone).await
+        } else {
+            Some(settings.owner_lid.clone())
+        };
+        if owner_lid.as_deref() != Some(lid.as_str()) {
             return;
         }
         let owner = settings.owner_phone;
@@ -869,6 +877,11 @@ impl WhatsappHub {
             phone: evt.phone.clone(),
             direction: direction.into(),
             sender_phone: evt.sender_phone.clone(),
+            sender_lid: if evt.is_from_me {
+                String::new()
+            } else {
+                evt.sender_lid.clone()
+            },
             push_name: evt.push_name.clone(),
             is_group: evt.is_group,
             body: evt.text.clone(),
@@ -1338,6 +1351,7 @@ for line in sys.stdin:
         db.save_whatsapp_settings(&WhatsappSettingsPatch {
             enabled: Some(true),
             owner_phone: Some("+900000001111".into()),
+            owner_lid: None,
             assistant_enabled: Some(true),
             deepseek_model: Some("deepseek-v4-flash".into()),
             secret: Some(Some(sealed)),
@@ -1470,5 +1484,30 @@ for line in sys.stdin:
         assert_eq!(msgs[0].direction, "out");
         assert_eq!(msgs[0].source, "assistant");
         assert!(msgs[0].body.contains("Mehmet Kaya"));
+
+        // After "This is me" saved an @lid the bridge cannot resolve, a
+        // message from that address is the owner's too.
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            owner_lid: Some("888000333@lid".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        hub.on_message_event(IncomingEvent {
+            event: "message".into(),
+            msg_id: "OWNER-2".into(),
+            chat_jid: "888000333@lid".into(),
+            sender_lid: "888000333@lid".into(),
+            chat_lid: "888000333@lid".into(),
+            push_name: "Başka ad".into(),
+            text: "durum ne".into(),
+            timestamp: "2026-11-29T20:10:03Z".into(),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(deepseek_reqs.lock().unwrap().len(), 3);
+        assert_eq!(
+            hub.status().assistant_note.as_deref(),
+            Some("Answered your last message.")
+        );
     }
 }

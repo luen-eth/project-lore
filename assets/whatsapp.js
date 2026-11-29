@@ -732,16 +732,48 @@
       const item = el("li", "board-item");
       const headRow = el("div", "board-item-head");
       const dirLabel = m.direction === "in" ? "← Incoming" : "→ Outgoing";
+      const number = m.phone || "number hidden by WhatsApp";
       const who = m.contact_name
-        ? `${visible(m.contact_name)} (${m.phone})`
+        ? `${visible(m.contact_name)} (${number})`
         : m.push_name
-          ? `${visible(m.push_name)} (${m.phone})`
+          ? `${visible(m.push_name)} (${number})`
           : m.phone || m.chat_jid;
+      const settings = ui.data.settings || {};
+      const fromOwner =
+        m.direction === "in" &&
+        !m.is_group &&
+        ((settings.owner_lid && m.sender_lid === settings.owner_lid) ||
+          (settings.owner_phone && m.sender_phone === settings.owner_phone));
       headRow.append(
-        el("span", "board-title", `${dirLabel} · ${who}`),
+        el("span", "board-title", `${dirLabel} · ${who}${fromOwner ? " · you" : ""}`),
         el("span", "muted small-text", `${m.timestamp}${m.source && m.source !== "whatsapp" ? " · " + visible(m.source) : ""}`)
       );
       item.append(headRow, el("p", "small-text", visible(m.body)));
+      if (
+        m.direction === "in" &&
+        !m.is_group &&
+        !fromOwner &&
+        (m.sender_lid || m.sender_phone) &&
+        mayIntegrations()
+      ) {
+        // Names this sender as the owner by WhatsApp's fixed id for them, not
+        // by their display name, which anyone can copy.
+        item.append(
+          button("This is me", "", async () => {
+            try {
+              await requestJson("/admin/api/whatsapp/owner", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: m.id }),
+              });
+              say("Saved: the assistant now answers this sender's messages.", "ok");
+              load();
+            } catch (err) {
+              say(err.message, "bad");
+            }
+          })
+        );
+      }
       if (!m.contact_name && m.phone && mayWrite()) {
         item.append(
           button("Save number to Rehber", "", () => {

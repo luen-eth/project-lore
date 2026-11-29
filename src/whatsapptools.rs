@@ -769,6 +769,7 @@ mod tests {
         // Record an incoming message from an unnamed number: auto-added to Rehber.
         lore.db
             .record_whatsapp_message(&NewWhatsappMessage {
+                sender_lid: String::new(),
                 msg_id: "MSG-100".into(),
                 chat_jid: "900001112233@s.whatsapp.net".into(),
                 phone: "+900001112233".into(),
