@@ -115,6 +115,8 @@
     <!-- Agents: the built-in agents' terminals, the browser window (enabled
          by browser.js when it is there) and the Agents panel. -->
     <div id="agents-menu" class="menu agents-menu" role="menu" aria-label="Agents" hidden>
+      <div id="agents-menu-active-head" class="menu-head" hidden>Active now</div>
+      <div id="agents-menu-active" class="menu-list" hidden></div>
       <div class="menu-head">Built-in agents</div>
       <div id="agents-menu-terminals" class="menu-list"></div>
       <div id="agents-menu-windows" class="menu-list">
@@ -128,11 +130,6 @@
          vaultfiles.js (and later modules) insert theirs after
          #integrations-toggle. -->
     <div id="settings-menu" class="actions menu settings-menu" role="menu" aria-label="Settings" hidden>
-      <div class="menu-head">Memory graph</div>
-      <div id="graph-mode-choice" class="mode-choice" role="radiogroup" aria-label="Memory graph mode">
-        <button type="button" role="radio" data-mode="engine" aria-checked="true"><strong>Network</strong><small>The classic graph, 2D / 3D</small></button>
-        <button type="button" role="radio" data-mode="galaxy" aria-checked="false"><strong>Galaxy</strong><small>Calm 2D map</small></button>
-      </div>
       <div class="menu-head">Sections</div>
       <button id="side-toggle" class="ghost only-narrow" type="button" aria-expanded="false">Overview</button>
       <button id="feed-toggle" class="ghost only-medium" type="button" aria-expanded="false">Activity</button>

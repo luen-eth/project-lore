@@ -1037,3 +1037,8 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .board-item { padding: 14px 16px; }
 .board-form { padding: 14px 16px; }
 .agent-row { padding-right: 8px; }
+
+/* The Settings menu is solid: no see-through glass behind its items. */
+#settings-menu.menu {
+  background: #141b2b; backdrop-filter: none; -webkit-backdrop-filter: none;
+}

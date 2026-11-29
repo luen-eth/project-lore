@@ -40,6 +40,9 @@ let hubs = new Int32Array(0), agents = new Int32Array(0);
 let anchor = new Float32Array(0); // hubs' homes, agents' places on the shell
 let reach = new Float32Array(0); // per hub: the radius its cluster needs
 let cloud = 200; // radius of the packed clusters
+// The classic layout (the 11/25 page's force simulation, in 3D): the
+// page's 2D view runs it on the main thread; the 3D view asks for it here.
+let classic = false;
 let alpha = 0;
 let paused = false, timer = 0, generation = 0;
 // Buffers the page has handed back, ready to carry positions again.
@@ -156,7 +159,7 @@ function seed(known) {
   }
 }
 
-function grid() {
+function grid(cell) {
   let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (let i = 0; i < count; i++) {
     const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
@@ -164,7 +167,7 @@ function grid() {
     if (y < minY) minY = y; if (y > maxY) maxY = y;
     if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
   }
-  let size = CUTOFF;
+  let size = cell || CUTOFF;
   let gx = Math.floor((maxX - minX) / size) + 1, gy = Math.floor((maxY - minY) / size) + 1, gz = Math.floor((maxZ - minZ) / size) + 1;
   // A layout thrown far out must not ask for a huge grid.
   while (gx * gy * gz > 32768) {
@@ -209,7 +212,88 @@ function repel(i, j) {
   vel[j * 3] += fx; vel[j * 3 + 1] += fy; vel[j * 3 + 2] += fz;
 }
 
+/* The 11/25 page's forces, with a third axis: every node pushes every
+   other within 300 (hubs and agents five times as hard), links pull to a
+   rest length (58 between memories, 46 + 11√m from a project, 230 from an
+   agent), a light pull to the middle, damping 0.82, alpha × 0.992. */
+function classicSeed(known) {
+  const random = Math.random;
+  const sphere = (r) => {
+    let x, y, z, d;
+    do { x = random() * 2 - 1; y = random() * 2 - 1; z = random() * 2 - 1; d = x * x + y * y + z * z; } while (d > 1 || d < 0.01);
+    return [x * r, y * r, z * r];
+  };
+  for (let i = 0; i < count; i++) {
+    if ((known && known[i]) || kind[i] === NEURON) continue;
+    const [x, y, z] = sphere(kind[i] === AGENT ? 420 : 260);
+    pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z;
+  }
+  for (let i = 0; i < count; i++) {
+    if ((known && known[i]) || kind[i] !== NEURON) continue;
+    const h = group[i];
+    const [x, y, z] = sphere(60);
+    pos[i * 3] = (h >= 0 ? pos[h * 3] : 0) + x; pos[i * 3 + 1] = (h >= 0 ? pos[h * 3 + 1] : 0) + y; pos[i * 3 + 2] = (h >= 0 ? pos[h * 3 + 2] : 0) + z;
+  }
+}
+
+function classicTick() {
+  const { gx, gy, gz } = grid(300);
+  const weight = (i) => (kind[i] === NEURON ? 1 : 5);
+  for (let i = 0; i < count; i++) {
+    const c = cellOf[i];
+    const cx = c % gx, cy = Math.floor(c / gx) % gy, cz = Math.floor(c / (gx * gy));
+    for (let z = Math.max(cz - 1, 0); z <= Math.min(cz + 1, gz - 1); z++) {
+      for (let y = Math.max(cy - 1, 0); y <= Math.min(cy + 1, gy - 1); y++) {
+        for (let x = Math.max(cx - 1, 0); x <= Math.min(cx + 1, gx - 1); x++) {
+          const cell = (z * gy + y) * gx + x;
+          for (let k = cellStart[cell], end = cellStart[cell + 1]; k < end; k++) {
+            const j = cellItems[k];
+            if (j <= i) continue;
+            let dx = pos[j * 3] - pos[i * 3], dy = pos[j * 3 + 1] - pos[i * 3 + 1], dz = pos[j * 3 + 2] - pos[i * 3 + 2];
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > 90000) continue;
+            if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; dz = Math.random() - 0.5; d2 = 0.25; }
+            const force = (weight(i) * weight(j) * 520) / (d2 + 40);
+            const d = Math.sqrt(d2);
+            const fx = (dx / d) * force, fy = (dy / d) * force, fz = (dz / d) * force;
+            vel[i * 3] -= fx; vel[i * 3 + 1] -= fy; vel[i * 3 + 2] -= fz;
+            vel[j * 3] += fx; vel[j * 3 + 1] += fy; vel[j * 3 + 2] += fz;
+          }
+        }
+      }
+    }
+  }
+  for (let l = 0; l < linkA.length; l++) {
+    const a = linkA[l], b = linkB[l];
+    const dx = pos[b * 3] - pos[a * 3], dy = pos[b * 3 + 1] - pos[a * 3 + 1], dz = pos[b * 3 + 2] - pos[a * 3 + 2];
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01;
+    let rest = 58, stiffness = 0.02 + linkStrength[l] * 0.05;
+    if (linkKind[l] === LINK_HUB) { rest = 46 + Math.sqrt(members[a] || members[b] || 1) * 11; stiffness = 0.05; }
+    if (linkKind[l] === LINK_AGENT) { rest = 230; stiffness = 0.008; }
+    const pull = (d - rest) * stiffness;
+    const fx = (dx / d) * pull, fy = (dy / d) * pull, fz = (dz / d) * pull;
+    vel[a * 3] += fx; vel[a * 3 + 1] += fy; vel[a * 3 + 2] += fz;
+    vel[b * 3] -= fx; vel[b * 3 + 1] -= fy; vel[b * 3 + 2] -= fz;
+  }
+  for (let i = 0; i < count; i++) {
+    const o = i * 3;
+    const gravity = kind[i] === HUB ? 0.012 : kind[i] === AGENT ? 0.0025 : 0.004;
+    vel[o] -= pos[o] * gravity; vel[o + 1] -= pos[o + 1] * gravity; vel[o + 2] -= pos[o + 2] * gravity;
+    if (fixed[i]) { vel[o] = 0; vel[o + 1] = 0; vel[o + 2] = 0; continue; }
+    let vx = vel[o] * 0.82, vy = vel[o + 1] * 0.82, vz = vel[o + 2] * 0.82;
+    const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
+    if (speed > 60) { const s = 60 / speed; vx *= s; vy *= s; vz *= s; }
+    vel[o] = vx; vel[o + 1] = vy; vel[o + 2] = vz;
+    pos[o] += vx * alpha; pos[o + 1] += vy * alpha; pos[o + 2] += vz * alpha;
+  }
+  alpha *= 0.992;
+  let far = 0;
+  for (let i = 0; i < count; i++) far = Math.max(far, Math.hypot(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]));
+  cloud = far || 200;
+}
+
 function tick() {
+  if (classic) { classicTick(); return; }
   const { gx, gy, gz } = grid();
   // Repulsion between nodes in the same or a neighbouring cell.
   for (let i = 0; i < count; i++) {
@@ -339,10 +423,12 @@ self.onmessage = (event) => {
     cellOf = new Int32Array(count); cellItems = new Int32Array(count);
     spare.length = 0;
     for (let k = 0; k < 2; k++) spare.push(new Float32Array(count * 3));
+    classic = !!message.classic && dims === 3;
     placeAnchors();
     // A first layout starts from scratch; an update keeps what the page
     // already placed and only seeds the newcomers.
-    seed(message.update ? message.known : null);
+    if (classic) classicSeed(message.update ? message.known : null);
+    else seed(message.update ? message.known : null);
     // An update carries on from where the layout was: it does not stop
     // one that is still settling.
     alpha = message.update ? Math.max(alpha, message.alpha) : message.alpha;

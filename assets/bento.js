@@ -133,10 +133,9 @@
 
   new ResizeObserver(() => { if (graph && graph.mode !== "galaxy" && graph.bentoMounted) graph.resize(); }).observe(stage);
 
+  // The network graph only (2D and 3D); Galaxy is no longer offered.
   function graphStyle() {
-    const asked = new URLSearchParams(location.search).get("graph");
-    if (asked === "2d" || asked === "3d") return "engine";
-    return store.get(STYLE_KEY) === "galaxy" ? "galaxy" : "engine";
+    return "engine";
   }
 
   /* Swaps the global graph between the galaxy and the engine, carrying
@@ -434,7 +433,37 @@
 
   /* The built-in agents in the Agents menu, from the terminal launcher's
      list (builtin.js): a connected agent opens its terminal window. */
+  /* The agents active now (seen in the last five minutes, the count on the
+     Agents tab), each with what it did last; a click shows its memories on
+     the graph. */
+  function fillActiveAgents() {
+    const box = $("agents-menu-active");
+    const active = state.agents
+      .filter((agent) => agent.seconds_since_seen !== null && agent.seconds_since_seen < 300)
+      .sort((a, b) => a.seconds_since_seen - b.seconds_since_seen);
+    box.replaceChildren();
+    box.hidden = $("agents-menu-active-head").hidden = !active.length;
+    for (const agent of active) {
+      const item = el("button", "menu-item");
+      item.type = "button";
+      item.setAttribute("role", "menuitem");
+      const image = el("img", "menu-avatar");
+      image.src = `/admin/avatars/${encodeURIComponent(avatarOf(agent.name))}.svg`;
+      image.alt = "";
+      const last = state.lastAction.get(agent.name);
+      const did = last ? `${(TOOLS[last.tool] || { verb: last.tool }).verb}${last.project ? " · " + last.project : ""}` : "seen";
+      const text = el("span");
+      text.append(el("strong", "", displayName(agent.name)), el("small", "", `${did} · ${relative(agent.seconds_since_seen)}`));
+      const dot = el("span", "state-dot active");
+      item.append(image, text, dot);
+      item.title = `Show ${agent.name}'s memories on the graph`;
+      item.addEventListener("click", () => { closeMenus(); showDestination("graph"); toggleFilter("agent", agent.name); });
+      box.append(item);
+    }
+  }
+
   async function fillAgentsMenu() {
+    fillActiveAgents();
     const box = $("agents-menu-terminals");
     const terminals = window.loreTerminals;
     $("agents-menu-manage").hidden = $("agents-toggle").hidden;

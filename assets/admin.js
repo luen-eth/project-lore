@@ -30,9 +30,10 @@ const LINK_VISIBILITY = {
   over2d: false, // the 2D view draws links under the nodes' glow
   lengthFade: false,
 };
-/* The default framing of the network graph (2D and 3D), and what the fit
-   button returns to: this much closer than the whole cloud, so the web
-   fills the card and runs past its edges (the owner's choice). */
+/* The default framing of the 3D network graph, and what the fit button
+   returns to: this much closer than the whole cloud, so the web fills the
+   card and runs past its edges (the owner's choice). The 2D view frames
+   the whole cloud, as on the 11/25 page. */
 const FIT_CLOSER = 1.9;
 const TOOLS = {
   hello: { verb: "opened a session", tone: "write" },
@@ -174,16 +175,12 @@ class FlatGraph {
     requestAnimationFrame((t) => this.frame(t));
   }
 
+  /* The 2D view is the 11/25 page's graph: its own force simulation on
+     the main thread (`tick`), no worker (the owner's choice). */
   startWorker() {
     this.worker = null;
-    try {
-      this.worker = new Worker("/admin/graph-worker.js");
-    } catch (_) {
-      return; // the layout runs on the main thread
-    }
-    this.worker.onmessage = (event) => this.positions(event.data);
-    this.worker.onerror = () => { this.worker = null; this.ready = true; this.alpha = Math.max(this.alpha, 0.5); };
   }
+
 
   /* Positions from the worker (x, y of each node; z is 0); the buffer goes
      back for the next ones. */
@@ -313,7 +310,7 @@ class FlatGraph {
     const padTop = this.chrome ? 84 : 40, padBottom = this.chrome ? 84 : 48;
     const w = Math.max(this.width - padLeft - padRight, 100);
     const h = Math.max(this.height - padTop - padBottom, 100);
-    const k = Math.min(w / Math.max(maxX - minX, 200), h / Math.max(maxY - minY, 200), 1.7) * FIT_CLOSER;
+    const k = Math.min(w / Math.max(maxX - minX, 200), h / Math.max(maxY - minY, 200), 1.7);
     this.view.k = k;
     this.view.x = padLeft + w / 2 - ((minX + maxX) / 2) * k;
     this.view.y = padTop + h / 2 - ((minY + maxY) / 2) * k;
@@ -434,29 +431,17 @@ class FlatGraph {
     const dimming = this.hover || this.focus;
     const thin = 1 / Math.sqrt(k);
 
-    // Links, batched by colour and brightness.
-    // Links: alphas from LINK_VISIBILITY, brighter under a hover or a
-    // filter, the rest dimmed.
+    // Links, batched by colour and brightness, as on the 11/25 page: in the
+    // colour of their project, 0.2 + 0.4 × similarity between memories,
+    // 0.16 from a project, 0.1 from an agent, 0.03 when dimmed.
     const drawLinks = () => {
       const batches = new Map();
-      const reach = 150;
       for (const link of this.links) {
         const lit = !dimming || (this.bright(link.a) && this.bright(link.b));
         const color = link.kind === "synapse" ? link.b.color : link.a.color;
         let alpha = 0.03;
-        if (lit) {
-          const V = LINK_VISIBILITY;
-          if (link.kind === "hub") alpha = V.hub;
-          else if (link.kind === "agent") alpha = dimming ? 0.3 : V.agent;
-          else if (link.a.hub === link.b.hub || dimming) alpha = V.sameProject + link.strength * V.sameProjectGain;
-          else {
-            alpha = V.crossProject + link.strength * V.crossProjectGain;
-            if (V.lengthFade) alpha *= Math.min(Math.max(1.3 - Math.hypot(link.b.x - link.a.x, link.b.y - link.a.y) / reach, 0.05), 1);
-          }
-        }
-        if (alpha < 0.008) continue;
-        alpha = Math.round(alpha * 40) / 40 || 0.01;
-        const key = color + "|" + alpha.toFixed(3) + "|" + link.kind;
+        if (lit) alpha = link.kind === "hub" ? 0.16 : link.kind === "agent" ? 0.1 : 0.2 + link.strength * 0.4;
+        const key = color + "|" + alpha.toFixed(2) + "|" + link.kind;
         if (!batches.has(key)) batches.set(key, { color, alpha, kind: link.kind, lines: [] });
         batches.get(key).lines.push(link);
       }
@@ -465,7 +450,7 @@ class FlatGraph {
         for (const { a, b } of batch.lines) { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
         ctx.strokeStyle = batch.color;
         ctx.globalAlpha = batch.alpha;
-        ctx.lineWidth = (batch.kind === "synapse" ? LINK_VISIBILITY.width2d : LINK_VISIBILITY.width2d * 0.75) / k;
+        ctx.lineWidth = (batch.kind === "synapse" ? 0.9 : 0.5) * thin;
         ctx.setLineDash(batch.kind === "agent" ? [3 * thin, 5 * thin] : []);
         ctx.stroke();
       }
@@ -503,13 +488,8 @@ class FlatGraph {
       const lit = !dimming || this.bright(node);
       const breathing = REDUCED_MOTION ? 1 : 1 + Math.sin(time / 900 + node.phase) * 0.07;
       const r = node.radius * (node === this.hover || node === this.selected ? 1.5 : 1) * breathing;
-      // However far out the view is, a node keeps a visible dot (2.6 px);
-      // a glow grown past its own size is fainter, so a zoomed-out field
-      // stays a scatter of points instead of adding up to a white ball.
-      const own = r * (node.kind === "neuron" ? 3.2 : 2.5);
-      const glow = Math.max(own, (2.6 * Math.sqrt(r / 3.4)) / k);
-      const fade = Math.max(own / glow, 0.45);
-      ctx.globalAlpha = (lit ? (node.hollow ? 0.55 : 1) : 0.1) * fade;
+      const glow = r * (node.kind === "neuron" ? 3.2 : 2.5);
+      ctx.globalAlpha = lit ? (node.hollow ? 0.55 : 1) : 0.1;
       ctx.drawImage(this.sprite(node.color), node.x - glow, node.y - glow, glow * 2, glow * 2);
     }
     ctx.globalCompositeOperation = "source-over";
@@ -602,45 +582,14 @@ class FlatGraph {
       return true;
     });
 
-    // Labels: agents always, projects (largest first) and entries when
-    // zoomed in with labels on, none covering another.
+    // Labels as on the 11/25 page: projects and agents always, entries when
+    // zoomed in.
     ctx.textAlign = "center";
-    const boxes = [];
-    const fits = (x0, y0, x1, y1) => {
-      for (const b of boxes) if (x0 < b[2] && b[0] < x1 && y0 < b[3] && b[1] < y1) return false;
-      boxes.push([x0, y0, x1, y1]);
-      return true;
-    };
-    const near = this.hover || this.selected;
-    const nearHub = near ? (near.kind === "hub" ? near.key : near.hub || null) : null;
-    const order = this.labelOrder || (this.labelOrder = []);
-    order.length = 0;
     for (const node of this.nodes) {
-      if (!node.label) continue;
-      // With labels hidden only the agents keep their names (and the
-      // project under the pointer).
-      if (!this.showLabels && node.kind !== "agent" && node.key !== nearHub) continue;
-      if (dimming && node.kind !== "agent" && !this.bright(node)) continue;
-      if (node.kind === "neuron" && k <= 2.1) continue;
-      const sx = node.x * k + x, sy = node.y * k + y;
-      if (sx < -80 || sx > this.width + 80 || sy < -20 || sy > this.height + 20) continue;
-      node.labelRank = node.kind === "agent" ? 3e9 : node.key === nearHub ? 2e9 : node.kind === "hub" ? 1e9 + (node.members || 0) : node.radius;
-      order.push(node);
-    }
-    order.sort((a, b) => b.labelRank - a.labelRank);
-    for (const node of order) {
       const lit = !dimming || this.bright(node);
-      const sx = node.x * k + x, sy = node.y * k + y;
-      if (node.kind === "hub") {
-        const half = node.label.length * 3.5 + 4, bottom = sy - node.radius * 2 * k - 7;
-        if (!fits(sx - half, bottom - 15, sx + half, bottom + 2)) continue;
-      } else if (node.kind === "agent") {
-        const half = node.label.length * 3.4 + 4, top = sy + node.radius * 1.9 * k + 4;
-        if (!fits(sx - half, top, sx + half, top + 15)) continue;
-      } else {
-        const half = Math.min(node.label.length, 34) * 3 + 4, top = sy + node.radius * k + 2;
-        if (!fits(sx - half, top, sx + half, top + 14)) continue;
-      }
+      if (!node.label) continue;
+      // With labels hidden only the agents keep their names.
+      if (!this.showLabels && node.kind !== "agent") continue;
       if (node.kind === "hub") {
         ctx.globalAlpha = lit ? 0.94 : 0.15;
         ctx.fillStyle = "#e9eefb";
@@ -1310,12 +1259,12 @@ class Graph3D {
     if (this.worker) {
       const copy = pos.slice();
       const message = {
-        type: "data", generation: this.generation, positions: copy, dims: 3, known,
+        type: "data", generation: this.generation, positions: copy, dims: 3, classic: true, known,
         kind: Uint8Array.from(this.nodes, (n) => KIND_CODE[n.kind] || 0),
         members: Float32Array.from(this.nodes, (n) => n.members || 0),
         group: Int32Array.from(this.nodes, (n) => (n.kind === "hub" ? n.i : n.hub && this.byId.has(n.hub) ? this.byId.get(n.hub).i : -1)),
         linkA: this.linkA.slice(), linkB: this.linkB.slice(), linkKind: this.linkKind.slice(), linkStrength: this.linkStrength.slice(),
-        alpha, update: hadNodes, warmup: hadNodes ? 0 : 140,
+        alpha, update: hadNodes, warmup: hadNodes ? 0 : 240,
       };
       this.worker.postMessage(message, [copy.buffer, known.buffer, message.kind.buffer, message.members.buffer, message.group.buffer, message.linkA.buffer,
         message.linkB.buffer, message.linkKind.buffer, message.linkStrength.buffer]);
@@ -2392,13 +2341,10 @@ function wantedGraphMode() {
 // The Galaxy (galaxy.js, the default under Settings → Memory graph) is
 // built instead when it is the chosen style, so the WebGL engine is made
 // only when it is used (bento.js switches between the two).
+/* Galaxy (galaxy.js) is no longer offered: the network graph, in 2D or
+   3D, is the only memory graph (the owner's choice, 2026-11-29). */
 function galaxyChosen() {
-  if (!window.LoreGalaxy || !$("galaxy")) return false;
-  const asked = new URLSearchParams(location.search).get("graph");
-  if (asked === "2d" || asked === "3d") return false;
-  let stored = null;
-  try { stored = localStorage.getItem("lore.graph.style"); } catch { /* private mode */ }
-  return stored === "galaxy";
+  return false;
 }
 let graph = galaxyChosen()
   ? new window.LoreGalaxy($("galaxy"), $("graph-stage"))

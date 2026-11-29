@@ -1229,40 +1229,32 @@ Overview is a grid of cards, each filled from what the page already loads:
 Projects (settings gear → Projects) shows the projects list (renaming included),
 the sessions, the connected models and the last 30 days. Files is the project files
 and notes; Vaults is the encrypted file vault, shown when the vault is offered to the
-user. The **Agents** menu lists the built-in agents and opens their terminal (the
+user. The **Agents** menu shows first the agents active now (seen in the last five
+minutes, the count on its tab) with what each did last, a click showing its
+memories on the graph; then it lists the built-in agents and opens their terminal (the
 windows float above the page, movable and resizable as before), opens the agent
 browser's live window straight away (starting Chrome when it is not running; a
 refusal shows in the Browser panel) and opens the Agents panel. The
-**settings gear** holds the graph mode and every other section (Projects, To-do,
+**settings gear** holds every other section (Projects, To-do,
 Notes, Files, Integrations, Servers, Databases, Vault, Search model (the embedding model, its own
 panel), Profile and
 rules, Browser (its state, switches and allowlist), Users, Backup and restore, Sign
 out), each shown with the same permissions as before. On a phone the cards stack
 in one column and the tab bar reads Overview, Projects, Activity, Board, Files and
-More (with Memories, the graph full size, the Agents menu and the graph mode).
+More (with Memories, the graph full size and the Agents menu).
 
-**Graph mode** (settings gear → Memory graph, remembered per browser as
-`lore.graph.style`): **Network**, the default, is the classic graph: projects as
+**The memory graph** is the network of the 11/25 page, the owner's choice
+(there is no other mode any more; Galaxy is gone from the settings): projects as
 coloured rings with their names, memories as glowing dots, agents as diamonds, and
-links in their project's colour (0.2 + 0.4 × similarity between memories, 0.16 from a
-project to its memories, 0.1 from an agent, under the dots' glow), in 2D or in 3D
-(the 2D/3D buttons; 2D by default), with names shown until the owner hides them
-(`lore.graph.labels.v3`). **Galaxy** is a calm flat map (`galaxy.js`, a 2D
-canvas) with a layout of its own (`layoutGalaxies()`): each of the largest projects
-(up to 16, from 8 memories) is a spiral galaxy, a hot core and a soft haze of its
-colour with its memories as filled glowing dots on two or three logarithmic arms;
-the small projects are dim star dust in a few loose clouds; the agents sit on a rim
-around them with their names (on hover only in a small card) and a fan of lines to
-the memories they wrote. Links inside a galaxy are thin coloured lines, links between
-galaxies faint arcs. The layout is deterministic: the same memories give the same
-picture, and a new memory takes the next place on its galaxy's arm. Hovering shows
-the memory, a click opens it, and it draws only when something changes. The WebGL
-engine is not even built while Galaxy is the chosen mode. Network's 3D is the
-WebGL view described below, drawn in the card. In both, links are drawn with normal alpha blending, never additive, so a
-dense web stays a web of distinct lines; the engine's link alphas are in
-`LINK_VISIBILITY` at the top of `assets/admin.js`, the galaxy's in `LOOK` at the top
-of `assets/galaxy.js`. `/admin?graph=3d` or `?graph=2d` opens the engine for that
-visit.
+links in their project's colour (0.2 + 0.4 × similarity between memories, 0.16 from
+a project to its memories, 0.1 from an agent, under the dots' glow). The 2D view
+(the default) runs that page's own force simulation on the main thread (`tick` in
+`FlatGraph`, `assets/admin.js`) and frames the whole cloud; the 3D view (the cube
+button) runs the same forces with a third axis in the layout worker
+(`classicTick` in `assets/graph-worker.js`) and opens 1.9× closer than the whole
+cloud (`FIT_CLOSER`). Names show until the owner hides them
+(`lore.graph.labels.v3`). Links are drawn with normal alpha blending, never
+additive. `/admin?graph=3d` or `?graph=2d` opens that view for the visit.
 
 **While it loads** (a reload, a sign-in) the page shows the lore mark with "Loading
 memories…" over the graph, a dash in every counter and grey rows in the lists and in
