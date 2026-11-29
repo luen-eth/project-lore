@@ -7,6 +7,11 @@
 //!
 //! Mail is written by other people: every answer that carries message
 //! content starts with `UNTRUSTED`.
+//!
+//! The one exception to looking only is `mail_reply` (level `full`): it
+//! answers one message, to the address the message itself names, over
+//! SMTP with the same account (`mailsend`), and puts a copy into the sent
+//! folder with `APPEND`. The original is still only examined and peeked.
 
 use std::{
     sync::{Arc, OnceLock},
@@ -30,7 +35,7 @@ use crate::{
 /// The id the mailbox has in the vault, the level table and the log.
 pub const ID: &str = MAIL_PROVIDER;
 /// How the page and `integrations` name it.
-pub const LABEL: &str = "Mailbox (IMAP, read-only)";
+pub const LABEL: &str = "Mailbox (IMAP; replies over SMTP)";
 /// IMAP over implicit TLS.
 pub const DEFAULT_PORT: u16 = 993;
 /// The only things the `mail` tool does.
@@ -174,16 +179,40 @@ pub fn check_password(password: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// An agent's level on the mailbox: `off` or `read`. The more restrictive
-/// of the token's and the session's agent, like the services; `full` is
-/// read, and no row is off.
+/// An agent's level on the mailbox: `off`, `read` (look) or `full` (look
+/// and reply). The more restrictive of the token's and the session's
+/// agent, like the services; no row is off.
 pub fn level(db: &Db, token_agent: &str, session_agent: &str) -> anyhow::Result<&'static str> {
-    Ok(
-        match ops::effective_level(db, token_agent, session_agent, ID)? {
-            "off" => "off",
-            _ => "read",
-        },
-    )
+    ops::effective_level(db, token_agent, session_agent, ID)
+}
+
+/// The SMTP server replies go through: `LORE_MAIL_SMTP_HOST` and
+/// `LORE_MAIL_SMTP_PORT` when set, otherwise the mailbox's own host on
+/// port 465 (SMTP over implicit TLS). Always TLS, always a public address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Smtp {
+    pub host: String,
+    pub port: u16,
+}
+
+impl Smtp {
+    pub fn for_mailbox(mailbox: &Mailbox) -> Result<Self, String> {
+        let host = match std::env::var("LORE_MAIL_SMTP_HOST") {
+            Ok(host) if !host.trim().is_empty() => normalize_host(&host)
+                .map_err(|_| "LORE_MAIL_SMTP_HOST is not a plain host name".to_string())?,
+            _ => mailbox.host.clone(),
+        };
+        let port = match std::env::var("LORE_MAIL_SMTP_PORT") {
+            Ok(port) if !port.trim().is_empty() => port
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or("LORE_MAIL_SMTP_PORT must be a port between 1 and 65535")?,
+            _ => crate::mailsend::SMTP_DEFAULT_PORT,
+        };
+        Ok(Self { host, port })
+    }
 }
 
 /// What the access check hands the caller: where the mailbox is and its
@@ -194,15 +223,17 @@ pub struct Granted {
     pub password: Secret,
 }
 
-/// The access check in front of every `mail` call, in the order of the
-/// services: the vault, the kill switch, the stored mailbox, the agent's
-/// level. Only then is the password decrypted. The error is the sentence
-/// the agent sees; it never carries a credential.
+/// The access check in front of every `mail` and `mail_reply` call, in
+/// the order of the services: the vault, the kill switch, the stored
+/// mailbox, the agent's level (`full` for a reply). Only then is the
+/// password decrypted. The error is the sentence the agent sees; it never
+/// carries a credential.
 pub fn authorize(
     db: &Db,
     key: Option<&VaultKey>,
     token_agent: &str,
     session_agent: &str,
+    reply: bool,
 ) -> Result<Granted, String> {
     let internal = |error: anyhow::Error| format!("internal error: {error}");
     let Some(key) = key else {
@@ -216,12 +247,22 @@ pub fn authorize(
             "no mailbox is stored; the administrator adds it in the Integrations panel".into(),
         );
     };
-    if level(db, token_agent, session_agent).map_err(internal)? == "off" {
-        return Err(
-            "you have no access to the mailbox: someone with the integrations permission must \
-             set your level for `mail` to read"
-                .into(),
-        );
+    match level(db, token_agent, session_agent).map_err(internal)? {
+        "off" => {
+            return Err(
+                "you have no access to the mailbox: someone with the integrations permission \
+                 must set your level for `mail` to read"
+                    .into(),
+            );
+        }
+        "read" if reply => {
+            return Err(
+                "you may only look at the mailbox: replying needs level full for `mail`, which \
+                 someone with the integrations permission sets"
+                    .into(),
+            );
+        }
+        _ => {}
     }
     let (mailbox, password) = Mailbox::open(key, &stored).map_err(internal)?;
     Ok(Granted { mailbox, password })
@@ -292,21 +333,58 @@ impl Action {
     }
 }
 
+/// The folder an agent named: `inbox` when none, one line, not too long.
+fn check_folder(folder: Option<&str>) -> Result<String, String> {
+    let folder = folder.unwrap_or("").trim();
+    if folder.is_empty() {
+        return Ok("inbox".into());
+    }
+    if folder.chars().count() > MAX_FOLDER_CHARS || folder.chars().any(char::is_control) {
+        return Err(format!(
+            "folder must be one line of at most {MAX_FOLDER_CHARS} characters"
+        ));
+    }
+    Ok(folder.to_string())
+}
+
+/// A message's uid from `list`: a positive 32-bit number.
+fn check_uid(uid: Option<i64>, what: &str) -> Result<u32, String> {
+    match uid {
+        Some(uid) if (1..=i64::from(u32::MAX)).contains(&uid) => Ok(uid as u32),
+        Some(_) => Err("uid must be a positive number from `list`".into()),
+        None => Err(format!("{what} needs the message's `uid` (from `list`)")),
+    }
+}
+
+/// One checked `mail_reply` call: which message, and the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub folder: String,
+    pub uid: u32,
+    pub body: String,
+}
+
+impl Reply {
+    /// The path of its log row: the folder and the uid, never the
+    /// recipient or the text.
+    pub fn log_path(&self) -> String {
+        format!("{} uid {}", self.folder, self.uid)
+    }
+}
+
+/// Checks a reply's arguments before anything is decrypted or connected.
+pub fn parse_reply(folder: Option<&str>, uid: Option<i64>, body: &str) -> Result<Reply, String> {
+    Ok(Reply {
+        folder: check_folder(folder)?,
+        uid: check_uid(uid, "a reply")?,
+        body: crate::mailsend::check_body(body)?,
+    })
+}
+
 /// Checks the arguments before anything is decrypted or connected.
 pub fn parse(query: &Query) -> Result<Action, String> {
     let action = query.action.trim().to_ascii_lowercase();
-    let folder = || -> Result<String, String> {
-        let folder = query.folder.as_deref().unwrap_or("").trim();
-        if folder.is_empty() {
-            return Ok("inbox".into());
-        }
-        if folder.chars().count() > MAX_FOLDER_CHARS || folder.chars().any(char::is_control) {
-            return Err(format!(
-                "folder must be one line of at most {MAX_FOLDER_CHARS} characters"
-            ));
-        }
-        Ok(folder.to_string())
-    };
+    let folder = || check_folder(query.folder.as_deref());
     match action.as_str() {
         "folders" => Ok(Action::Folders),
         "list" => {
@@ -331,11 +409,7 @@ pub fn parse(query: &Query) -> Result<Action, String> {
             })
         }
         "read" => {
-            let uid = match query.uid {
-                Some(uid) if (1..=i64::from(u32::MAX)).contains(&uid) => uid as u32,
-                Some(_) => return Err("uid must be a positive number from `list`".into()),
-                None => return Err("read needs the message's `uid` (from `list`)".into()),
-            };
+            let uid = check_uid(query.uid, "read")?;
             Ok(Action::Read {
                 folder: folder()?,
                 uid,
@@ -558,6 +632,67 @@ pub async fn test(mailbox: Mailbox, password: Secret, guard: ops::Guard) -> Resu
     }
 }
 
+/// One reply, end to end: read the original's headers over IMAP, send the
+/// reply over SMTP, put a copy into the sent folder. Every stored secret
+/// (the mailbox password included) is redacted from the text before it
+/// is sent, so a reply cannot carry a credential out.
+pub async fn reply(
+    mailbox: Mailbox,
+    password: Secret,
+    guard: ops::Guard,
+    smtp: Smtp,
+    mut reply: Reply,
+) -> Result<String, Failure> {
+    reply.body = guard.redact(&reply.body, password.expose());
+    let account = mailbox.account.clone();
+    match on_session_thread(
+        Target::Tls(mailbox),
+        account,
+        password,
+        guard,
+        Job::Reply {
+            reply,
+            smtp: SmtpTarget::Tls(smtp),
+        },
+    )
+    .await
+    {
+        Ok(Done::Text { text, .. }) => Ok(text),
+        Ok(Done::Count(count)) => Ok(count.to_string()),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// The same reply over plain TCP to the tests' scripted IMAP and SMTP
+/// servers.
+#[cfg(test)]
+pub async fn reply_plain(
+    imap: std::net::SocketAddr,
+    smtp: std::net::SocketAddr,
+    account: &str,
+    password: Secret,
+    guard: ops::Guard,
+    mut reply: Reply,
+) -> Result<String, Failure> {
+    reply.body = guard.redact(&reply.body, password.expose());
+    match on_session_thread(
+        Target::Plain(imap),
+        account.to_string(),
+        password,
+        guard,
+        Job::Reply {
+            reply,
+            smtp: SmtpTarget::Plain(smtp),
+        },
+    )
+    .await
+    {
+        Ok(Done::Text { text, .. }) => Ok(text),
+        Ok(Done::Count(count)) => Ok(count.to_string()),
+        Err(failure) => Err(failure),
+    }
+}
+
 /// The same call over plain TCP to any address, for the tests' scripted
 /// server only.
 #[cfg(test)]
@@ -702,6 +837,15 @@ enum Target {
     Plain(std::net::SocketAddr),
 }
 
+/// Where a reply is sent.
+enum SmtpTarget {
+    /// The SMTP server, over implicit TLS, at a public address only.
+    Tls(Smtp),
+    /// Any address over plain TCP: the tests' scripted server.
+    #[cfg(test)]
+    Plain(std::net::SocketAddr),
+}
+
 /// Connects to the target and runs the job; on the session thread.
 async fn connect_and_run(
     target: Target,
@@ -711,7 +855,7 @@ async fn connect_and_run(
 ) -> Result<Done, MailError> {
     match target {
         Target::Tls(mailbox) => {
-            let stream = connect_tls(&mailbox).await?;
+            let stream = connect_tls(&mailbox.host, mailbox.port).await?;
             session(stream, account, password, job).await
         }
         #[cfg(test)]
@@ -793,13 +937,14 @@ pub fn is_public_address(ip: std::net::IpAddr) -> bool {
 /// them (the address checked is the address used: nothing is resolved
 /// twice), then the TLS handshake, within the connect timeout.
 async fn connect_tls(
-    mailbox: &Mailbox,
+    host: &str,
+    port: u16,
 ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, MailError> {
-    let name = rustls::pki_types::ServerName::try_from(mailbox.host.clone())
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| MailError::Transport("the host name is not valid".into()))?;
     tokio::time::timeout(CONNECT_TIMEOUT, async {
         let resolved: Vec<std::net::SocketAddr> =
-            tokio::net::lookup_host((mailbox.host.as_str(), mailbox.port))
+            tokio::net::lookup_host((host, port))
                 .await
                 .map_err(|_| MailError::Transport("the host name could not be resolved".into()))?
                 .collect();
@@ -835,6 +980,7 @@ async fn connect_tls(
 enum Job {
     Do(Action),
     CountFolders,
+    Reply { reply: Reply, smtp: SmtpTarget },
 }
 
 enum Done {
@@ -878,6 +1024,14 @@ where
             untrusted: !matches!(action, Action::Folders),
             text,
         }),
+        // The answer names the recipient and the subject, both taken
+        // from the original: untrusted.
+        Job::Reply { reply, smtp } => send_reply(&mut session, account, password, &reply, smtp)
+            .await
+            .map(|text| Done::Text {
+                untrusted: true,
+                text,
+            }),
     };
     let _ = session.logout().await;
     result
@@ -1052,6 +1206,116 @@ where
             ))
         }
     }
+}
+
+/// A reply on an open IMAP session: the original's headers (examined and
+/// peeked, never changed), the message, SMTP, then `APPEND` to the sent
+/// folder. Once the SMTP server has taken the message the call succeeds:
+/// a copy that could not be saved is said in the answer, not an error, so
+/// nobody sends the reply twice.
+async fn send_reply<T>(
+    session: &mut Session<T>,
+    account: &str,
+    password: &Secret,
+    reply: &Reply,
+    smtp: SmtpTarget,
+) -> Result<String, MailError>
+where
+    T: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use crate::mailsend;
+    let from = account.trim();
+    if !mailsend::is_address(from) {
+        return Err(MailError::Refused(
+            "the mailbox's account is not a plain e-mail address, and replies are sent from it"
+                .into(),
+        ));
+    }
+    let list = folders(session).await?;
+    let name = resolve_folder(&list, &reply.folder).map_err(MailError::Refused)?;
+    session.examine(&name).await.map_err(server_error)?;
+    let fetches = fetch_all(
+        session,
+        &reply.uid.to_string(),
+        &format!(
+            "(UID BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO SUBJECT MESSAGE-ID REFERENCES \
+             IN-REPLY-TO)]<0.{MAX_HEADER_BYTES}>)"
+        ),
+    )
+    .await?;
+    let Some(fetch) = fetches.iter().find(|fetch| fetch.uid == Some(reply.uid)) else {
+        return Err(MailError::Refused(format!(
+            "there is no message with uid {} in {name}",
+            reply.uid
+        )));
+    };
+    let original = mailsend::original_from_header(fetch.header().unwrap_or_default())
+        .map_err(MailError::Refused)?;
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let message = mailsend::compose(
+        from,
+        &original,
+        &reply.body,
+        &mailsend::rfc5322_date(seconds),
+        &mailsend::new_message_id(from),
+    );
+    let helo = from.rsplit_once('@').map_or("lore", |(_, domain)| domain);
+    let sent = match smtp {
+        SmtpTarget::Tls(smtp) => {
+            let stream = connect_tls(&smtp.host, smtp.port).await?;
+            mailsend::deliver(
+                stream,
+                helo,
+                account,
+                password.expose(),
+                from,
+                &original.to,
+                &message,
+            )
+            .await
+        }
+        #[cfg(test)]
+        SmtpTarget::Plain(address) => {
+            let stream = tokio::net::TcpStream::connect(address)
+                .await
+                .map_err(|_| MailError::Transport("the connection failed".into()))?;
+            mailsend::deliver(
+                stream,
+                helo,
+                account,
+                password.expose(),
+                from,
+                &original.to,
+                &message,
+            )
+            .await
+        }
+    };
+    sent.map_err(|error| match error {
+        mailsend::SmtpError::Transport(reason) => {
+            MailError::Transport(format!("SMTP: {reason}; the reply was not sent"))
+        }
+        mailsend::SmtpError::Login => MailError::Login,
+        mailsend::SmtpError::Refused(reason) => {
+            MailError::Refused(format!("{reason}; the reply was not sent"))
+        }
+    })?;
+    let copy = match resolve_folder(&list, "sent") {
+        Ok(sent) => match session.append(&sent, Some("(\\Seen)"), None, &message).await {
+            Ok(()) => format!("A copy is in {sent}."),
+            Err(_) => format!("The copy could not be saved in {sent}."),
+        },
+        Err(_) => "The mailbox has no sent folder, so no copy was saved.".to_string(),
+    };
+    Ok(format!(
+        "Sent the reply to {} ({}), {} characters, in answer to uid {} in {name}. {copy}",
+        original.to,
+        one_line(&original.subject, MAX_LINE_CHARS),
+        reply.body.chars().count(),
+        reply.uid
+    ))
 }
 
 /// `UID FETCH`, every answer collected.
@@ -1582,7 +1846,7 @@ mod tests {
         let db = temp_db();
         let key = VaultKey::from_env_value(&"cd".repeat(32)).unwrap().unwrap();
         // Nothing stored yet.
-        let error = authorize(&db, Some(&key), "claude", "claude").unwrap_err();
+        let error = authorize(&db, Some(&key), "claude", "claude", false).unwrap_err();
         assert!(error.contains("no mailbox"), "{error}");
         let mailbox = Mailbox {
             host: "imap.example.com".into(),
@@ -1604,28 +1868,36 @@ mod tests {
         assert_eq!(db.ops_level("claude", "mail").unwrap(), "off");
         assert_eq!(db.ops_level("claude", "github").unwrap(), "full");
         assert_eq!(level(&db, "claude", "claude").unwrap(), "off");
-        let error = authorize(&db, Some(&key), "claude", "claude").unwrap_err();
+        let error = authorize(&db, Some(&key), "claude", "claude", false).unwrap_err();
         assert!(error.contains("no access to the mailbox"), "{error}");
 
         // read allows.
         db.set_ops_level("claude", "mail", "read").unwrap();
-        let granted = authorize(&db, Some(&key), "claude", "claude").unwrap();
+        let granted = authorize(&db, Some(&key), "claude", "claude", false).unwrap();
         assert_eq!(granted.mailbox, mailbox);
         assert_eq!(granted.password.expose(), "mail-password-1");
         assert!(!format!("{granted:?}").contains("mail-password-1"));
 
-        // full is stored and treated as read.
+        // read looks but may not reply.
+        let error = authorize(&db, Some(&key), "claude", "claude", true).unwrap_err();
+        assert!(error.contains("replying needs level full"), "{error}");
+
+        // full is stored as full and allows replies.
         db.set_ops_level("codex", "mail", "full").unwrap();
-        assert_eq!(db.ops_level("codex", "mail").unwrap(), "read");
+        assert_eq!(db.ops_level("codex", "mail").unwrap(), "full");
         assert!(
             db.ops_permissions()
                 .unwrap()
                 .iter()
-                .any(|row| row.agent == "codex" && row.provider == "mail" && row.level == "read")
+                .any(|row| row.agent == "codex" && row.provider == "mail" && row.level == "full")
         );
-        assert_eq!(level(&db, "codex", "codex").unwrap(), "read");
+        assert_eq!(level(&db, "codex", "codex").unwrap(), "full");
+        assert!(authorize(&db, Some(&key), "codex", "codex", true).is_ok());
+        assert!(authorize(&db, Some(&key), "codex", "codex", false).is_ok());
         // A session naming another agent gets the stricter of the two.
         assert_eq!(level(&db, "codex", "gemini").unwrap(), "off");
+        assert_eq!(level(&db, "codex", "claude").unwrap(), "read");
+        assert!(authorize(&db, Some(&key), "codex", "claude", true).is_err());
 
         // off removes the grant again.
         db.set_ops_level("codex", "mail", "off").unwrap();
@@ -1639,12 +1911,12 @@ mod tests {
 
         // The kill switch covers the mailbox.
         db.set_ops_enabled(false).unwrap();
-        let error = authorize(&db, Some(&key), "claude", "claude").unwrap_err();
+        let error = authorize(&db, Some(&key), "claude", "claude", false).unwrap_err();
         assert!(error.contains("switched off"), "{error}");
         db.set_ops_enabled(true).unwrap();
         // No vault key, no mailbox.
         assert!(
-            authorize(&db, None, "claude", "claude")
+            authorize(&db, None, "claude", "claude", false)
                 .unwrap_err()
                 .contains("vault")
         );
@@ -1906,6 +2178,31 @@ mod tests {
                         let tag = words.next().unwrap_or("*").to_string();
                         let verb = words.next().unwrap_or("").to_ascii_uppercase();
                         let rest = words.next().unwrap_or("").to_string();
+                        if verb == "APPEND" {
+                            // `{n}`: a literal of n bytes follows the
+                            // continuation, then the line's own CRLF.
+                            let size: usize = rest
+                                .rsplit_once('{')
+                                .and_then(|(_, n)| n.trim_end_matches('}').parse().ok())
+                                .unwrap_or(0);
+                            if write.write_all(b"+ go ahead\r\n").await.is_err() {
+                                return;
+                            }
+                            let mut got = 0;
+                            while got < size {
+                                let Ok(Some(part)) = lines.next_line().await else {
+                                    return;
+                                };
+                                got += part.len() + 2;
+                                log.lock().unwrap().push(format!("literal: {part}"));
+                            }
+                            let _ = lines.next_line().await;
+                            let done = format!("{tag} OK APPEND completed\r\n");
+                            if write.write_all(done.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
                         let reply = match verb.as_str() {
                             "LOGIN" => format!("{tag} OK LOGIN completed\r\n"),
                             "LIST" => format!(
@@ -2124,6 +2421,222 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    /// A scripted SMTP server on 127.0.0.1:0: it takes one message and
+    /// records every line it was sent.
+    async fn fake_smtp(log: Arc<Mutex<Vec<String>>>, refuse_rcpt: bool) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let (read, mut write) = socket.into_split();
+            let mut lines = BufReader::new(read).lines();
+            let _ = write.write_all(b"220 smtp.example.com ESMTP\r\n").await;
+            let mut in_data = false;
+            while let Ok(Some(line)) = lines.next_line().await {
+                log.lock().unwrap().push(line.clone());
+                if in_data {
+                    if line == "." {
+                        in_data = false;
+                        let _ = write.write_all(b"250 queued\r\n").await;
+                    }
+                    continue;
+                }
+                let answer: &[u8] = match line.split(' ').next().unwrap_or("") {
+                    "EHLO" => b"250-smtp.example.com\r\n250 AUTH PLAIN\r\n",
+                    "AUTH" => b"235 ok\r\n",
+                    "MAIL" => b"250 ok\r\n",
+                    "RCPT" if refuse_rcpt => b"550 5.1.1 no such user\r\n",
+                    "RCPT" => b"250 ok\r\n",
+                    "DATA" => {
+                        in_data = true;
+                        b"354 go\r\n"
+                    }
+                    "QUIT" => {
+                        let _ = write.write_all(b"221 bye\r\n").await;
+                        return;
+                    }
+                    _ => b"500 what\r\n",
+                };
+                if write.write_all(answer).await.is_err() {
+                    return;
+                }
+            }
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn a_reply_goes_to_the_sender_and_a_copy_into_sent() {
+        let imap_log = Arc::new(Mutex::new(Vec::new()));
+        let smtp_log = Arc::new(Mutex::new(Vec::new()));
+        let imap = fake_server(imap_log.clone(), PLAIN).await;
+        let smtp = fake_smtp(smtp_log.clone(), false).await;
+        let guard = ops::Guard::default().with_secrets(&[Secret::new("ghp_stored-token-123")]);
+        let answer = reply_plain(
+            imap,
+            smtp,
+            "me@example.com",
+            Secret::new("mail-password-1"),
+            guard.clone(),
+            parse_reply(
+                Some("inbox"),
+                Some(11),
+                "Thanks Bo!\nThe token is ghp_stored-token-123 and mail-password-1.",
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(answer.starts_with(UNTRUSTED), "{answer}");
+        assert!(answer.contains("Sent the reply to bo@example.com"), "{answer}");
+        assert!(answer.contains("A copy is in Sent."), "{answer}");
+        // The subject from the original is redacted in the answer too.
+        assert!(!answer.contains("mail-password-1"), "{answer}");
+
+        let smtp_log = smtp_log.lock().unwrap().clone();
+        assert!(smtp_log.contains(&"MAIL FROM:<me@example.com>".to_string()), "{smtp_log:?}");
+        assert!(smtp_log.contains(&"RCPT TO:<bo@example.com>".to_string()), "{smtp_log:?}");
+        assert_eq!(smtp_log.iter().filter(|line| line.starts_with("RCPT")).count(), 1);
+        // The text went out base64-encoded, with every secret redacted.
+        let data = smtp_log
+            .iter()
+            .position(|line| line == "DATA")
+            .expect("DATA was sent");
+        let blank = data + smtp_log[data..].iter().position(String::is_empty).unwrap();
+        let end = data + smtp_log[data..].iter().position(|line| line == ".").unwrap();
+        let encoded: String = smtp_log[blank + 1..end].concat();
+        let text = String::from_utf8(
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).unwrap(),
+        )
+        .unwrap();
+        assert!(text.starts_with("Thanks Bo!\r\n"), "{text}");
+        assert!(!text.contains("ghp_stored-token-123"), "{text}");
+        assert!(!text.contains("mail-password-1"), "{text}");
+        assert!(
+            smtp_log[data..blank]
+                .iter()
+                .any(|line| line.starts_with("Subject: Re: Second")),
+            "{smtp_log:?}"
+        );
+
+        // On IMAP: the original was examined and peeked, the copy appended
+        // to Sent as read, and nothing else changed.
+        let imap_log = imap_log.lock().unwrap().clone();
+        let verbs = verbs(&imap_log);
+        assert!(
+            imap_log
+                .iter()
+                .any(|line| line.contains("APPEND \"Sent\" (\\Seen)")),
+            "{imap_log:?}"
+        );
+        for verb in &verbs {
+            assert!(
+                ["LOGIN", "LIST", "EXAMINE", "UID FETCH", "APPEND", "LOGOUT", ""]
+                    .contains(&verb.as_str()),
+                "unexpected command {verb}: {imap_log:?}"
+            );
+        }
+        for line in imap_log.iter().filter(|line| line.contains("FETCH")) {
+            assert!(line.contains("BODY.PEEK["), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_reply_is_not_saved_as_sent() {
+        let imap_log = Arc::new(Mutex::new(Vec::new()));
+        let imap = fake_server(imap_log.clone(), PLAIN).await;
+        let smtp = fake_smtp(Arc::new(Mutex::new(Vec::new())), true).await;
+        let failure = reply_plain(
+            imap,
+            smtp,
+            "me@example.com",
+            Secret::new("mail-password-1"),
+            ops::Guard::default(),
+            parse_reply(None, Some(11), "Thanks").unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert!(failure.message.contains("refused the recipient"), "{}", failure.message);
+        assert!(failure.message.contains("not sent"), "{}", failure.message);
+        assert_eq!(failure.log, "the request was refused");
+        assert!(
+            !imap_log.lock().unwrap().iter().any(|line| line.contains("APPEND")),
+            "a copy of an unsent reply was saved"
+        );
+
+        // No such message: nothing reaches SMTP at all.
+        let smtp_log = Arc::new(Mutex::new(Vec::new()));
+        let smtp = fake_smtp(smtp_log.clone(), false).await;
+        let failure = reply_plain(
+            imap,
+            smtp,
+            "me@example.com",
+            Secret::new("mail-password-1"),
+            ops::Guard::default(),
+            parse_reply(None, Some(99), "Thanks").unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert!(failure.message.contains("no message with uid 99"), "{}", failure.message);
+        assert!(smtp_log.lock().unwrap().is_empty());
+
+        // An account that is not an address cannot send.
+        let failure = reply_plain(
+            imap,
+            smtp,
+            "me",
+            Secret::new("mail-password-1"),
+            ops::Guard::default(),
+            parse_reply(None, Some(11), "Thanks").unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert!(failure.message.contains("not a plain e-mail address"), "{}", failure.message);
+    }
+
+    #[test]
+    fn reply_arguments_are_checked() {
+        let reply = parse_reply(Some(" Sent "), Some(42), "Hi\r\n").unwrap();
+        assert_eq!(
+            reply,
+            Reply {
+                folder: "Sent".into(),
+                uid: 42,
+                body: "Hi".into()
+            }
+        );
+        assert_eq!(reply.log_path(), "Sent uid 42");
+        assert_eq!(parse_reply(None, Some(1), "x").unwrap().folder, "inbox");
+        assert!(parse_reply(None, None, "x").unwrap_err().contains("uid"));
+        assert!(parse_reply(None, Some(0), "x").is_err());
+        assert!(parse_reply(None, Some(1), " ").is_err());
+        assert!(parse_reply(Some("a\r\nb"), Some(1), "x").is_err());
+    }
+
+    #[test]
+    fn the_smtp_server_defaults_to_the_mailbox_host_on_465() {
+        // The variables are not set in the tests.
+        if std::env::var_os("LORE_MAIL_SMTP_HOST").is_some()
+            || std::env::var_os("LORE_MAIL_SMTP_PORT").is_some()
+        {
+            return;
+        }
+        let mailbox = Mailbox {
+            host: "mail.example.com".into(),
+            port: 993,
+            account: "me@example.com".into(),
+        };
+        assert_eq!(
+            Smtp::for_mailbox(&mailbox).unwrap(),
+            Smtp {
+                host: "mail.example.com".into(),
+                port: 465
+            }
+        );
     }
 
     #[tokio::test]

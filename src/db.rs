@@ -356,9 +356,9 @@ pub const OPS_LEVELS: &[&str] = &["off", "read", "full"];
 /// own levels and its own default.
 pub const MAIL_PROVIDER: &str = "mail";
 
-/// What an agent may do with the mailbox: nothing, or look. `full` is
-/// accepted and stored as `read`; there is nothing more to grant.
-pub const MAIL_LEVELS: &[&str] = &["off", "read"];
+/// What an agent may do with the mailbox: nothing, look (`read`), or look
+/// and reply to a message (`full`, the `mail_reply` tool).
+pub const MAIL_LEVELS: &[&str] = &["off", "read", "full"];
 
 /// The mailbox level without a permission row: unlike the services, an
 /// agent sees the mailbox only after someone grants it.
@@ -4233,10 +4233,11 @@ impl Db {
             });
         }
         if provider == MAIL_PROVIDER {
-            // The mailbox only knows off and read: a row that says `full`
-            // means read, and no row means off.
+            // No row means off. Rows written before replies existed only
+            // ever said `read` (a `full` was stored as read then).
             return Ok(match level.as_deref() {
-                Some("read" | "full") => "read".into(),
+                Some("read") => "read".into(),
+                Some("full") => "full".into(),
                 _ => MAIL_DEFAULT_LEVEL.into(),
             });
         }
@@ -4270,11 +4271,7 @@ impl Db {
             return Ok(());
         }
         if provider == MAIL_PROVIDER {
-            // `full` is read for the mailbox, and the default is off: only
-            // a grant is stored.
-            if level == "full" {
-                level = "read".into();
-            }
+            // The default is off: only a grant is stored.
             if level == MAIL_DEFAULT_LEVEL {
                 conn.execute(
                     "DELETE FROM ops_permissions WHERE agent = ?1 AND provider = ?2",

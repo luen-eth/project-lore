@@ -15,6 +15,7 @@ mod filevault;
 mod gitproxy;
 mod leakscan;
 mod mail;
+mod mailsend;
 mod oauth;
 mod ops;
 mod packscan;

@@ -4436,7 +4436,7 @@ async fn save_permission(
             None => return StatusCode::NOT_FOUND.into_response(),
         }
     };
-    let mut level = form.level.trim().to_lowercase();
+    let level = form.level.trim().to_lowercase();
     if provider == db::BROWSER_PROVIDER {
         // The agent browser knows off and full.
         if !["off", "full"].contains(&level.as_str()) {
@@ -4450,12 +4450,16 @@ async fn save_permission(
             return refusal.into_response();
         }
     } else if provider == mail::ID {
-        // The mailbox is read-only: `full` means read.
-        if level == "full" {
-            level = "read".into();
-        }
+        // The mailbox: off, read (look) or full (look and reply).
         if !db::MAIL_LEVELS.contains(&level.as_str()) {
-            return bad_request("the mailbox level must be one of: off, read");
+            return bad_request("the mailbox level must be one of: off, read, full");
+        }
+        // Letting an agent send mail needs a recent sign-in, like the
+        // browser.
+        if level == "full"
+            && let Err(refusal) = admin.require_fresh(&headers)
+        {
+            return refusal.into_response();
         }
     } else if !OPS_LEVELS.contains(&level.as_str()) {
         return bad_request("level must be one of: off, read, full");
@@ -6247,7 +6251,7 @@ mod tests {
         assert_eq!(providers[1]["levels"], json!(["off", "read", "full"]));
         assert_eq!(providers[5]["kind"], "mail");
         assert_eq!(providers[5]["default_level"], "off");
-        assert_eq!(providers[5]["levels"], json!(["off", "read"]));
+        assert_eq!(providers[5]["levels"], json!(["off", "read", "full"]));
         assert_eq!(providers[5]["configured"], false);
         assert!(first["permissions"].as_array().unwrap().is_empty());
         assert!(first["log"].as_array().unwrap().is_empty());
@@ -6836,8 +6840,8 @@ mod tests {
         assert_eq!(row["account"], "me@example.com");
         assert_eq!(row["hint"], "");
 
-        // Levels: off and read only; full is read.
-        for (level, status) in [("full", 200), ("sometimes", 400)] {
+        // Levels: off, read and full (replies).
+        for (level, status) in [("sometimes", 400), ("full", 200), ("read", 200)] {
             let response = call(
                 reqwest::Method::PUT,
                 "/admin/api/integrations/permissions",

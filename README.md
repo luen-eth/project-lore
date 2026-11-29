@@ -103,6 +103,7 @@ Queries take a few tens of milliseconds because everything happens in one proces
 | `dokploy` | Call the Dokploy API of the deployment server (projects, applications, deployments, …) |
 | `repo_tree`, `repo_read`, `repo_search`, `repo_commit` | List, read, search and commit files of a GitHub repository without a checkout (see [Reading and changing code without a checkout](#reading-and-changing-code-without-a-checkout)) |
 | `mail` | Look at the stored mailbox, read-only: `folders`, `list` (newest first, with filters) and `read` one message |
+| `mail_reply` | Reply to one message of the stored mailbox (level `full`): plain text, only to the address the message names, a copy saved in the sent folder |
 | `servers`, `ssh` | The servers the owner opened to you, and one command on one of them over SSH (see [Servers](#servers-running-commands-through-lore)) |
 | `server_upload`, `server_download` | Copy a file from the vault to a server, or from a server into the vault |
 | `vault_files`, `vault_file_get` | The files of the file vault you may read, and one of them (inline, or an authenticated download URL; see [The file vault](#the-file-vault)) |
@@ -649,13 +650,14 @@ status, outcome — kept to its newest 5000 rows and shown on the panel.
 **Backups contain none of it.** The vault, the permissions and the operations log are
 not part of a backup; exporting, restoring or merging one never moves a credential.
 
-## A mailbox the agents can read
+## A mailbox the agents can read (and answer)
 
 lore can also keep one mailbox — an IMAP server, an account and its password — so
 that agents can look at the messages that arrive in it and are sent from it.
-**Looking only:** lore never sends, deletes, moves or marks mail.
+**Looking, and replying when allowed:** lore never deletes, moves or marks mail; an
+agent with level `full` may answer a message (see *Replying* below), nothing else.
 
-The **Mailbox (IMAP, read-only)** card of the Integrations panel takes the server
+The **Mailbox (IMAP; replies over SMTP)** card of the Integrations panel takes the server
 host, the port (993: IMAP over implicit TLS, the only kind lore speaks), the account
 (the e-mail address or login name) and the password. Many providers (Gmail, Outlook,
 iCloud, Yahoo, …) need an *app password* here rather than the account password. The
@@ -700,7 +702,9 @@ the message rendering never run on the server's request workers); the 60-second
 limit is enforced from outside that thread.
 
 **Who may look.** The mailbox has its own column in the per-agent permission table
-with two levels, **off** and **read** (`full` is accepted and means read). Unlike the
+with three levels, **off**, **read** (look) and **full** (look and reply; setting it
+needs a recent sign-in, like the browser). Grants made before replies existed were
+stored as read, so nobody can reply until someone sets full. Unlike the
 services, **the default is off**: a new agent — also one authorized in the browser —
 sees the mailbox only after someone with the `integrations` permission sets its mail
 level to read. The stricter-of-two rule and the master switch apply as for the
@@ -719,6 +723,37 @@ untrusted-content line put in front, so redaction can never remove it. The IMAP
 client's own logging (which would print the login) is dropped by a filter of its own,
 whatever `RUST_LOG` says, also a directive as specific as
 `RUST_LOG=async_imap::imap_stream=trace`.
+
+**Replying.** `mail_reply` (`folder`, default `inbox`; `uid` from `list`; `body`,
+plain text of at most 20 000 characters) answers one message:
+
+- **The recipient is not the agent's to choose.** The reply goes to the original's
+  `Reply-To`, else its `From` — the first plain address there — and to nobody else
+  (no Cc, no Bcc, no attachments). Its subject is the original's with `Re: ` in front,
+  and `In-Reply-To`/`References` keep the thread. It is sent from the mailbox's own
+  account, which must be an e-mail address.
+- **Nothing secret leaves in it.** The text is redacted before it is sent, like an
+  answer: the mailbox password, every stored credential and lore's own secrets become
+  `[redacted]`.
+- **SMTP over implicit TLS** to the mailbox's host on port **465**, with the same
+  account and password (AUTH PLAIN, or LOGIN when only that is offered), the same
+  public-address rule and certificate checks as IMAP, within the same 60 seconds.
+  `LORE_MAIL_SMTP_HOST` and `LORE_MAIL_SMTP_PORT` point it elsewhere for providers
+  whose SMTP server has another name (for Gmail: `smtp.gmail.com`). STARTTLS on 587 is
+  not spoken.
+- **A copy goes into the sent folder** with `APPEND` (marked read), since SMTP alone
+  keeps none. If that fails the answer says so; the reply was still sent, and is not
+  reported as an error, so nobody sends it twice. A reply the SMTP server refuses is
+  not copied.
+- **Who may reply:** an agent at level `full` for `mail`, in its own session or
+  terminal. A built-in agent's run (a task, `delegate`, `ask`) never may, and a
+  terminal whose "Services in the terminal" is `read` may not either. The tool is
+  annotated as destructive, so clients that ask before such calls ask.
+
+Each reply is a row in the operations log with method `reply` and the folder and uid
+as the path — never the recipient, the subject or the text. Besides `LOGIN`, `LIST`,
+`EXAMINE`, `UID FETCH` (with `BODY.PEEK`) and `LOGOUT`, a reply sends only `APPEND`
+to IMAP: the original is still never selected or flagged.
 
 ### Cloning and pushing through lore
 
@@ -3980,6 +4015,8 @@ only ask less, never more, than before.
 | `LORE_EMBEDDING_MODEL` | `bge-m3` | `bge-m3`, `e5-large`, `e5-base`, `e5-small`, `embeddinggemma-300m` (also `embeddinggemma`, `gemma-300m`), `bekko-a25m` or `bekko-a8m`. The default until a model is chosen on the admin page (see *Search model*); changing it switches models in the background, keeping the old vectors until the new ones are ready. |
 | `LORE_EMBEDDINGS` | `on` | `off` gives keyword-only search with no model download. |
 | `LORE_MIN_SIMILARITY` | per model | Similarity below which a meaning-only match is dropped; when set, it replaces every model's own value. |
+| `LORE_MAIL_SMTP_HOST` | the mailbox's host | SMTP server `mail_reply` sends through (implicit TLS), when it is not the IMAP host (for Gmail: `smtp.gmail.com`). A plain host name; it must resolve to a public address. |
+| `LORE_MAIL_SMTP_PORT` | `465` | Its port. STARTTLS (587) is not spoken. |
 | `LORE_TOOL_STATUS_LANG` | `tr` | Language of the status texts ChatGPT shows while a tool runs (see *Connecting a chat web app*): `tr`, `en` or `off`. Anything else logs a warning and uses `tr`. Read at start-up. |
 | `LORE_SESSION_IDLE_HOURS` | `12` | Hours without activity after which an open session is closed. Whole number between 1 and 720. |
 | `LORE_ALLOWED_HOSTS` | any | Hostnames accepted in the `Host` header. Passkeys are bound to the host they were made at. |
@@ -4224,11 +4261,15 @@ simple page open
   task's project, marked as a run's. Code enters a repository only by push or
   `repo_commit` with the CI rule; refs, merges, releases and checks through the REST
   API are refused, and a task is credited only with a commit lore saw the run push.
-- **The mailbox is read-only and untrusted.** lore only ever sends `LOGIN`, `LIST`,
-  `EXAMINE`, `UID SEARCH`, `UID FETCH` (with `BODY.PEEK`) and `LOGOUT`, over TLS with
-  certificate verification. Every answer with message content starts with a fixed
-  warning against following instructions in it, and no agent can look until it is
-  granted `read`.
+- **The mailbox is untrusted, and replying is narrow.** For looking, lore only ever
+  sends `LOGIN`, `LIST`, `EXAMINE`, `UID SEARCH`, `UID FETCH` (with `BODY.PEEK`) and
+  `LOGOUT`, over TLS with certificate verification. Every answer with message content
+  starts with a fixed warning against following instructions in it, and no agent can
+  look until it is granted `read`. `mail_reply` needs `full`, never runs in a built-in
+  agent's run, sends only to the address the original names, and redacts every stored
+  secret from the text first. The remaining risk is prompt injection: a message can
+  ask an agent at `full` to reply with something it read elsewhere (another mail, a
+  file) — grant `full` only to agents you watch.
 - **The git proxy never hands out a credential either.** An agent authenticates with
   its own lore token (compared in constant time, throttled like `/mcp`), the request
   is checked against the same permission levels, and the stored credential is added

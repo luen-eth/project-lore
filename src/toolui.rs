@@ -282,6 +282,11 @@ pub const STATUS: &[Status] = &[
         en: ("Reading the mailbox…", "Mailbox read"),
     },
     Status {
+        tool: "mail_reply",
+        tr: ("Yanıt gönderiliyor…", "Yanıt gönderildi"),
+        en: ("Sending the reply…", "Reply sent"),
+    },
+    Status {
         tool: "servers",
         tr: ("Sunucular listeleniyor…", "Sunucular listelendi"),
         en: ("Listing servers…", "Servers listed"),
