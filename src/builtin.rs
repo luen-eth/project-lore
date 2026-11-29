@@ -5163,6 +5163,21 @@ esac
                 .1,
             "auth.openai.com"
         );
+        // The Antigravity CLI's Google OAuth link; its callback host is
+        // only a parameter of it.
+        assert_eq!(
+            checked_sign_in_url(
+                Kind::Gemini,
+                "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=example.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=xyz"
+            )
+            .unwrap()
+            .1,
+            "accounts.google.com"
+        );
+        assert!(
+            checked_sign_in_url(Kind::Gemini, "https://antigravity.google/oauth-callback")
+                .is_none()
+        );
         for bad in [
             "https://evil.example/oauth",
             "http://claude.ai/oauth",
