@@ -5039,11 +5039,26 @@ esac
         for host in [
             "daily-cloudcode-pa.googleapis.com",
             "oauth2.googleapis.com",
-            "antigravity.google",
+            "generativelanguage.googleapis.com",
         ] {
             assert!(hosts.contains(host), "{host}");
         }
-        assert!(!hosts.contains("run.app"), "{hosts}");
+        // Only what the CLI was seen to need.
+        let list: Vec<&str> = hosts
+            .split("LORE_PROXY_HOSTS_GEMINI:-")
+            .nth(1)
+            .unwrap()
+            .trim_end_matches('}')
+            .split(',')
+            .collect();
+        assert_eq!(
+            list,
+            [
+                "daily-cloudcode-pa.googleapis.com",
+                "oauth2.googleapis.com",
+                "generativelanguage.googleapis.com"
+            ]
+        );
         let tokens = parse_runner_tokens(&format!("gemini-builtin:{CLAUDE_SECRET}")).unwrap();
         assert_eq!(tokens[0].kind, Kind::Gemini);
     }

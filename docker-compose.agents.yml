@@ -126,9 +126,10 @@ services:
       LORE_PROXY_ALLOW_CODEX: ${LORE_AGENT_SUBNET_CODEX:-172.31.250.16/28} ${LORE_PROXY_HOSTS_CODEX:-api.openai.com,auth.openai.com,chatgpt.com}
       LORE_PROXY_ALLOW_DEEPSEEK: ${LORE_AGENT_SUBNET_DEEPSEEK:-172.31.250.32/28} ${LORE_PROXY_HOSTS_DEEPSEEK:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com}
       LORE_PROXY_ALLOW_OPENCODE: ${LORE_AGENT_SUBNET_OPENCODE:-172.31.250.48/28} ${LORE_PROXY_HOSTS_OPENCODE:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com}
-      # The Antigravity CLI's backend, Google's token refresh, the Gemini
-      # API (for an API key) and antigravity.google; not its auto-updater.
-      LORE_PROXY_ALLOW_GEMINI: ${LORE_AGENT_SUBNET_GEMINI:-172.31.250.80/28} ${LORE_PROXY_HOSTS_GEMINI:-daily-cloudcode-pa.googleapis.com,cloudcode-pa.googleapis.com,oauth2.googleapis.com,www.googleapis.com,generativelanguage.googleapis.com,antigravity.google}
+      # The Antigravity CLI's backend, Google's token refresh and the
+      # Gemini API (for an API key); not its auto-updater, not
+      # www.googleapis.com (Drive, Cloud Storage: a place to send data to).
+      LORE_PROXY_ALLOW_GEMINI: ${LORE_AGENT_SUBNET_GEMINI:-172.31.250.80/28} ${LORE_PROXY_HOSTS_GEMINI:-daily-cloudcode-pa.googleapis.com,oauth2.googleapis.com,generativelanguage.googleapis.com}
     healthcheck:
       disable: true
     read_only: true

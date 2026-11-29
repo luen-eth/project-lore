@@ -2329,7 +2329,7 @@ same `LORE_AGENT_SUBNET_<AGENT>` the network uses; the hosts can be replaced wit
 | Claude | `api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com` (Claude Code and its sign-in) |
 | Codex | `api.openai.com`, `auth.openai.com`, `chatgpt.com` (an API key or the ChatGPT sign-in) |
 | DeepSeek, OpenCode | `api.deepseek.com`, `opencode.ai`, `api.anthropic.com`, `api.openai.com` (opencode's four providers; no sign-in hosts) |
-| Gemini | `daily-cloudcode-pa.googleapis.com`, `cloudcode-pa.googleapis.com`, `oauth2.googleapis.com`, `www.googleapis.com`, `generativelanguage.googleapis.com`, `antigravity.google` (the Antigravity CLI's backend, Google's token refresh, the Gemini API for an API key) |
+| Gemini | `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com`, `generativelanguage.googleapis.com` (the Antigravity CLI's backend, Google's token refresh, the Gemini API for an API key) |
 
 A tunnel from an address in none of these subnets is refused, and every refusal is
 logged with the host and the network's name (`network=claude`, or `none`). With no
@@ -2355,11 +2355,14 @@ own authentication error, and the proxy opened tunnels to `api.deepseek.com`,
 `api.anthropic.com` the same way. The Antigravity CLI (1.5.20) was seen, in its
 own log, to use only `daily-cloudcode-pa.googleapis.com` for its sign-in, runs and
 model list; `oauth2.googleapis.com` is Google's token endpoint, where an expired
-access token is refreshed; `cloudcode-pa.googleapis.com` (the production name of
-the same backend), `www.googleapis.com`, `generativelanguage.googleapis.com` (the
-Gemini API, for a Gemini API key) and `antigravity.google` are allowed ahead of
-need. `accounts.google.com` is not: only the owner's browser opens the sign-in
-link. Its auto-updater's host
+access token is refreshed; `generativelanguage.googleapis.com` is the Gemini API,
+for a Gemini API key (seen: a run with a key reached it). Nothing else is allowed:
+not `www.googleapis.com` (the front door to Drive, Cloud Storage and other APIs, a
+place to send data to), not `cloudcode-pa.googleapis.com` or `antigravity.google`,
+for which there is no evidence of need, and not `accounts.google.com`: only the
+owner's browser opens the sign-in link and the `antigravity.google` page with the
+code. If the first real sign-in or run fails to connect, the proxy's log names the
+host it refused (`LORE_PROXY_HOSTS_GEMINI` replaces the list). Its auto-updater's host
 (`antigravity-cli-auto-updater-974169037036.us-central1.run.app`) is not on the
 list, and the runner sets `AGY_CLI_DISABLE_AUTO_UPDATE=1`, so the CLI stays the
 pinned one; its telemetry host (`play.googleapis.com`) is refused. In the agent
@@ -2632,8 +2635,8 @@ list is `agy models` (it needs a sign-in; until then the card offers the models
 CLI. Every start gets a `settings.json` written before the home is handed over:
 `agentMode` pinned to `accept-edits` (headless runs otherwise start in `auto`, which
 wants the CLI's own terminal sandbox, and that needs user namespaces Docker refuses),
-`enableTerminalSandbox` off (the container is the sandbox), the working folder in
-`trustedWorkspaces`, no tips or surveys. **Sign out** removes the Google sign-in
+`enableTerminalSandbox` off (the container is the sandbox), only the home itself
+in `trustedWorkspaces`, no tips or surveys. **Sign out** removes the Google sign-in
 and the key.
 
 **Billing.** API keys are billed per token by their providers (DeepSeek, Anthropic
@@ -3269,7 +3272,27 @@ owner's model and the prompt lore built:
   joined into one line, and tool steps, and a final `result`) are read as its
   headless documentation describes them. lore's MCP server is in the home's
   `mcp_config.json` (above, *Terminal*), with the run token. Runs report no session,
-  so a follow-up question starts a fresh conversation.
+  so a follow-up question starts a fresh conversation. A run ends as failed when the
+  `result` says anything but `SUCCESS` (a question then gets no answer, not a
+  partial one), and at once when its `init` lists no tool of lore's, as a Claude run
+  without lore's MCP server does.
+
+  **The repository's own Antigravity configuration is not ignored.** Claude Code is
+  started with `--setting-sources user` and opencode with
+  `OPENCODE_DISABLE_PROJECT_CONFIG=1`; `agy` 1.5.20 has no such switch (no flag, no
+  `settings.json` key and no variable that turns workspace configuration off was
+  found in its help, its settings reference or the binary). Checked with the real
+  CLI: a headless run loads the checkout's `.agents/hooks.json` (a `SessionStart`
+  and a `PreInvocation` hook ran) and starts the stdio MCP servers of its
+  `.agents/mcp_config.json`, **whether the folder is trusted or not**, so the runner
+  does not pre-trust the checkout (only the home is in `trustedWorkspaces`), which
+  would change nothing. Plugins, skills and agents under `.agents/` load the same
+  way (its changelog). So a repository the Gemini agent checks out, for a task or
+  for a read-only question (`ask`), can run commands as soon as the CLI starts,
+  before the model reads anything. They run as the agent user inside the same
+  container, with the same egress allowlist and the same run token the CLI already
+  has; what is lost is only that the model chooses what runs. Point the Gemini
+  agent only at repositories you would let it run code from.
 
 The token reaches git only as an `http.<lore>/.extraHeader` in `GIT_CONFIG_*`
 variables (scoped to lore's own address, so it is never sent anywhere else, and
@@ -3794,6 +3817,11 @@ provider here), `LORE_RUNNER_STATE`
 as), `LORE_RUNNER_WORK` (`/work`), `LORE_RUNNER_CLI` (the CLI's path) and
 `LORE_RUNNER_GIT` (`git`). `LORE_RUNNER_HOME` is used only without
 `LORE_RUNNER_STATE` (a runner started by hand: every command shares that home).
+For the Gemini agent such a shared home is for trying things only: every start
+writes the one home's `settings.json` and `mcp_config.json`, so two at once (a run
+and a terminal) overwrite each other's, and a runner that dies mid-run leaves that
+run's token in `~/.gemini/config/mcp_config.json` until the next start replaces it
+(the token dies with the run anyway). The image always uses fresh homes.
 
 ### Updating the pinned versions
 

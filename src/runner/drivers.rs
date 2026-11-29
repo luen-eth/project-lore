@@ -455,10 +455,6 @@ pub struct GeminiStart {
     /// with the start), and the CLI has the token in `LORE_AGENT_TOKEN`
     /// anyway.
     pub mcp: Option<(String, Secret)>,
-    /// The folders the CLI works in (the checkout), trusted ahead
-    /// (`trustedWorkspaces`) so no trust question stops it; the home is
-    /// always trusted.
-    pub workspaces: Vec<PathBuf>,
     /// A sign-in: no stored credential goes into the home.
     pub bare: bool,
 }
@@ -1231,7 +1227,7 @@ impl Driver {
     }
 
     /// The home of an Antigravity CLI run, question or terminal, with what
-    /// `start` adds to it: lore's MCP server and the trusted workspaces,
+    /// `start` adds to it (lore's MCP server),
     /// written before the home is handed over.
     pub fn home_for_gemini(&self, purpose: HomePurpose, start: &GeminiStart) -> Result<CliHome> {
         self.make_home_with(purpose, None, None, Some(start))
@@ -1346,15 +1342,24 @@ impl Driver {
     }
 
     /// Writes the Antigravity CLI's settings into a home (the Gemini API
-    /// when `home.gemini_key`, the home and `start`'s workspaces trusted)
-    /// and, with lore's MCP server in `start`, its MCP configuration. A
-    /// shared home's MCP file is removed again with the home.
+    /// when `home.gemini_key`, only the home itself trusted) and, with
+    /// lore's MCP server in `start`, its MCP configuration. A shared home's
+    /// MCP file is removed again with the home.
+    ///
+    /// A run's checkout is not pre-trusted: headless `agy` 1.5.20 loads the
+    /// checkout's `.agents/hooks.json` and `.agents/mcp_config.json`
+    /// whether it is trusted or not (seen with the real CLI), so trusting
+    /// it buys nothing, and there is no switch to ignore them (see the
+    /// README, *How a built-in agent is kept apart*).
+    ///
+    /// Shared isolation only (a runner started by hand, the tests): every
+    /// start writes the one home's `settings.json` and `mcp_config.json`,
+    /// so two starts at once would overwrite each other's, and a runner
+    /// that dies between writing and dropping leaves the token in
+    /// `mcp_config.json` until the next start replaces it. The image never
+    /// uses shared isolation.
     fn write_gemini_home(&self, home: &mut CliHome, start: Option<&GeminiStart>) -> Result<()> {
-        let mut trusted: Vec<&Path> = vec![home.path()];
-        if let Some(start) = start {
-            trusted.extend(start.workspaces.iter().map(PathBuf::as_path));
-        }
-        let settings = gemini_settings(home.gemini_key, &trusted);
+        let settings = gemini_settings(home.gemini_key, &[home.path()]);
         write_private(
             &home.gemini_settings(),
             serde_json::to_string_pretty(&settings)?.as_bytes(),
@@ -3120,7 +3125,7 @@ impl Driver {
 /// - `enableTerminalSandbox` off, for the same reason;
 /// - no tips and no feedback survey, and a colour scheme set, as the
 ///   interface asks for one on its first start;
-/// - `trustedWorkspaces`: the home and the start's working folders;
+/// - `trustedWorkspaces`: the folders given (the home);
 /// - with `key` (no Google sign-in stored), `modelProvider: "gemini"`: the
 ///   Gemini API with the key in `GEMINI_API_KEY`.
 pub fn gemini_settings(key: bool, trusted: &[&Path]) -> serde_json::Value {
@@ -5441,7 +5446,7 @@ esac
         assert!(
             !driver
                 .harvest(
-                    &put(br#"{"access_token":"only-access-00000001"}"#),
+                    &put(br#"{"access_token":"only-access-00000001"}"#), // lore:allow-secret (fake test value)
                     Source::Owner
                 )
                 .unwrap()

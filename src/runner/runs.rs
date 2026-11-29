@@ -431,7 +431,7 @@ impl Run {
             create_private_dir(&chat)?;
             sandbox::hand_over(&chat, self.driver.user())?;
             self.say("lore", "a conversation without a checkout").await;
-            let home = self.cli_home(&chat)?;
+            let home = self.cli_home()?;
             let (program, args, env) = self.cli_command(&chat, &conf)?;
             let command = self.cli_process(&program, &args, env, &chat, &home);
             let ended = self.run_cli(command, stop, None).await?;
@@ -508,7 +508,7 @@ impl Run {
         )
         .await;
 
-        let home = self.cli_home(&repo)?;
+        let home = self.cli_home()?;
         let (program, args, env) = self.cli_command(&repo, &conf)?;
         let command = self.cli_process(&program, &args, env, &repo, &home);
         let base_sent = (base.len() >= 40).then(|| base.clone());
@@ -564,15 +564,13 @@ impl Run {
 
     /// The CLI's home for this run; a conversation's earlier transcripts
     /// are put back in it. The Antigravity CLI's gets lore's MCP server
-    /// (with the run token) and its working folder, trusted, in it: it
-    /// reads them from its home only.
-    fn cli_home(&mut self, workspace: &Path) -> Result<CliHome> {
+    /// (with the run token) in it: it reads it from its home only.
+    fn cli_home(&mut self) -> Result<CliHome> {
         let home = if self.driver.kind() == Kind::Gemini {
             self.driver.home_for_gemini(
                 HomePurpose::Plain,
                 &GeminiStart {
                     mcp: Some((self.spec.mcp_url.clone(), self.spec.token.clone())),
-                    workspaces: vec![workspace.to_path_buf()],
                     bare: false,
                 },
             )?
@@ -2521,11 +2519,11 @@ esac
     }
 
     /// A Gemini run: the Google sign-in's two files, its settings (the mode
-    /// pinned, no sandbox, the checkout trusted) and lore's MCP server with
-    /// the run token are in its home before it starts, the Gemini API key
-    /// is not given while the Google sign-in is stored, the streamed
-    /// message reaches lore as one line and is the answer, and a token the
-    /// run rewrote is never stored.
+    /// pinned, no sandbox, the checkout not pre-trusted) and lore's MCP
+    /// server with the run token are in its home before it starts, the
+    /// Gemini API key is not given while the Google sign-in is stored, the
+    /// streamed message reaches lore as one line and is the answer, and a
+    /// token the run rewrote is never stored.
     #[tokio::test]
     async fn a_gemini_run_gets_its_home_and_streams_its_answer() {
         let dir = temp("gemini-run");
@@ -2537,7 +2535,7 @@ grep -q '"refresh_token": *"owner-refresh' "$HOME/.gemini/antigravity-cli/antigr
 grep -q 'owner-scope' "$HOME/.config/antigravity/credential-user-scope" || ok=no-scope
 grep -q '"agentMode": "accept-edits"' "$s" || ok=no-mode
 grep -q '"enableTerminalSandbox": false' "$s" || ok=sandbox
-grep -q "\"$PWD\"" "$s" || ok=untrusted
+grep -q "\"$PWD\"" "$s" && ok=checkout-trusted
 grep -q modelProvider "$s" && ok=api
 grep -q "Bearer $LORE_AGENT_TOKEN" "$m" || ok=no-mcp
 [ -n "$GEMINI_API_KEY" ] && ok=key

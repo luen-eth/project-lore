@@ -46,15 +46,14 @@ use tokio::{
 /// `OPENCODE_DISABLE_MODELS_FETCH`, so opencode lists the catalogue built
 /// into the pinned CLI and never asks `models.opencode.ai` (nor
 /// `models.dev`, which 2.x no longer uses). The Antigravity CLI (`agy`
-/// 1.5.20): its backend (`daily-cloudcode-pa.googleapis.com`, and
-/// `cloudcode-pa.googleapis.com`), Google's token endpoint for the access
-/// token's refresh (`oauth2.googleapis.com`, `www.googleapis.com`), the
-/// Gemini API for an API key (`generativelanguage.googleapis.com`) and
-/// `antigravity.google`; never its auto-updater's host.
+/// 1.5.20): its backend (`daily-cloudcode-pa.googleapis.com`), Google's
+/// token endpoint for the access token's refresh (`oauth2.googleapis.com`)
+/// and the Gemini API for an API key (`generativelanguage.googleapis.com`);
+/// never its auto-updater's host, nor `www.googleapis.com` (Drive and
+/// Cloud Storage behind it would take data out).
 pub const DEFAULT_ALLOW: &str = "api.anthropic.com,claude.ai,console.anthropic.com,\
 platform.claude.com,api.openai.com,auth.openai.com,chatgpt.com,api.deepseek.com,opencode.ai,\
-daily-cloudcode-pa.googleapis.com,cloudcode-pa.googleapis.com,oauth2.googleapis.com,\
-www.googleapis.com,generativelanguage.googleapis.com,antigravity.google";
+daily-cloudcode-pa.googleapis.com,oauth2.googleapis.com,generativelanguage.googleapis.com";
 
 /// Largest request head read.
 pub(crate) const HEAD_BYTES: usize = 8 * 1024;
