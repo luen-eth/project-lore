@@ -453,7 +453,7 @@
   $("graph-full").addEventListener("click", () => openView(currentView() === "graph" ? "overview" : "graph"));
   {
     const watch = new MutationObserver(syncNav);
-    for (const node of [$("side"), $("board"), $("files"), $("notes"), $("todo"), $("vault"), memoriesView, aiView].filter(Boolean)) {
+    for (const node of [$("side"), $("board"), $("files"), $("notes"), $("todo"), $("vault"), memoriesView].filter(Boolean)) {
       watch.observe(node, { attributes: true, attributeFilter: ["hidden", "class"] });
     }
   }
