@@ -1469,7 +1469,7 @@ recomputed in the background, and the page redraws the links when that finishes.
 
 ### Search model
 
-Under the backup menu, **Search model (embeddings)** lists the models lore can
+In the settings menu, **Search model** lists the models lore can
 use, each with its memory use, download size, time per memory on 4 CPUs and the
 quality it reached on a Turkish/English retrieval benchmark of lore-like notes
 (nDCG@10; the numbers are in `src/embed.rs`, `Model::hints`). A user holding every
