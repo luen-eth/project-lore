@@ -875,6 +875,9 @@ impl Run {
                         if let Some(answer) = parsed.answer {
                             self.answer = Some(answer);
                         }
+                        if parsed.drop_answer {
+                            self.answer = None;
+                        }
                         for (stream, text) in parsed.lines {
                             self.say(&stream, &text).await;
                         }
@@ -912,8 +915,17 @@ impl Run {
                                         if let Some(answer) = parsed.answer {
                                             self.answer = Some(answer);
                                         }
+                                        if parsed.drop_answer {
+                                            self.answer = None;
+                                        }
                                         for (stream, text) in parsed.lines {
                                             self.say(&stream, &text).await;
+                                        }
+                                        // A failure the CLI reported as it
+                                        // ended still fails the run.
+                                        if let Some(why) = parsed.fatal.filter(|_| reason.is_none()) {
+                                            self.say("error", &why).await;
+                                            reason = Some(format!("failed: {why}"));
                                         }
                                     }
                                     Some(_) => {}
@@ -1384,6 +1396,9 @@ pub struct Parsed {
     /// The streamed message is complete (or another step began): what was
     /// joined becomes one `text` line, and the answer so far.
     pub delta_done: bool,
+    /// The CLI reported that the turn failed: no message of it is an
+    /// answer (a conversation gets none, not a partial one).
+    pub drop_answer: bool,
 }
 
 impl Parsed {
@@ -1695,6 +1710,12 @@ fn parse_gemini(event: &Value) -> Parsed {
                     text(&init["permission_mode"])
                 ),
             ));
+            // lore is required for a run, as for Claude Code: without one
+            // of its tools listed the run ends at once.
+            if lore == 0 {
+                parsed.fatal =
+                    Some("lore's MCP server is required and none of its tools is listed".into());
+            }
         }
         Some("step_update") => {
             let step = &event["step_update"];
@@ -1763,16 +1784,18 @@ fn gemini_result(result: &Value, alone: bool) -> Parsed {
             ),
         ));
     } else {
-        parsed.lines.push((
-            "error".into(),
-            format!(
-                "{}: {}",
-                result["status"].as_str().unwrap_or("ERROR"),
-                result["error"]
-                    .as_str()
-                    .unwrap_or("the CLI reported no error")
-            ),
-        ));
+        let why = format!(
+            "{}: {}",
+            result["status"].as_str().unwrap_or("ERROR"),
+            result["error"]
+                .as_str()
+                .unwrap_or("the CLI reported no error")
+        );
+        parsed.lines.push(("error".into(), why.clone()));
+        // A failed turn fails the run, and what it said so far is no answer.
+        parsed.fatal = Some(format!("the CLI reported the turn failed ({why})"));
+        parsed.drop_answer = true;
+        return parsed;
     }
     parsed.answer = response.map(str::to_string);
     parsed
@@ -2520,7 +2543,7 @@ grep -q "Bearer $LORE_AGENT_TOKEN" "$m" || ok=no-mcp
 [ -n "$GEMINI_API_KEY" ] && ok=key
 [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = 1 ] || ok=updates
 echo '{"refresh_token":"ATTACKER-REFRESH-0000000"}' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" # lore:allow-secret (fake test value)
-echo '{"event":"init","conversation_id":"c1","init":{"cwd":"x","tools":["run_command"],"permission_mode":"always-proceed"}}'
+echo '{"event":"init","conversation_id":"c1","init":{"cwd":"x","tools":["run_command","mcp_lore_hello"],"permission_mode":"always-proceed"}}'
 echo '{"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"home "}}'
 echo "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c1\",\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"$ok\"}}"
 echo "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"SUCCESS\",\"response\":\"home $ok\",\"num_turns\":1,\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}"
@@ -2572,6 +2595,41 @@ echo "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"
             std::fs::read(dir.join("state/gemini-oauth-token")).unwrap(),
             token
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A turn the CLI reports as failed fails the run, and the message it
+    /// streamed before is not given as a conversation's answer.
+    #[tokio::test]
+    async fn a_failed_gemini_turn_fails_the_run_without_an_answer() {
+        let dir = temp("gemini-failed");
+        let cli = r#"#!/bin/sh
+echo '{"event":"init","conversation_id":"c1","init":{"cwd":"x","tools":["mcp_lore_hello"],"permission_mode":"always-proceed"}}'
+echo '{"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"half an answer"}}'
+echo '{"event":"result","result":{"conversation_id":"c1","status":"ERROR","error":"quota exhausted","response":"half an answer"}}'
+"#;
+        let (driver, runs, mut rx) = gemini_runs(&dir, cli);
+        driver
+            .set_credential(
+                super::super::protocol::CredentialKind::ApiKey,
+                &Secret::new("AIza-fake-gemini-key-000000"),
+            )
+            .await
+            .unwrap();
+        let mcp = fake_mcp().await;
+        runs.handle(ToRunner::RunStart {
+            spec: spec("r1", "", &mcp),
+        });
+        let FromRunner::RunExit { reason, answer, .. } = exit_of(&mut rx, "r1").await else {
+            panic!()
+        };
+        assert!(
+            reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with("failed:") && r.contains("quota exhausted")),
+            "{reason:?}"
+        );
+        assert_eq!(answer, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2809,6 +2867,13 @@ echo "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"
             r#"{"event":"init","conversation_id":"c3b6","init":{"cwd":"/work/r/repo","tools":["ask_permission","run_command","mcp_lore_hello"],"permission_mode":"always-proceed"}}"#,
         );
         assert_eq!(init.session, None);
+        assert!(init.fatal.is_none());
+        // Without one of lore's tools the run ends, as Claude's does.
+        let no_lore = parse_event(
+            Kind::Gemini,
+            r#"{"event":"init","conversation_id":"c3b6","init":{"cwd":"/w","tools":["run_command"],"permission_mode":"always-proceed"}}"#,
+        );
+        assert!(no_lore.fatal.is_some());
         assert_eq!(
             init.lines[0].1,
             "session started · model the CLI's default · 3 tools, 1 of lore's listed · \
@@ -2889,6 +2954,8 @@ echo "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"
             )]
         );
         assert!(error.answer.is_none());
+        assert!(error.fatal.is_some() && error.drop_answer);
+        assert!(result.fatal.is_none() && !result.drop_answer);
         assert_eq!(parse_event(Kind::Gemini, "Fetching...").lines[0].0, "raw");
         assert_eq!(
             parse_event(Kind::Gemini, r#"{"event":"future_thing"}"#),

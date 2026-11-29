@@ -1477,8 +1477,9 @@ impl Driver {
     }
 
     /// [`Driver::harvest`] for the Antigravity CLI: its token file (a
-    /// regular file, not empty, of at most [`MAX_CREDENTIAL_FILE`]) and the
-    /// scope record beside it. From the owner any account is stored. From
+    /// regular file of at most [`MAX_CREDENTIAL_FILE`], JSON holding a
+    /// refresh token) and the scope record beside it. From the owner any
+    /// account is stored. From
     /// the clean status check only a renewal: a token must be stored
     /// already, both must be JSON, and their refresh token must be the same
     /// (Google keeps it across access-token refreshes, so another account's
@@ -1487,23 +1488,21 @@ impl Driver {
     fn harvest_gemini(&self, home: &CliHome, source: Source) -> Result<bool> {
         let _ = sandbox::reclaim(home.path());
         let token =
-            sandbox::read_regular(&home.path().join(GEMINI_TOKEN_FILE), MAX_CREDENTIAL_FILE)
-                .filter(|bytes| !bytes.trim_ascii().is_empty());
+            sandbox::read_regular(&home.path().join(GEMINI_TOKEN_FILE), MAX_CREDENTIAL_FILE);
         let Some(token) = token else {
             return Ok(false);
         };
+        if gemini_token_refresh(&token).is_none() {
+            tracing::warn!("a Google sign-in token of an unexpected shape was ignored");
+            return Ok(false);
+        }
         let before = sandbox::read_regular(&self.gemini_token(), MAX_CREDENTIAL_FILE);
         if before.as_deref() == Some(&token[..]) {
             return Ok(false);
         }
         if source == Source::Clean {
-            let refresh = |bytes: &[u8]| {
-                serde_json::from_slice::<serde_json::Value>(bytes)
-                    .ok()
-                    .and_then(|value| gemini_refresh_token(&value))
-            };
-            let old = before.as_deref().and_then(refresh);
-            if old.is_none() || old != refresh(&token) {
+            let old = before.as_deref().and_then(gemini_token_refresh);
+            if old.is_none() || old != gemini_token_refresh(&token) {
                 tracing::warn!(
                     "a renewed Google sign-in that is not the stored one's was not stored"
                 );
@@ -2787,6 +2786,12 @@ impl Driver {
             tokio::select! {
                 read = super::terminal::read_some(&master, &mut buffer) => match read {
                     Ok(0) | Err(_) => {
+                        // It may have ended right after writing its token.
+                        let typed = code_at.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+                        if typed && self.agent_has_gemini_token(&token).await {
+                            written = true;
+                            break None;
+                        }
                         break Some("the Antigravity CLI ended before the sign-in finished");
                     }
                     Ok(n) => {
@@ -2842,9 +2847,10 @@ impl Driver {
             }
             let typed = *code_at.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(at) = typed {
-                if self.agent_sees_file(&token).await {
-                    // A moment for the CLI to finish writing both files.
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                if self.agent_has_gemini_token(&token).await {
+                    // The token is whole; a moment more for the scope record
+                    // beside it.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
                     written = true;
                     break None;
                 }
@@ -2919,17 +2925,22 @@ impl Driver {
             .is_some_and(|login| login.id == id)
     }
 
-    /// Whether a file in a home handed over exists and is not empty, as the
-    /// agent user sees it: the runner, without CAP_DAC_OVERRIDE, cannot
-    /// look into the home itself (`test -s`, run as that user).
-    async fn agent_sees_file(&self, path: &Path) -> bool {
-        let mut command = Command::new("test");
+    /// Whether the Antigravity CLI's token file in a home handed over is
+    /// whole: JSON holding a refresh token, not a file still being written.
+    /// The runner, without CAP_DAC_OVERRIDE, cannot look into the home
+    /// itself, so the file is read as the agent user (`head -c`, at most
+    /// [`MAX_CREDENTIAL_FILE`] bytes, through a pipe; nothing of it is kept
+    /// or logged).
+    async fn agent_has_gemini_token(&self, path: &Path) -> bool {
+        let mut command = Command::new("head");
         command
-            .arg("-s")
+            .arg("-c")
+            .arg(MAX_CREDENTIAL_FILE.to_string())
+            .arg("--")
             .arg(path)
             .env_clear()
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
         if let Ok(value) = std::env::var("PATH") {
@@ -2938,10 +2949,12 @@ impl Driver {
         if let Some(user) = self.user() {
             command.uid(user.uid).gid(user.gid);
         }
-        matches!(
-            tokio::time::timeout(Duration::from_secs(5), command.status()).await,
-            Ok(Ok(status)) if status.success()
-        )
+        match tokio::time::timeout(Duration::from_secs(5), command.output()).await {
+            Ok(Ok(output)) if output.status.success() => {
+                gemini_token_refresh(&output.stdout).is_some()
+            }
+            _ => false,
+        }
     }
 
     /// Writes the code the browser showed to the running sign-in.
@@ -2954,12 +2967,28 @@ impl Driver {
         if let Some(login) = guard.as_mut()
             && let Some(master) = login.pty.clone()
         {
-            // The interface's code field: the code, a moment, then Enter.
-            super::terminal::write_all(&master, code.as_bytes()).await?;
+            // The interface's code field: the code, a moment, then Enter;
+            // without holding the sign-in (a cancel or the watcher's
+            // deadline never waits for a wedged interface), each write
+            // within a few seconds.
+            let code_at = login.code_at.clone();
+            drop(guard);
+            let write = |bytes: Vec<u8>| {
+                let master = master.clone();
+                async move {
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        super::terminal::write_all(&master, &bytes),
+                    )
+                    .await
+                    .context("the sign-in did not take the code in time")?
+                    .context("typing the code")
+                }
+            };
+            write(code.as_bytes().to_vec()).await?;
             tokio::time::sleep(Duration::from_millis(300)).await;
-            super::terminal::write_all(&master, b"\r").await?;
-            *login.code_at.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(tokio::time::Instant::now());
+            write(b"\r".to_vec()).await?;
+            *code_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(tokio::time::Instant::now());
             return Ok(());
         }
         let Some(stdin) = guard.as_mut().and_then(|login| login.stdin.as_mut()) else {
@@ -3333,6 +3362,14 @@ fn gemini_refresh_token(value: &serde_json::Value) -> Option<String> {
             .map(str::to_string)
     };
     direct(value).or_else(|| value.as_object()?.values().find_map(direct))
+}
+
+/// The refresh token of the Antigravity CLI's token file, when the file is
+/// JSON that holds one: what a whole, usable token file has.
+fn gemini_token_refresh(bytes: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|value| gemini_refresh_token(&value))
 }
 
 /// Every string of at least 16 characters inside a JSON value.
@@ -5388,6 +5425,31 @@ esac
                 .unwrap()
         );
         assert!(!driver.harvest(&put(b"  \n"), Source::Owner).unwrap());
+        // The owner's sign-in too must be a whole token file: JSON with a
+        // refresh token. A rejected one leaves the stored scope alone.
+        write_private(&dir.join("state/gemini-user-scope"), b"kept-scope").unwrap();
+        assert!(
+            !driver
+                .harvest(&put(b"not json at all"), Source::Owner)
+                .unwrap()
+        );
+        assert!(
+            !driver
+                .harvest(&put(br#"{"refresh_tok"#), Source::Owner)
+                .unwrap()
+        );
+        assert!(
+            !driver
+                .harvest(
+                    &put(br#"{"access_token":"only-access-00000001"}"#),
+                    Source::Owner
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            std::fs::read(dir.join("state/gemini-user-scope")).unwrap(),
+            b"kept-scope"
+        );
         assert_eq!(std::fs::read(&stored).unwrap(), renewed);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5398,6 +5460,13 @@ esac
     /// ended and both files are stored.
     #[tokio::test]
     async fn the_google_sign_in_is_driven_in_the_antigravity_interface() {
+        // The interface stays after the sign-in, or ends right after it.
+        for ending in ["sleep 60", "exit 0"] {
+            google_sign_in_ending_with(ending).await;
+        }
+    }
+
+    async fn google_sign_in_ending_with(ending: &str) {
         let dir = temp("gemini-login");
         let screen = GEMINI_SCREEN.replace('\'', "'\\''");
         let menu_end = screen.find(" \u{28f7}").unwrap();
@@ -5414,9 +5483,10 @@ esac
                printf 'scope' > \"$HOME/.config/antigravity/credential-user-scope\"\n\
                echo 'Choose a colour scheme'\n\
              else echo 'Error: invalid code'; fi\n\
-             sleep 60\n",
+             {}\n",
             &screen[..menu_end],
             &screen[menu_end..],
+            ending,
         );
         let driver = Arc::new(fresh(&dir, Kind::Gemini, &body));
         // A stored sign-in does not go into the sign-in's home.
@@ -5453,7 +5523,7 @@ esac
         let FromRunner::LoginDone { ok, message, .. } = next(&mut rx).await else {
             panic!("no end")
         };
-        assert!(ok, "{message}");
+        assert!(ok, "{ending}: {message}");
         assert!(matches!(
             next(&mut rx).await,
             FromRunner::Status {
