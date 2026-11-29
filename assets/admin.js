@@ -131,6 +131,10 @@ function avatarNode(name, className, id) {
 
 /* ---------- Graph (flat, 2D canvas) ---------- */
 
+/* How far past the default framing the graph may be zoomed out: one press
+   of the − button (×1.25), in 2D and 3D, with the wheel and pinch alike. */
+const ZOOM_OUT_SLACK = 1.25;
+
 /* The graph flat on a 2D canvas: the view for browsers without WebGL, and
    the one the 3D/2D button (or /admin?graph=2d) switches to. Its layout
    runs in the same worker as the 3D one, in two dimensions (on the main
@@ -681,7 +685,7 @@ class FlatGraph {
           const [a, b] = [...touches.values()];
           const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
           const distance = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
-          const k = Math.min(Math.max(pinch.k * distance / pinch.distance, this.fitK || 0.15), 6);
+          const k = Math.min(Math.max(pinch.k * distance / pinch.distance, this.fitK ? this.fitK / ZOOM_OUT_SLACK : 0.15), 6);
           // Keep the point that started under the fingers under them.
           this.view.k = k;
           this.view.x = mid.x - pinch.world.x * k;
@@ -741,7 +745,7 @@ class FlatGraph {
     canvas.addEventListener("wheel", (event) => {
       event.preventDefault();
       const factor = Math.exp(-event.deltaY * 0.0015);
-      const k = Math.min(Math.max(this.view.k * factor, this.fitK || 0.15), 6);
+      const k = Math.min(Math.max(this.view.k * factor, this.fitK ? this.fitK / ZOOM_OUT_SLACK : 0.15), 6);
       const scale = k / this.view.k;
       this.view.x = event.clientX - (event.clientX - this.view.x) * scale;
       this.view.y = event.clientY - (event.clientY - this.view.y) * scale;
@@ -2101,7 +2105,7 @@ class Graph3D {
           const [a, b] = [...touches.values()];
           const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
           const distance = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
-          this.camera.dist = Math.min(Math.max((pinch.dist * pinch.distance) / distance, 40), this.fitDist || 20000);
+          this.camera.dist = Math.min(Math.max((pinch.dist * pinch.distance) / distance, 40), this.fitDist ? this.fitDist * ZOOM_OUT_SLACK : 20000);
           pan(mid.x - pinch.mid.x, mid.y - pinch.mid.y);
           pinch.mid = mid;
           this.touched = true;
@@ -2168,8 +2172,8 @@ class Graph3D {
     canvas.addEventListener("wheel", (event) => {
       event.preventDefault();
       const c = this.camera;
-      // Never farther out than the default framing (fitDist).
-      c.dist = Math.min(Math.max(c.dist * Math.exp(event.deltaY * 0.0012), 40), this.fitDist || 20000);
+      // At most one − step farther out than the default framing (fitDist).
+      c.dist = Math.min(Math.max(c.dist * Math.exp(event.deltaY * 0.0012), 40), this.fitDist ? this.fitDist * ZOOM_OUT_SLACK : 20000);
       this.touched = true;
       this.interact();
     }, { passive: false });
