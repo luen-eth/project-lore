@@ -22,8 +22,11 @@ const CUTOFF = 150; // repulsion reach; a grid of this cell size finds the pairs
 const SETTLED = 0.02; // below this alpha the layout stops
 const DECAY = 0.986;
 const TICK_MS = 16;
-const GAP3 = 40, GAP2 = 14; // between neighbouring clusters
-const PACK3 = 0.16, PACK2 = 0.5; // how much of the ball (disc) the clusters fill
+const GAP3 = 40, GAP2 = 34; // between neighbouring clusters
+// How much of the ball (disc) the clusters fill. The flat view keeps the
+// loose, scattered look of the 11/25 page (the owner's choice): the
+// clusters fill under a third of the disc, with open sky between them.
+const PACK3 = 0.16, PACK2 = 0.3;
 // Plastic-number steps: any run of consecutive hubs spreads over the sphere.
 const STEP1 = 0.7548776662466927, STEP2 = 0.5698402909980532;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
@@ -46,6 +49,8 @@ let owed = false; // the latest positions still have to reach the page
 // The spatial grid, reused between ticks.
 let cellOf = new Int32Array(0), cellStart = new Int32Array(0), cellItems = new Int32Array(0);
 
+function frac(x) { return x - Math.floor(x); }
+
 /* How far a hub's memories sit from it, for a project of m memories. */
 function ringRadius(m) {
   m = Math.max(m, 1);
@@ -57,7 +62,21 @@ function ringRadius(m) {
 function placeAnchors() {
   anchor = new Float32Array(count * 3);
   reach = new Float32Array(count);
+  // 3D packs the largest in the middle; the flat view scatters them
+  // through the field (a fixed shuffle of the large ones among the rest),
+  // so no single bright core forms.
   const order = Array.from(hubs).sort((a, b) => members[b] - members[a] || a - b);
+  if (dims === 2 && order.length > 3) {
+    const big = order.slice(0, Math.min(16, order.length));
+    const rest = order.slice(big.length);
+    order.length = 0;
+    const stride = Math.max(Math.floor((rest.length + big.length) / big.length), 1);
+    let b = 0;
+    for (let k = 0, r = 0; b < big.length || r < rest.length; k++) {
+      if (b < big.length && (k % stride === Math.floor(stride / 2) || r >= rest.length)) order.push(big[b++]);
+      else order.push(rest[r++]);
+    }
+  }
   let filled = 0;
   cloud = 0;
   order.forEach((h, k) => {
@@ -72,9 +91,12 @@ function placeAnchors() {
       anchor[o] = r * s * Math.cos(t); anchor[o + 1] = r * z; anchor[o + 2] = r * s * Math.sin(t);
       cloud = Math.max(cloud, r + f);
     } else {
-      const r = k === 0 ? 0 : Math.sqrt((filled + (f * f) / 2) / PACK2);
+      // A fixed jitter per place (no randomness: the same projects give the
+      // same picture) breaks the spiral up into a scattered field.
+      const jr = frac(Math.sin(k * 12.9898 + 4.1) * 43758.5453), jt = frac(Math.sin(k * 78.233 + 1.7) * 24634.6345);
+      const r = k === 0 ? 0 : Math.sqrt((filled + (f * f) / 2) / PACK2) * (0.78 + 0.44 * jr);
       filled += f * f;
-      const t = k * GOLDEN_ANGLE;
+      const t = k * GOLDEN_ANGLE + (jt - 0.5) * 1.1;
       anchor[o] = r * Math.cos(t); anchor[o + 1] = r * Math.sin(t);
       cloud = Math.max(cloud, r + f);
     }

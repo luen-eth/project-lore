@@ -7,7 +7,7 @@
   --bg: #0b1120;
   --panel: rgba(22, 30, 50, 0.46);
   --panel-solid: #141c2e;
-  --card: rgba(22, 30, 50, 0.44);
+  --card: rgba(16, 22, 38, 0.58);
   --card-edge: rgba(170, 190, 235, 0.17);
   --line: rgba(170, 190, 235, 0.13);
   --text: #e6ebf5;
@@ -34,15 +34,10 @@ html, body {
   font-feature-settings: "tnum" 0;
 }
 
-/* The scene: lore's own sky (backdrop.jpg: a dark navy field with a soft
-   indigo, violet and teal haze in two corners and a sparse constellation),
-   still, under the glass cards. */
+/* The scene: the original sky again (backdrop.jpg, the owner's choice):
+   the nebula photo, its slow breathing, the aurora and the stars, under
+   the glass cards. */
 .scene { background: transparent; }
-.scene .aurora, .scene .stars { display: none; }
-.scene .backdrop {
-  inset: 0; transform: none; animation: none; will-change: auto;
-  background-position: 50% 50%; filter: brightness(1.25) saturate(1.15);
-}
 .scene .vignette {
   background: radial-gradient(ellipse 85% 80% at 50% 45%, transparent 55%, rgba(2, 3, 8, 0.3) 100%);
 }
@@ -986,8 +981,8 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   .nav-pill { padding: 0 11px; }
 }
 
-/* System stats: each total its own colour; a tinted icon chip, the number
-   large beside it and the label under the number. */
+/* System stats: an icon chip, the number large beside it and the label
+   under the number. */
 #card-stats .stats { gap: 9px; }
 #card-stats .stat {
   --tint: 110, 168, 254;
@@ -1019,15 +1014,26 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   grid-column: 2; grid-row: 2; font-size: 9.5px; line-height: 1.2; letter-spacing: 0.1em;
   text-transform: uppercase; color: #9aa5bd; white-space: normal; overflow: visible;
 }
-#card-stats .stat:nth-child(1) { --tint: 110, 168, 254; }
-#card-stats .stat:nth-child(2) { --tint: 166, 140, 245; }
-#card-stats .stat:nth-child(3) { --tint: 92, 208, 196; }
-#card-stats .stat:nth-child(4) { --tint: 95, 211, 154; }
-#card-stats .stat:nth-child(5) { --tint: 227, 178, 94; }
-#card-stats .stat:nth-child(6) { --tint: 240, 138, 210; }
+/* One quiet colour for all six (the owner found six tints too much). */
+#card-stats .stat {
+  --tint: 140, 170, 230;
+  border-color: var(--line);
+  background: rgba(255, 255, 255, 0.03);
+}
+#card-stats .stat::after { display: none; }
+#card-stats .stat:hover { border-color: rgba(170, 190, 235, 0.26); }
+#card-stats .stat > svg { color: #b4c3e2; background: rgba(140, 170, 230, 0.1); box-shadow: inset 0 0 0 1px rgba(140, 170, 230, 0.18); }
 @media (max-width: 1440px) and (min-width: 761px) {
   #card-stats .stat { grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; padding: 9px 10px; }
   #card-stats .stat > svg { width: 28px; height: 28px; padding: 6px; border-radius: 9px; }
   #card-stats .stat b { font-size: 20px; }
   #card-stats .stat span { font-size: 9px; letter-spacing: 0.06em; }
 }
+
+/* Room inside the panels and pages: no field or card sits tight against
+   the edge of what holds it. */
+.board-filters { gap: 10px; margin-bottom: 4px; }
+.board-scroll { padding: 4px 10px 10px; }
+.board-item { padding: 14px 16px; }
+.board-form { padding: 14px 16px; }
+.agent-row { padding-right: 8px; }

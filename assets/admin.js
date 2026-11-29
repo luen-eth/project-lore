@@ -30,6 +30,10 @@ const LINK_VISIBILITY = {
   over2d: false, // the 2D view draws links under the nodes' glow
   lengthFade: false,
 };
+/* The default framing of the network graph (2D and 3D), and what the fit
+   button returns to: this much closer than the whole cloud, so the web
+   fills the card and runs past its edges (the owner's choice). */
+const FIT_CLOSER = 1.9;
 const TOOLS = {
   hello: { verb: "opened a session", tone: "write" },
   checkin: { verb: "checked in", tone: "write" },
@@ -309,7 +313,7 @@ class FlatGraph {
     const padTop = this.chrome ? 84 : 40, padBottom = this.chrome ? 84 : 48;
     const w = Math.max(this.width - padLeft - padRight, 100);
     const h = Math.max(this.height - padTop - padBottom, 100);
-    const k = Math.min(w / Math.max(maxX - minX, 200), h / Math.max(maxY - minY, 200), 1.7);
+    const k = Math.min(w / Math.max(maxX - minX, 200), h / Math.max(maxY - minY, 200), 1.7) * FIT_CLOSER;
     this.view.k = k;
     this.view.x = padLeft + w / 2 - ((minX + maxX) / 2) * k;
     this.view.y = padTop + h / 2 - ((minY + maxY) / 2) * k;
@@ -499,9 +503,13 @@ class FlatGraph {
       const lit = !dimming || this.bright(node);
       const breathing = REDUCED_MOTION ? 1 : 1 + Math.sin(time / 900 + node.phase) * 0.07;
       const r = node.radius * (node === this.hover || node === this.selected ? 1.5 : 1) * breathing;
-      // However far out the view is, a node keeps a readable size.
-      const glow = Math.max(r * (node.kind === "neuron" ? 3.2 : 2.5), (5 * Math.sqrt(r / 3.4)) / k);
-      ctx.globalAlpha = lit ? (node.hollow ? 0.55 : 1) : 0.1;
+      // However far out the view is, a node keeps a visible dot (2.6 px);
+      // a glow grown past its own size is fainter, so a zoomed-out field
+      // stays a scatter of points instead of adding up to a white ball.
+      const own = r * (node.kind === "neuron" ? 3.2 : 2.5);
+      const glow = Math.max(own, (2.6 * Math.sqrt(r / 3.4)) / k);
+      const fade = Math.max(own / glow, 0.45);
+      ctx.globalAlpha = (lit ? (node.hollow ? 0.55 : 1) : 0.1) * fade;
       ctx.drawImage(this.sprite(node.color), node.x - glow, node.y - glow, glow * 2, glow * 2);
     }
     ctx.globalCompositeOperation = "source-over";
@@ -1494,7 +1502,7 @@ class Graph3D {
     const area = this.freeArea();
     const t = Math.tan(FOV / 2);
     const tight = Math.min((t * area.h) / this.height, (t * area.w) / this.height);
-    const dist = this.radius / Math.sin(Math.atan(tight));
+    const dist = this.radius / Math.sin(Math.atan(tight)) / FIT_CLOSER;
     this.goal = {
       target: [this.center[0], this.center[1], this.center[2]], dist,
       shiftX: (area.x + area.w / 2 - this.width / 2) / (this.width / 2),

@@ -270,7 +270,7 @@
   function openView(name) {
     closeMenus();
     const destination = VIEW_DESTINATION[name] || "graph";
-    if (!DESTINATIONS[destination]) return;
+    if (destination !== "graph" && !DESTINATIONS[destination]) return;
     // A popup's own tab closes it again.
     if (name !== "overview" && name !== "memories" && destination !== "graph" && DESTINATIONS[destination].shown()) { showDestination("graph"); syncNav(); return; }
     showDestination(destination);
