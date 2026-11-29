@@ -664,7 +664,9 @@
   }
 
   function renderMessagesSection() {
-    const wrap = el("div");
+    const wrap = el("div", "wa-messages");
+    const note = ui.data && ui.data.bridge && ui.data.bridge.assistant_note;
+    if (note) wrap.append(el("p", "muted small-text wa-note", `Assistant: ${note}`));
     if (mayIntegrations() && ui.data.bridge && ui.data.bridge.connected) {
       const sendBox = el("section", "board-item");
       sendBox.append(el("div", "board-item-head", "Send WhatsApp Message"));
@@ -692,7 +694,7 @@
       wrap.append(sendBox);
     }
 
-    const filters = el("div", "board-filters");
+    const filters = el("div", "board-filters wa-filters");
     const contactFilter = input("text", "Filter by contact or +phone", ui.filter.contact);
     const dirSelect = document.createElement("select");
     for (const [val, label] of [

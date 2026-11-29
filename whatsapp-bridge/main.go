@@ -2,19 +2,22 @@
 // to Lore over newline-delimited JSON on stdin/stdout.
 //
 // Commands on stdin:
-//   {"id":"1","cmd":"status"}
-//   {"id":"2","cmd":"connect"}          // auto-connects when already paired; emits QR codes otherwise
-//   {"id":"3","cmd":"login_qr"}         // starts QR pairing (disconnects/reconnects if needed)
-//   {"id":"4","cmd":"pair_phone","phone":"+900001234567"} // 8-char phone pairing code
-//   {"id":"5","cmd":"send","to":"+900001234567","text":"Merhaba","reply_to":""}
-//   {"id":"6","cmd":"disconnect"}
-//   {"id":"7","cmd":"logout"}
+//
+//	{"id":"1","cmd":"status"}
+//	{"id":"2","cmd":"connect"}          // auto-connects when already paired; emits QR codes otherwise
+//	{"id":"3","cmd":"login_qr"}         // starts QR pairing (disconnects/reconnects if needed)
+//	{"id":"4","cmd":"pair_phone","phone":"+900001234567"} // 8-char phone pairing code
+//	{"id":"5","cmd":"send","to":"+900001234567","text":"Merhaba","reply_to":""}
+//	{"id":"6","cmd":"disconnect"}
+//	{"id":"7","cmd":"logout"}
+//	{"id":"8","cmd":"resolve_lid","phone":"+900001234567"} // the number's hidden @lid address ("" if unknown)
 //
 // Events on stdout:
-//   {"event":"state","state":"disconnected|connecting|qr|connected|logged_out","jid":"...","phone":"+...","push_name":"..."}
-//   {"event":"qr","code":"..."}
-//   {"event":"pairing_code","code":"ABCD-1234","phone":"+..."}
-//   {"event":"message","msg_id":"...","chat_jid":"...","phone":"+...","sender_phone":"+...","is_from_me":false,"from_bridge":false,"is_group":false,"is_history":false,"push_name":"...","text":"...","media_kind":"","reply_to_id":"","timestamp":"2026-...Z"}
+//
+//	{"event":"state","state":"disconnected|connecting|qr|connected|logged_out","jid":"...","phone":"+...","push_name":"..."}
+//	{"event":"qr","code":"..."}
+//	{"event":"pairing_code","code":"ABCD-1234","phone":"+..."}
+//	{"event":"message","msg_id":"...","chat_jid":"...","phone":"+...","sender_phone":"+...","sender_lid":"...@lid","chat_lid":"...@lid","is_from_me":false,"from_bridge":false,"is_group":false,"is_history":false,"push_name":"...","text":"...","media_kind":"","reply_to_id":"","timestamp":"2026-...Z"}
 package main
 
 import (
@@ -64,6 +67,7 @@ type Reply struct {
 	MsgID       string `json:"msg_id,omitempty"`
 	ChatJID     string `json:"chat_jid,omitempty"`
 	Timestamp   string `json:"timestamp,omitempty"`
+	LID         string `json:"lid,omitempty"`
 }
 
 type Bridge struct {
@@ -382,6 +386,25 @@ func (b *Bridge) handle(ctx context.Context, cmd Command) Reply {
 			Timestamp: ts,
 		}
 
+	case "resolve_lid":
+		// The hidden @lid address WhatsApp uses for a phone number, so lore can
+		// recognise a sender whose number the message did not carry.
+		_, normPhone, err := parseTargetJID(cmd.Phone)
+		if err == nil && normPhone == "" {
+			err = errors.New("resolve_lid needs a phone number")
+		}
+		if err != nil {
+			return Reply{ID: cmd.ID, OK: false, Error: err.Error()}
+		}
+		b.mu.Lock()
+		cli := b.cli
+		b.mu.Unlock()
+		if cli == nil || cli.Store == nil || cli.Store.ID == nil {
+			return Reply{ID: cmd.ID, OK: false, Error: "WhatsApp is not linked"}
+		}
+		lid := lookupLID(ctx, cli, normPhone)
+		return Reply{ID: cmd.ID, OK: true, Phone: normPhone, LID: lid}
+
 	case "disconnect":
 		b.mu.Lock()
 		if b.cli != nil {
@@ -478,6 +501,16 @@ func (b *Bridge) handleMessageEvent(evt *events.Message) {
 		chatJID = types.NewJID(strings.TrimPrefix(peerPhone, "+"), types.DefaultUserServer)
 	}
 
+	senderLID := firstLID(evt.Info.Sender, evt.Info.SenderAlt)
+	chatLID := ""
+	if !evt.Info.IsGroup {
+		if evt.Info.IsFromMe {
+			chatLID = firstLID(evt.Info.Chat, evt.Info.RecipientAlt)
+		} else {
+			chatLID = firstLID(evt.Info.Chat, evt.Info.SenderAlt)
+		}
+	}
+
 	fromBridge := b.wasSentByBridge(string(evt.Info.ID))
 	b.emit(map[string]any{
 		"event":        "message",
@@ -485,6 +518,8 @@ func (b *Bridge) handleMessageEvent(evt *events.Message) {
 		"chat_jid":     chatJID.String(),
 		"phone":        peerPhone,
 		"sender_phone": senderPhone,
+		"sender_lid":   senderLID,
+		"chat_lid":     chatLID,
 		"is_from_me":   evt.Info.IsFromMe,
 		"from_bridge":  fromBridge,
 		"is_group":     evt.Info.IsGroup,
@@ -516,6 +551,43 @@ func resolvePhone(ctx context.Context, cli *whatsmeow.Client, primary, alt types
 					}
 				}
 			}
+		}
+	}
+	return ""
+}
+
+// firstLID is the first of the given addresses on WhatsApp's hidden @lid
+// server, as "<user>@lid", or "".
+func firstLID(candidates ...types.JID) string {
+	for _, candidate := range candidates {
+		if candidate.Server == types.HiddenUserServer && candidate.User != "" {
+			return candidate.ToNonAD().String()
+		}
+	}
+	return ""
+}
+
+// lookupLID finds the @lid address of a "+<digits>" phone number: from the
+// local mapping first, then by asking WhatsApp. "" when neither knows it.
+func lookupLID(ctx context.Context, cli *whatsmeow.Client, phone string) string {
+	pn := types.NewJID(strings.TrimPrefix(phone, "+"), types.DefaultUserServer)
+	if cli.Store.LIDs != nil {
+		if lid, err := cli.Store.LIDs.GetLIDForPN(ctx, pn); err == nil && lid.User != "" {
+			return lid.ToNonAD().String()
+		}
+	}
+	if !cli.IsConnected() {
+		return ""
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	infos, err := cli.GetUserInfo(queryCtx, []types.JID{pn})
+	if err != nil {
+		return ""
+	}
+	for jid, info := range infos {
+		if jid.User == pn.User && info.LID.User != "" {
+			return info.LID.ToNonAD().String()
 		}
 	}
 	return ""

@@ -1305,6 +1305,11 @@ button.link:hover { color: var(--text); }
   justify-items: start;
   margin: 10px 0;
 }
+/* The send box, the filters and the list each stand apart. */
+.wa-messages { display: grid; gap: 14px; }
+.wa-messages > * { margin: 0; }
+.wa-filters { padding-top: 4px; }
+.wa-note { margin: 0; }
 .wa-qr-box img {
   background: #ffffff;
   padding: 10px;
