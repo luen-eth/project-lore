@@ -303,9 +303,22 @@
   const bar = el("div", "term-bar");
   bar.title = "Drag to move · double-click to reset its size and place";
   const title = el("div", "term-title");
+  // The holder as a chip with its avatar (like the other agent chips), and the
+  // page size beside it; the address itself lives in the address bar below.
   const who = el("strong", "", "Agent browser");
-  const where = el("span", "muted", "");
-  title.append(who, where);
+  const chipBox = el("span", "bw-agent", "");
+  const where = el("span", "muted bw-size", "");
+  title.append(chipBox, where);
+  let chipFor = null;
+  function setChip(name) {
+    if (chipFor === name) return;
+    chipFor = name;
+    chipBox.textContent = "";
+    if (name && typeof avatarNode === "function") chipBox.append(avatarNode(name, "small"));
+    who.textContent = name || "Agent browser";
+    chipBox.append(who);
+  }
+  setChip("");
   const badge = el("span", "term-state", "");
   badge.setAttribute("role", "status");
   const openBadge = el("span", "browser-open-badge", "OPEN INTERNET");
@@ -323,7 +336,10 @@
   const nav = el("form", "browser-nav");
   const navInput = input("https://… (an allowed host)");
   const navHint = () => { navInput.placeholder = ui.state && ui.state.open_internet ? "https://… (any public website)" : "https://… (an allowed host)"; };
-  nav.append(navInput, button("Go", "", () => submitNav()));
+  const lock = el("span", "bw-lock", "");
+  lock.setAttribute("aria-hidden", "true");
+  const goButton = button("Go", "", () => submitNav());
+  nav.append(lock, navInput, goButton);
   nav.addEventListener("submit", (event) => { event.preventDefault(); submitNav(); });
   const body = el("div", "term-body browser-body");
   const canvas = document.createElement("canvas");
@@ -394,19 +410,26 @@
     const previous = ui.state;
     ui.state = state;
     const held = Boolean(state.holder);
-    who.textContent = held ? state.holder : "Agent browser";
+    setChip(held ? state.holder : "");
+    const mine = controlledByMe(state);
     const view = state.viewport;
     const size = view ? ` · ${view.w}×${view.h}${view.mobile ? (view.w < 600 ? " phone" : " tablet") : ""}` : "";
-    where.textContent = held ? (state.url || "") + size : "Closed";
-    const mine = controlledByMe(state);
-    badge.textContent = mine ? "controlled by you" : state.controller && state.controller !== "agent" ? `controlled by ${state.controller.replace("owner:", "")}` : held ? "agent" : "closed";
-    badge.className = "term-state " + (mine ? "open" : held ? "connecting" : "ended");
+    where.textContent = held ? size.replace(/^ · /, "") : "Closed";
+    // Read-only address of the page the agent is on; the owner types into it after taking control.
+    if (!held) navInput.value = "";
+    else if (!mine || document.activeElement !== navInput) navInput.value = state.url || "";
+    navInput.readOnly = !mine;
+    goButton.hidden = !mine;
+    lock.className = "bw-lock" + (/^https:/i.test(state.url || "") ? " secure" : "");
+    badge.textContent = mine ? "You're driving" : state.controller && state.controller !== "agent" ? `controlled by ${state.controller.replace("owner:", "")}` : held ? "Browsing" : "Closed";
+    badge.title = mine ? "You control the page: the agent's actions wait" : held ? "The agent is browsing" : "No one holds the browser";
+    badge.className = "term-state bw-status " + (mine ? "open" : held ? "connecting" : "ended");
     openBadge.hidden = !state.open_internet;
     take.textContent = mine ? "Give back" : "Take control";
     take.hidden = !held;
     releaseButton.hidden = !held;
     stopButton.hidden = !held;
-    nav.hidden = !mine;
+    nav.hidden = !held;
     navHint();
     win.classList.toggle("controlling", mine);
     if (!held) {
