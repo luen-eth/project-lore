@@ -1010,6 +1010,54 @@ async fn agy_usage(driver: &Driver) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The windows in the `response` of `agy --output-format json
+/// --print=/usage`, as agy 1.5.20 really answers (seen in production on
+/// 2026-11-29): one tab-separated line per window, `<group>\t<window>
+/// Limit Remaining\t<remaining>%\t<reset ISO>`, e.g. `Gemini Models\tFive
+/// Hour Limit Remaining\t99%\t2026-11-29T16:31:25Z`. A reset at the epoch
+/// (`1970-01-01T00:00:00Z`) means none is running (the window is untouched).
+/// `None` when no line has that shape.
+pub fn agy_table(response: &str) -> Option<Vec<LimitWindow>> {
+    let mut windows = Vec::new();
+    for line in response.lines() {
+        let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
+        let [group, window, remaining, reset] = fields[..] else {
+            continue;
+        };
+        let Some(remaining) = remaining
+            .strip_suffix('%')
+            .and_then(|n| n.trim().parse::<f64>().ok())
+            .filter(|n| (0.0..=100.0).contains(n))
+        else {
+            continue;
+        };
+        let window = window
+            .trim_end_matches("Remaining")
+            .trim()
+            .trim_end_matches("Limit")
+            .trim();
+        let window = match window.to_ascii_lowercase().as_str() {
+            "five hour" | "5 hour" | "5h" => "5h".to_string(),
+            "weekly" | "week" => "weekly".to_string(),
+            "daily" | "day" => "daily".to_string(),
+            "monthly" | "month" => "monthly".to_string(),
+            other => other.to_string(),
+        };
+        let label = if group.is_empty() {
+            window
+        } else {
+            format!("{group} · {window}")
+        };
+        windows.push(LimitWindow {
+            label,
+            used_percent: 100.0 - remaining,
+            resets_at: parse_iso(reset).filter(|at| *at > 0),
+            status: None,
+        });
+    }
+    (!windows.is_empty()).then_some(windows)
+}
+
 /// The windows of the Antigravity CLI's `/usage` in JSON. GUESSED shape
 /// (from CodexBar, not checked against agy 1.5.20): `{status: "SUCCESS",
 /// command: {name: "usage", data: {groups: [{displayName, buckets:
@@ -1019,6 +1067,13 @@ async fn agy_usage(driver: &Driver) -> Result<String> {
 /// that shape, and the page shows the text instead.
 pub fn agy_windows(text: &str) -> Option<Vec<LimitWindow>> {
     let value = json_in(text)?;
+    if let Some(windows) = value
+        .get("response")
+        .and_then(Value::as_str)
+        .and_then(agy_table)
+    {
+        return Some(windows);
+    }
     if value
         .get("status")
         .and_then(Value::as_str)
@@ -1551,6 +1606,23 @@ mod tests {
         assert_eq!(extra[0].value, "110.00 USD");
         assert_eq!(extra[1].value, "3.5 CNY");
         assert!(deepseek_balance(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn the_antigravity_cli_s_real_usage_table_is_read() {
+        // agy 1.5.20's answer in production (2026-11-29), its numbers kept.
+        let text = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-06T11:31:25Z\nGemini Models\tFive Hour Limit Remaining\t99%\t2026-11-29T16:31:25Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n","duration_seconds":0,"num_turns":0}"#;
+        let windows = agy_windows(text).unwrap();
+        assert_eq!(windows.len(), 4);
+        assert_eq!(windows[0].label, "Gemini Models · weekly");
+        assert_eq!(windows[0].used_percent, 0.0);
+        assert_eq!(windows[0].resets_at, parse_iso("2026-12-06T11:31:25Z"));
+        assert_eq!(windows[1].label, "Gemini Models · 5h");
+        assert_eq!(windows[1].used_percent, 1.0);
+        assert_eq!(windows[3].label, "Claude and GPT models · 5h");
+        // An untouched window has no reset (the epoch).
+        assert_eq!(windows[2].resets_at, None);
+        assert!(agy_table("no table here").is_none());
     }
 
     #[test]

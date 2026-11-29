@@ -2107,7 +2107,7 @@ mod tests {
                     );
                 }
                 Kind::Gemini => {
-                    assert_eq!(args, ["--model", "m1"]);
+                    assert_eq!(args, ["--model", "m1", "--dangerously-skip-permissions"]);
                     // agy's MCP configuration takes the header's value: the
                     // file in the CLI's own home holds the terminal's token,
                     // and goes with the home.
@@ -2154,10 +2154,21 @@ mod tests {
                     .get_envs()
                     .all(|(k, _)| k != "LORE_AGENT_TOKEN")
             );
-            // Codex alone takes `-s danger-full-access` (its own sandbox
-            // cannot run in the container).
-            let wanted = if kind == Kind::Codex { 2 } else { 0 };
-            assert_eq!(plain.as_std().get_args().count(), wanted, "{kind:?}");
+            // Codex takes `-s danger-full-access` (its own sandbox cannot
+            // run in the container) and `-a never`; Claude and Gemini take
+            // `--dangerously-skip-permissions`: the owner's terminal asks
+            // nothing. opencode's does not ask by default.
+            let args: Vec<String> = plain
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let wanted: &[&str] = match kind {
+                Kind::Codex => &["-s", "danger-full-access", "-a", "never"],
+                Kind::Claude | Kind::Gemini => &["--dangerously-skip-permissions"],
+                Kind::Opencode => &[],
+            };
+            assert_eq!(args, wanted, "{kind:?}");
             if kind == Kind::Gemini {
                 // The shared home keeps nothing of the terminal's token.
                 let path = cli_home.path().join(".gemini/config/mcp_config.json");

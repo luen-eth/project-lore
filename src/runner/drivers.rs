@@ -1675,6 +1675,19 @@ impl Driver {
         if mode == TerminalMode::Cli && self.kind() == Kind::Codex {
             args.extend(["-s".into(), "danger-full-access".into()]);
         }
+        // The owner's terminal asks nothing either (the owner's choice: "I
+        // allow everything"): the same trust a run has, no approval
+        // prompts for commands, edits or tools. opencode's interface does
+        // not ask by default.
+        if mode == TerminalMode::Cli {
+            match self.kind() {
+                Kind::Claude | Kind::Gemini => {
+                    args.push("--dangerously-skip-permissions".into());
+                }
+                Kind::Codex => args.extend(["-a".into(), "never".into()]),
+                Kind::Opencode => {}
+            }
+        }
         let mut extra_env: Vec<(String, String)> = Vec::new();
         let token = match (mode, mcp) {
             (TerminalMode::Cli, Some(mcp)) => {
