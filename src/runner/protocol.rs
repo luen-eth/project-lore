@@ -36,6 +36,8 @@ pub enum Kind {
     Codex,
     /// opencode (`opencode`), pointed at a provider such as DeepSeek.
     Opencode,
+    /// Google's Antigravity CLI (`agy`), with Gemini models.
+    Gemini,
 }
 
 impl Kind {
@@ -44,6 +46,7 @@ impl Kind {
             Kind::Claude => "claude",
             Kind::Codex => "codex",
             Kind::Opencode => "opencode",
+            Kind::Gemini => "gemini",
         }
     }
 
@@ -52,13 +55,17 @@ impl Kind {
             "claude" => Some(Kind::Claude),
             "codex" => Some(Kind::Codex),
             "opencode" => Some(Kind::Opencode),
+            "gemini" => Some(Kind::Gemini),
             _ => None,
         }
     }
 
     /// The executable on the image's `PATH`.
     pub fn program(self) -> &'static str {
-        self.id()
+        match self {
+            Kind::Gemini => "agy",
+            other => other.id(),
+        }
     }
 
     /// How the owner may sign this kind in from the admin page.
@@ -67,6 +74,7 @@ impl Kind {
             Kind::Claude => &[LoginMethod::Interactive],
             Kind::Codex => &[LoginMethod::Device],
             Kind::Opencode => &[],
+            Kind::Gemini => &[LoginMethod::Interactive],
         }
     }
 
@@ -77,6 +85,8 @@ impl Kind {
             Kind::Claude => &[CredentialKind::SetupToken],
             Kind::Codex => &[CredentialKind::AuthJson, CredentialKind::ApiKey],
             Kind::Opencode => &[CredentialKind::ApiKey],
+            // A Gemini API key, used only while no Google sign-in is stored.
+            Kind::Gemini => &[CredentialKind::ApiKey],
         }
     }
 }
@@ -109,7 +119,8 @@ impl std::fmt::Debug for Secret {
 pub enum LoginMethod {
     /// `codex login --device-auth`: a URL and a one-time code to enter there.
     Device,
-    /// `claude auth login`: a URL; the code the browser shows is pasted back.
+    /// `claude auth login`, or the Google sign-in of the Antigravity CLI's
+    /// interface: a URL; the code the browser shows is pasted back.
     Interactive,
 }
 
@@ -131,9 +142,10 @@ pub enum CredentialKind {
     SetupToken,
     /// The contents of a Codex `auth.json` made elsewhere.
     AuthJson,
-    /// A provider API key: `codex login --with-api-key`, or the key of an
-    /// opencode provider (`DEEPSEEK_API_KEY` for DeepSeek). Never Claude
-    /// Code's: it is signed in with the subscription only.
+    /// A provider API key: `codex login --with-api-key`, the key of an
+    /// opencode provider (`DEEPSEEK_API_KEY` for DeepSeek), or a Gemini API
+    /// key for the Antigravity CLI (`GEMINI_API_KEY`). Never Claude Code's:
+    /// it is signed in with the subscription only.
     ApiKey,
 }
 

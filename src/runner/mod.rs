@@ -23,18 +23,21 @@
 //!   user the CLI runs as. The runner must then run as root with only the
 //!   capabilities `SETUID`, `SETGID` and `CHOWN`; a runner running as root
 //!   without an agent user refuses to start (see `sandbox`).
-//! - `LORE_RUNNER_KIND`: `claude`, `codex` or `opencode`; by default what
-//!   the image was built for (`LORE_RUNNER_IMAGE_AGENT`, where `deepseek`
-//!   means opencode pointed at DeepSeek).
-//! - `LORE_RUNNER_PROVIDER`: the model provider; `anthropic`, `openai`, or
-//!   for opencode its own provider, `deepseek` by default (`opencode-go`
-//!   for the OpenCode agent, which shares the DeepSeek agent's image).
+//! - `LORE_RUNNER_KIND`: `claude`, `codex`, `opencode` or `gemini`; by
+//!   default what the image was built for (`LORE_RUNNER_IMAGE_AGENT`, where
+//!   `deepseek` means opencode pointed at DeepSeek and `gemini` Google's
+//!   Antigravity CLI, `agy`).
+//! - `LORE_RUNNER_PROVIDER`: the model provider; `anthropic`, `openai`,
+//!   `google`, or for opencode its own provider, `deepseek` by default
+//!   (`opencode-go` for the OpenCode agent, which shares the DeepSeek
+//!   agent's image).
 //! - `LORE_RUNNER_AGENT`: the agent name; `claude-builtin`,
-//!   `codex-builtin`, `opencode-builtin` for opencode with `opencode-go`,
-//!   or `<provider>-builtin` for opencode by default.
+//!   `codex-builtin`, `gemini-builtin`, `opencode-builtin` for opencode
+//!   with `opencode-go`, or `<provider>-builtin` for opencode by default.
 //! - `LORE_RUNNER_URL`: default `ws://lore:8081/runner/ws`.
 //! - `LORE_RUNNER_HOME`: the agent's home volume; default `$HOME`.
-//! - `LORE_RUNNER_CLI`: the CLI executable; default the kind's name.
+//! - `LORE_RUNNER_CLI`: the CLI executable; default the kind's program
+//!   (`agy` for gemini, else the kind's name).
 //! - `LORE_RUNNER_WORK`: where runs clone their repositories; default
 //!   `/work`. `LORE_RUNNER_GIT`: the git executable; default `git`.
 //! - `LORE_RUNNER_EXEC_TMP`: for opencode, a small mount that allows exec,
@@ -109,6 +112,7 @@ pub fn default_provider(kind: Kind) -> &'static str {
         Kind::Claude => "anthropic",
         Kind::Codex => "openai",
         Kind::Opencode => "deepseek",
+        Kind::Gemini => "google",
     }
 }
 
@@ -117,6 +121,7 @@ pub fn default_agent(kind: Kind, provider: &str) -> String {
     match kind {
         Kind::Claude => "claude-builtin".into(),
         Kind::Codex => "codex-builtin".into(),
+        Kind::Gemini => "gemini-builtin".into(),
         Kind::Opencode if provider == "opencode-go" => "opencode-builtin".into(),
         Kind::Opencode => format!("{provider}-builtin"),
     }
@@ -136,11 +141,12 @@ impl Config {
             bail!("LORE_RUNNER_TOKEN must be at least 24 characters (openssl rand -hex 32)");
         }
         // The image says which agent it was built for (`AGENT` build
-        // argument): claude, codex or deepseek.
+        // argument): claude, codex, gemini or deepseek.
         let image = var("LORE_RUNNER_IMAGE_AGENT").unwrap_or_default();
         let (image_kind, image_provider) = match image.as_str() {
             "claude" => (Some("claude"), None),
             "codex" => (Some("codex"), None),
+            "gemini" => (Some("gemini"), None),
             "" => (None, None),
             provider => (Some("opencode"), Some(provider.to_string())),
         };
@@ -148,7 +154,7 @@ impl Config {
             .or_else(|| image_kind.map(str::to_string))
             .context("LORE_RUNNER_KIND is not set")?;
         let kind = Kind::parse(&kind_name)
-            .context("LORE_RUNNER_KIND must be claude, codex or opencode")?;
+            .context("LORE_RUNNER_KIND must be claude, codex, opencode or gemini")?;
         let provider = var("LORE_RUNNER_PROVIDER")
             .or(image_provider.filter(|_| kind == Kind::Opencode))
             .unwrap_or_else(|| default_provider(kind).into())
@@ -738,6 +744,9 @@ mod tests {
             "deepseek-builtin"
         );
         assert_eq!(default_agent(Kind::Codex, "openai"), "codex-builtin");
+        assert_eq!(default_agent(Kind::Gemini, "google"), "gemini-builtin");
+        assert_eq!(default_provider(Kind::Gemini), "google");
+        assert_eq!(Kind::Gemini.program(), "agy");
         assert_eq!(default_provider(Kind::Opencode), "deepseek");
     }
 }

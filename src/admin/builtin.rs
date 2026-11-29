@@ -21,7 +21,7 @@ use crate::{
     builtin::{AttachRequest, Attached, Hub, HubError, Opener, TerminalEvent, ViewerState},
     db::{BuiltinSettings, MAX_DAILY_CAP},
     runner::{
-        drivers::{CLAUDE_MODELS, DEEPSEEK_MODELS, MAX_CREDENTIAL_BYTES},
+        drivers::{CLAUDE_MODELS, DEEPSEEK_MODELS, GEMINI_MODELS, MAX_CREDENTIAL_BYTES},
         protocol::{CredentialKind, FromRunner, Kind, LoginMethod, Secret, TerminalMode, ToRunner},
     },
 };
@@ -769,6 +769,7 @@ fn agent_view(
             Some(Kind::Opencode) if provider == "deepseek" || provider.is_empty() => {
                 DEEPSEEK_MODELS.to_vec()
             }
+            Some(Kind::Gemini) => GEMINI_MODELS.to_vec(),
             _ => Vec::new(),
         };
         json!({ "models": known, "source": "known" })

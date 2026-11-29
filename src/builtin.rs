@@ -142,7 +142,8 @@ impl std::fmt::Debug for RunnerToken {
 
 /// The CLI and provider an agent's name implies: `claude…` is Claude
 /// Code with Anthropic, `codex…` Codex with OpenAI, `deepseek…` opencode
-/// with DeepSeek, `opencode…` opencode with OpenCode Go.
+/// with DeepSeek, `opencode…` opencode with OpenCode Go, `gemini…` the
+/// Antigravity CLI with Google.
 pub fn kind_of_name(name: &str) -> Option<(Kind, String)> {
     if name.starts_with("claude") {
         Some((Kind::Claude, "anthropic".into()))
@@ -152,6 +153,8 @@ pub fn kind_of_name(name: &str) -> Option<(Kind, String)> {
         Some((Kind::Opencode, "deepseek".into()))
     } else if name.starts_with("opencode") {
         Some((Kind::Opencode, "opencode-go".into()))
+    } else if name.starts_with("gemini") {
+        Some((Kind::Gemini, "google".into()))
     } else {
         None
     }
@@ -159,11 +162,11 @@ pub fn kind_of_name(name: &str) -> Option<(Kind, String)> {
 
 /// Reads `LORE_RUNNER_TOKENS`: `agent:secret` entries, comma separated, for
 /// example `claude-builtin:<hex>,codex-builtin:<hex>,deepseek-builtin:<hex>,
-/// opencode-builtin:<hex>`.
+/// opencode-builtin:<hex>,gemini-builtin:<hex>`.
 /// An entry may name the agent's CLI (and provider) between the two:
 /// `agent:kind:secret` or `agent:kind/provider:secret`, which an agent
-/// whose name does not start with `claude`, `codex`, `deepseek` or
-/// `opencode` must.
+/// whose name does not start with `claude`, `codex`, `deepseek`,
+/// `opencode` or `gemini` must.
 /// A runner whose hello claims another CLI or provider is refused.
 pub fn parse_runner_tokens(value: &str) -> Result<Vec<RunnerToken>> {
     let mut tokens: Vec<RunnerToken> = Vec::new();
@@ -194,8 +197,8 @@ pub fn parse_runner_tokens(value: &str) -> Result<Vec<RunnerToken>> {
                 };
                 let Some(kind) = Kind::parse(kind) else {
                     bail!(
-                        "LORE_RUNNER_TOKENS: \"{agent}\" names the CLI \"{kind}\"; use claude, codex \
-                         or opencode"
+                        "LORE_RUNNER_TOKENS: \"{agent}\" names the CLI \"{kind}\"; use claude, codex, \
+                         opencode or gemini"
                     );
                 };
                 let provider = provider
@@ -221,8 +224,8 @@ pub fn parse_runner_tokens(value: &str) -> Result<Vec<RunnerToken>> {
             None => kind_of_name(&agent).ok_or_else(|| {
                 anyhow::anyhow!(
                     "LORE_RUNNER_TOKENS: say which CLI \"{agent}\" runs, as \
-                     {agent}:claude:<secret>, {agent}:codex:<secret> or \
-                     {agent}:opencode/<provider>:<secret>"
+                     {agent}:claude:<secret>, {agent}:codex:<secret>, \
+                     {agent}:gemini:<secret> or {agent}:opencode/<provider>:<secret>"
                 )
             })?,
         };
@@ -276,6 +279,8 @@ pub fn sign_in_hosts(kind: Kind) -> &'static [&'static str] {
         ],
         Kind::Codex => &["auth.openai.com", "chatgpt.com"],
         Kind::Opencode => &[],
+        // The Antigravity CLI's Google OAuth link.
+        Kind::Gemini => &["accounts.google.com"],
     }
 }
 
@@ -291,8 +296,8 @@ pub fn checked_sign_in_url(kind: Kind, url: &str) -> Option<(String, String)> {
 
 /// The sign-in hosts of each CLI: the built-in list, or the owner's own
 /// from `LORE_SIGN_IN_HOSTS_CLAUDE` / `LORE_SIGN_IN_HOSTS_CODEX` /
-/// `LORE_SIGN_IN_HOSTS_OPENCODE` (host names, comma separated), which
-/// replaces it when a CLI moves its sign-in.
+/// `LORE_SIGN_IN_HOSTS_OPENCODE` / `LORE_SIGN_IN_HOSTS_GEMINI` (host
+/// names, comma separated), which replaces it when a CLI moves its sign-in.
 pub fn sign_in_hosts_from_env(kind: Kind) -> Result<Vec<String>> {
     let name = format!("LORE_SIGN_IN_HOSTS_{}", kind.id().to_ascii_uppercase());
     let value = std::env::var(&name).unwrap_or_default();
@@ -533,6 +538,8 @@ pub fn kind_and_avatar(name: &str) -> (&'static str, &'static str) {
         ("opencode", "wave")
     } else if name.starts_with("opencode") {
         ("opencode", "nova")
+    } else if name.starts_with("gemini") {
+        ("gemini", "pulsar")
     } else {
         ("", crate::avatars::default_for(name))
     }
@@ -596,7 +603,8 @@ pub struct ModelList {
     pub source: String,
 }
 
-/// An opencode agent's keys, as its runner last reported them.
+/// An opencode agent's keys, as its runner last reported them, and the
+/// model it starts with when none is chosen (also the Gemini agent's).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct OpencodeKeys {
     pub keys: Vec<crate::runner::protocol::ProviderKey>,
@@ -942,7 +950,7 @@ pub struct Hub {
 impl Hub {
     pub fn new(db: Db, tokens: Vec<RunnerToken>) -> Self {
         let (run_tx, run_rx) = mpsc::channel(RUN_EVENTS_QUEUE);
-        let sign_in_hosts = [Kind::Claude, Kind::Codex, Kind::Opencode]
+        let sign_in_hosts = [Kind::Claude, Kind::Codex, Kind::Opencode, Kind::Gemini]
             .into_iter()
             .map(|kind| {
                 let hosts = sign_in_hosts_from_env(kind).unwrap_or_else(|error| {
@@ -2017,7 +2025,12 @@ impl Hub {
                 default_model,
                 ..
             } => {
-                if self.token(agent).map(|token| token.kind) == Some(Kind::Opencode) {
+                // An opencode agent's keys and default model; the Gemini
+                // agent's default model (it has no keys per provider).
+                if matches!(
+                    self.token(agent).map(|token| token.kind),
+                    Some(Kind::Opencode | Kind::Gemini)
+                ) {
                     self.inner().keys.insert(
                         agent.to_string(),
                         OpencodeKeys {
@@ -2579,6 +2592,15 @@ esac
 case "$1" in
   --version) echo "2.3.2" ;;
   models) echo "anthropic/x"; echo "deepseek/deepseek-v4-pro"; echo "deepseek/deepseek-flash" ;;
+esac
+"#
+            }
+            Kind::Gemini => {
+                r#"#!/bin/sh
+case "$1" in
+  --version) echo "1.5.20" ;;
+  models) echo "Fetching available models..."; printf 'gemini-4-neon-high	Gemini 4 Neon (High)
+' ;;
 esac
 "#
             }
@@ -4858,12 +4880,14 @@ esac
         assert_eq!(kind_and_avatar("deepseek-builtin"), ("opencode", "wave"));
     }
 
-    /// docker-compose.agents.yml: the four agents' default blocks follow
+    /// docker-compose.agents.yml: the five agents' default blocks follow
     /// one pattern (subnet `.N/28`, lore at `.N+2`, the others from
-    /// `.N+8/29`), lore's listener and network addresses use the same
+    /// `.N+8/29`; the Gemini agent's after the browser's `.64/28`), no two
+    /// blocks overlap, lore's listener and network addresses use the same
     /// defaults, the egress proxy reaches every agent network, each agent
-    /// takes its own secret (empty by default: idle), and the opencode
-    /// agents get the exec tmpfs and share one image.
+    /// takes its own secret (empty by default: idle), the opencode agents
+    /// get the exec tmpfs and share one image, and the Gemini agent has its
+    /// own image and no exec mount.
     #[test]
     fn the_compose_file_s_agent_defaults_are_consistent() {
         let compose = include_str!("../docker-compose.agents.yml");
@@ -4871,16 +4895,21 @@ esac
             .lines()
             .find(|line| line.trim_start().starts_with("LORE_RUNNER_BIND:"))
             .unwrap();
-        for (n, (upper, service)) in [
-            ("CLAUDE", "agent-claude"),
-            ("CODEX", "agent-codex"),
-            ("DEEPSEEK", "agent-deepseek"),
-            ("OPENCODE", "agent-opencode"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let base = n * 16;
+        let blocks = [
+            ("CLAUDE", "agent-claude", 0),
+            ("CODEX", "agent-codex", 16),
+            ("DEEPSEEK", "agent-deepseek", 32),
+            ("OPENCODE", "agent-opencode", 48),
+            ("GEMINI", "agent-gemini", 80),
+        ];
+        // The browser's network holds .64/28.
+        assert!(compose.contains("subnet: ${LORE_BROWSER_SUBNET:-172.31.250.64/28}"));
+        let mut bases: Vec<usize> = blocks.iter().map(|(_, _, base)| *base).collect();
+        bases.push(64);
+        bases.sort_unstable();
+        bases.dedup();
+        assert_eq!(bases.len(), blocks.len() + 1, "two blocks overlap");
+        for (upper, service, base) in blocks {
             let ip = format!("${{LORE_AGENT_IP_{upper}:-172.31.250.{}}}", base + 2);
             assert!(bind.contains(&format!("{ip}:8081")), "{upper}: {bind}");
             assert!(
@@ -4917,15 +4946,10 @@ esac
                 "{service}'s volume"
             );
         }
-        // The egress proxy is on all four agent networks.
+        // The egress proxy is on all five agent networks.
         let egress = &compose[compose.find("  egress:\n").unwrap()..];
         let egress = &egress[..egress.find("\n\n").unwrap()];
-        for service in [
-            "agent-claude",
-            "agent-codex",
-            "agent-deepseek",
-            "agent-opencode",
-        ] {
+        for (_, service, _) in blocks {
             assert!(egress.contains(&format!("- {service}")), "{service}");
         }
         // The OpenCode agent: its name and provider, the exec mount, and
@@ -4944,6 +4968,32 @@ esac
         }
         let tokens = parse_runner_tokens(&format!("opencode-builtin:{CLAUDE_SECRET}")).unwrap();
         assert_eq!(tokens[0].provider, "opencode-go");
+        // The Gemini agent: its own image and name, no exec mount, and its
+        // egress list without the CLI's auto-updater.
+        let gemini = &compose[compose.find("  agent-gemini:\n    <<").unwrap()..];
+        let gemini = &gemini[..gemini.find("\n\n").unwrap_or(gemini.len())];
+        for line in [
+            "LORE_RUNNER_AGENT: gemini-builtin",
+            "image: project-lore-agent-gemini:latest",
+            "AGENT: gemini",
+        ] {
+            assert!(gemini.contains(line), "{line}");
+        }
+        assert!(!gemini.contains("lore-exec"), "{gemini}");
+        let hosts = compose
+            .lines()
+            .find(|line| line.trim_start().starts_with("LORE_PROXY_ALLOW_GEMINI:"))
+            .unwrap();
+        for host in [
+            "daily-cloudcode-pa.googleapis.com",
+            "oauth2.googleapis.com",
+            "antigravity.google",
+        ] {
+            assert!(hosts.contains(host), "{host}");
+        }
+        assert!(!hosts.contains("run.app"), "{hosts}");
+        let tokens = parse_runner_tokens(&format!("gemini-builtin:{CLAUDE_SECRET}")).unwrap();
+        assert_eq!(tokens[0].kind, Kind::Gemini);
     }
 
     /// What an agent is comes from LORE_RUNNER_TOKENS: from its name, or
@@ -4995,7 +5045,26 @@ esac
             "deepseek-builtin"
         );
         assert!(parse_runner_tokens(&format!("helper:{CLAUDE_SECRET}")).is_err());
-        assert!(parse_runner_tokens(&format!("helper:gemini:{CLAUDE_SECRET}")).is_err());
+        assert!(parse_runner_tokens(&format!("helper:cursor:{CLAUDE_SECRET}")).is_err());
+        // The fifth built-in agent by its name, or named in the entry.
+        let tokens = parse_runner_tokens(&format!(
+            "gemini-builtin:{CLAUDE_SECRET},helper:gemini:{CODEX_SECRET}"
+        ))
+        .unwrap();
+        for token in &tokens {
+            assert_eq!(
+                (token.kind, token.provider.as_str()),
+                (Kind::Gemini, "google"),
+                "{}",
+                token.agent
+            );
+        }
+        assert_eq!(kind_and_avatar("gemini-builtin"), ("gemini", "pulsar"));
+        assert_eq!(
+            crate::runner::default_agent(Kind::Gemini, "google"),
+            "gemini-builtin"
+        );
+        assert_eq!(sign_in_hosts(Kind::Gemini), ["accounts.google.com"]);
         // opencode's own provider, or one whose key variable is another's,
         // is refused with the entry named.
         for bad in ["opencode", "OpenCode"] {

@@ -5,6 +5,7 @@
 #   claude    Claude Code (@anthropic-ai/claude-code)
 #   codex     the Codex CLI (@openai/codex)
 #   deepseek  opencode 2.x (@opencode/cli) pointed at DeepSeek
+#   gemini    Google's Antigravity CLI (agy), one pinned release tarball
 #
 # The container runs `lore runner` as root with only the capabilities
 # SETUID, SETGID, CHOWN and KILL (compose drops every other one), which
@@ -15,8 +16,9 @@
 # look. See "How a built-in agent is kept apart" in the README.
 #
 # Everything is pinned: the base images by digest, the CLIs and graphify by
-# exact version, graphify's Python dependencies by a constraints list. To
-# bump one, see "Updating the pinned versions" in the README.
+# exact version (the Antigravity CLI by its tarball's address and SHA-512),
+# graphify's Python dependencies by a constraints list. To bump one, see
+# "Updating the pinned versions" in the README.
 
 FROM rust:1.100-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build
 WORKDIR /src
@@ -34,17 +36,49 @@ ARG CLAUDE_CODE_VERSION=2.1.328
 ARG CODEX_VERSION=0.166.0
 ARG OPENCODE_VERSION=2.3.2
 ARG GRAPHIFY_VERSION=0.9.120
+# The Antigravity CLI is not on npm. Its install script only reads the
+# manifest of the latest release
+# (https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_<arch>.json)
+# and downloads the tarball it names: the tarball is pinned here, with the
+# SHA-512 the manifest gives. It holds one file, `antigravity`, a
+# dynamically linked glibc program, installed as /usr/local/bin/agy.
+ARG AGY_VERSION=1.5.20
+ARG AGY_URL_AMD64=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-x64/cli_linux_x64.tar.gz
+ARG AGY_SHA512_AMD64=18f3e9fde2aa605762b1b0950915fa6675ec19c2fbc207119ef20b1e8ff02ff6a85e5c7b90e3db44004127dc32bd0b5da717284624d339b7c559a143a30f2f4c
+ARG AGY_URL_ARM64=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-arm/cli_linux_arm64.tar.gz
+ARG AGY_SHA512_ARM64=03b1ead36217ab57eb10ab7ddeb2957133da12011b8b579786419a35c51a94757a66240af2cbd0e6de20a29020f9c8447d46baf8e812330f3f351e247f3755df
+# Set by BuildKit: amd64 or arm64.
+ARG TARGETARCH
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git openssh-client \
        python3 pipx procps curl \
     && rm -rf /var/lib/apt/lists/*
 
+# The gemini image gets ripgrep too: the Antigravity CLI searches with the
+# one on PATH (the runner sets ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP; the
+# CLI's own copy would be extracted into its home, on a noexec mount).
 RUN case "$AGENT" in \
       claude)   npm install -g --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" ;; \
       codex)    npm install -g --no-fund --no-audit "@openai/codex@${CODEX_VERSION}" ;; \
       deepseek) npm install -g --no-fund --no-audit "@opencode/cli@${OPENCODE_VERSION}" ;; \
-      *) echo "AGENT must be claude, codex or deepseek" >&2; exit 1 ;; \
+      gemini) \
+        apt-get update \
+        && apt-get install -y --no-install-recommends ripgrep \
+        && rm -rf /var/lib/apt/lists/* \
+        && case "${TARGETARCH:-amd64}" in \
+          amd64) url="$AGY_URL_AMD64"; sum="$AGY_SHA512_AMD64" ;; \
+          arm64) url="$AGY_URL_ARM64"; sum="$AGY_SHA512_ARM64" ;; \
+          *) echo "the Antigravity CLI is pinned for amd64 and arm64 only, not ${TARGETARCH}" >&2; exit 1 ;; \
+        esac \
+        && mkdir /tmp/agy \
+        && curl -fsSL --proto '=https' -o /tmp/agy/cli.tar.gz "$url" \
+        && echo "$sum  /tmp/agy/cli.tar.gz" | sha512sum -c - \
+        && tar -xzf /tmp/agy/cli.tar.gz -C /tmp/agy antigravity \
+        && install -m 0755 /tmp/agy/antigravity /usr/local/bin/agy \
+        && HOME=/tmp/agy/home AGY_CLI_DISABLE_AUTO_UPDATE=1 agy --version | grep -qx "$AGY_VERSION" \
+        && rm -rf /tmp/agy ;; \
+      *) echo "AGENT must be claude, codex, deepseek or gemini" >&2; exit 1 ;; \
     esac \
     && npm cache clean --force
 
@@ -108,6 +142,7 @@ ENV HOME=/var/lib/lore-runner/home \
     LORE_RUNNER_IMAGE_AGENT=${AGENT} \
     DISABLE_AUTOUPDATER=1 \
     OPENCODE_DISABLE_AUTOUPDATE=1 \
+    AGY_CLI_DISABLE_AUTO_UPDATE=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 
 WORKDIR /

@@ -246,7 +246,7 @@ impl Terminals {
                     driver.sweep().await;
                 }
                 driver
-                    .terminal_home(mode, model.as_deref())
+                    .terminal_home_with(mode, model.as_deref(), mcp.as_ref())
                     .and_then(|mut home| {
                         // Only the CLI's interactive interface needs the exec
                         // mount (opencode's renderer); a shell never gets it.
@@ -391,6 +391,18 @@ fn spawn(
     winsize: Winsize,
     home: &CliHome,
 ) -> Result<(Child, AsyncFd<OwnedFd>)> {
+    let command = driver.terminal_command(mode, model, mcp, shell, home)?;
+    spawn_on_pty(command, winsize).with_context(|| format!("starting the {mode:?} terminal"))
+}
+
+/// Starts `command` on a new PTY of `winsize`, in a session of its own with
+/// the PTY as its controlling terminal; answers the program and the PTY's
+/// master side (non-blocking). Terminals and the Antigravity CLI's sign-in
+/// use it.
+pub(super) fn spawn_on_pty(
+    mut command: tokio::process::Command,
+    winsize: Winsize,
+) -> Result<(Child, AsyncFd<OwnedFd>)> {
     // Close-on-exec from the start: a process another task starts at the
     // same moment never inherits the master.
     let master =
@@ -409,7 +421,6 @@ fn spawn(
     // The master is never inherited by the program.
     rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC)?;
 
-    let mut command = driver.terminal_command(mode, model, mcp, shell, home)?;
     command
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
@@ -423,9 +434,7 @@ fn spawn(
             Ok(())
         });
     }
-    let child = command
-        .spawn()
-        .with_context(|| format!("starting the {mode:?} terminal"))?;
+    let child = command.spawn().context("starting the program")?;
     // The program holds the terminal side now; ours must close, or the
     // end of the program would never show as the end of its output.
     drop(command);
@@ -531,7 +540,7 @@ fn output(term_id: &str, bytes: &[u8]) -> FromRunner {
 
 /// Reads what the terminal has; 0 when it is closed (every program on it
 /// ended: Linux answers EIO then).
-async fn read_some(master: &AsyncFd<OwnedFd>, buffer: &mut [u8]) -> io::Result<usize> {
+pub(super) async fn read_some(master: &AsyncFd<OwnedFd>, buffer: &mut [u8]) -> io::Result<usize> {
     loop {
         let mut guard = master.readable().await?;
         match guard
@@ -549,7 +558,7 @@ async fn read_some(master: &AsyncFd<OwnedFd>, buffer: &mut [u8]) -> io::Result<u
     }
 }
 
-async fn write_all(master: &AsyncFd<OwnedFd>, mut bytes: &[u8]) -> io::Result<()> {
+pub(super) async fn write_all(master: &AsyncFd<OwnedFd>, mut bytes: &[u8]) -> io::Result<()> {
     while !bytes.is_empty() {
         let mut guard = master.writable().await?;
         match guard.try_io(|fd| rustix::io::write(fd.get_ref(), bytes).map_err(io::Error::from)) {

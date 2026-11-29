@@ -2002,9 +2002,10 @@ meaningful change, decision or bug fix. Every `log` call includes `path`
 ![A built-in Claude Code terminal inside the admin page](docs/terminal.jpg)
 
 Next to the `lore` service, the compose stack can run one container per built-in
-coding agent: `agent-claude` (Claude Code), `agent-codex` (the Codex CLI) and
-`agent-deepseek` (opencode pointed at DeepSeek) and `agent-opencode` (opencode pointed
-at OpenCode Go; both opencode agents also take Anthropic and OpenAI keys). You sign
+coding agent: `agent-claude` (Claude Code), `agent-codex` (the Codex CLI),
+`agent-deepseek` (opencode pointed at DeepSeek), `agent-opencode` (opencode pointed
+at OpenCode Go; both opencode agents also take Anthropic and OpenAI keys) and
+`agent-gemini` (Google's Antigravity CLI, `agy`, with Gemini models). You sign
 each one in once, from the
 admin page, with your own subscription or key, and pick its default model. An
 enabled agent then takes idle board tasks on its own (*The task runner* below), the
@@ -2029,8 +2030,8 @@ is working on. Helping other agents on request comes in a later part.
   notes it (its secret may have leaked: make a new one). A runner whose link died is
   replaced as before. The agent's CLI and provider come from `LORE_RUNNER_TOKENS`
   (from the name: `claude…` is Claude Code, `codex…` Codex, `deepseek…` opencode
-  with DeepSeek, `opencode…` opencode with OpenCode Go; or named in the entry,
-  `agent:kind:secret` or
+  with DeepSeek, `opencode…` opencode with OpenCode Go, `gemini…` the Antigravity
+  CLI; or named in the entry, `agent:kind:secret` or
   `agent:opencode/<provider>:secret`), and a runner whose hello claims anything
   else is refused. A link that sends more than 500 frames or 8 MiB a second (beyond
   a burst) is closed. A run's output travels in batches of up to 200 lines per
@@ -2043,9 +2044,13 @@ is working on. Helping other agents on request comes in a later part.
   sign out, start and stop a run, open a terminal) and the runner answers and
   reports (sign-in state and when it ends, CLI version, resource readings). The
   protocol is versioned JSON; lore refuses a runner that speaks another version.
-- **Images** (`Dockerfile.agent`, build argument `AGENT=claude|codex|deepseek`):
-  Debian (trixie) slim with Node 22, git, the pinned CLI (`CLAUDE_CODE_VERSION`,
-  `CODEX_VERSION`, `OPENCODE_VERSION` build arguments; auto-update off), python3 with
+- **Images** (`Dockerfile.agent`, build argument
+  `AGENT=claude|codex|deepseek|gemini`): Debian (trixie) slim with Node 22, git, the
+  pinned CLI (`CLAUDE_CODE_VERSION`, `CODEX_VERSION`, `OPENCODE_VERSION` build
+  arguments; for `gemini` the Antigravity CLI's release tarball by its address and
+  SHA-512, `AGY_VERSION`, `AGY_URL_AMD64`/`AGY_SHA512_AMD64` and the `ARM64` pair,
+  checked with `sha512sum -c`, installed as `/usr/local/bin/agy`, with ripgrep;
+  auto-update off), python3 with
   `graphifyy[solidity,sql]` pinned to one version (`GRAPHIFY_VERSION`) and its
   dependencies held by a constraints list, the unprivileged user `agent` (uid 10002),
   the runner's own directory `/var/lib/lore-runner` on a named volume, and `/work`
@@ -2055,8 +2060,8 @@ is working on. Helping other agents on request comes in a later part.
   network, no fixed subnet, no runner listener (it sets `LORE_RUNNER_TOKENS` empty
   for lore whatever `.env` says). `docker-compose.agents.yml` is a complete file of
   its own: it takes `lore` from `docker-compose.yml` (`extends`) and adds the egress
-  proxy `egress`, `agent-claude`, `agent-codex`, `agent-deepseek` and
-  `agent-opencode`, their networks,
+  proxy `egress`, `agent-claude`, `agent-codex`, `agent-deepseek`,
+  `agent-opencode` and `agent-gemini`, their networks,
   and lore's attachments to them. Use it with `docker compose -f
   docker-compose.agents.yml …`, or `COMPOSE_FILE=docker-compose.agents.yml` in `.env`
   (`docker-compose.agents.yml:docker-compose.local.yml` on a plain docker host), or
@@ -2132,13 +2137,16 @@ its memory or `/proc/<pid>/environ` (the agent user could not anyway: it is anot
 user). Every CLI process gets a cleared environment that never holds the secret.
 
 **Nothing of the CLI survives a run.** The stored sign-in (the setup token, Codex's
-`auth.json`, the credentials of an interactive Claude sign-in, API keys) lives in
+`auth.json`, the credentials of an interactive Claude sign-in, the Antigravity CLI's
+Google OAuth token and scope record, API keys) lives in
 `/var/lib/lore-runner`, root's, mode 0700: the agent user can neither write there nor
 list it. For every run, terminal, sign-in and status check the runner makes a
 **fresh home** under `/work/.homes/<random>`, writes a known-good configuration for
 the CLI into it (Claude's `settings.json`, Codex's `config.toml`, opencode's
-`opencode.json`), copies in only the credential that CLI needs, and gives it to the
-agent user; `TMPDIR` points inside it. Afterwards the home is deleted.
+`opencode.json`, the Antigravity CLI's `settings.json` and, for a run or a
+terminal of its interface, its `mcp_config.json`), copies in only the credential
+that CLI needs, and gives it to the agent user; `TMPDIR` points inside it.
+Afterwards the home is deleted.
 
 **A run never changes the stored sign-in.** Whatever a run leaves in its home,
 including a credential file the CLI rewrote, is thrown away with the home: the CLI
@@ -2160,11 +2168,20 @@ be the same. A Codex token's signature cannot be checked offline without a new
 dependency, so nothing a run wrote is ever trusted instead. A Claude interactive
 sign-in is never taken back this way: Claude's `.credentials.json` names no account
 and its refresh token changes on every renewal, so nothing the runner can check
-offline tells a renewal from a credential a hostile process planted.
+offline tells a renewal from a credential a hostile process planted. The Antigravity
+CLI's Google sign-in is renewed the same way as Codex's, with `agy models` (which
+needs the sign-in, so an expired access token is refreshed on the way): its token
+file is taken back only when a token is stored already, both are JSON, and the
+refresh token in them is the same (Google keeps the refresh token across
+access-token refreshes; another account's sign-in has another one). A token a run
+rewrote is never stored. None of this is needed for the sign-in to keep working:
+every start refreshes its own access token from the stored refresh token.
 See *Signing in* for what this means for how long an interactive sign-in lasts.
 
 For a conversation (`ask`), the CLI's session transcripts are kept so a follow-up
-can resume. Those are treated as data only: just regular `.jsonl` and
+can resume (not for the Antigravity CLI, whose conversations are not plain
+transcripts: its runs report no session, so each `ask` turn starts a fresh
+conversation and lore says so). Those are treated as data only: just regular `.jsonl` and
 `.json` files under `.claude/projects`, `.codex/sessions` or opencode's `storage`
 (no Markdown memory or instructions, no scripts, no settings, never a symbolic
 link), copied without any execute bit (mode 0600), at most 50 MiB and 2,000 files
@@ -2176,7 +2193,8 @@ of the runner's directory the page shows is measured off the runner's link loop,
 a bounded walk. Settings, hooks,
 plugins, shell start-up files and git configuration the CLI wrote are gone.
 `secrets.env` accepts only the variable names that CLI uses
-(`CLAUDE_CODE_OAUTH_TOKEN`, `DEEPSEEK_API_KEY`, …); anything else in it is ignored.
+(`CLAUDE_CODE_OAUTH_TOKEN`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`, …); anything else
+in it is ignored.
 Stored credentials are written through a new, randomly named file (`O_EXCL`,
 `O_NOFOLLOW`) and renamed into place.
 
@@ -2255,15 +2273,16 @@ with the run (at most `LORE_RUN_HARD_LIMIT_MINUTES`).
 Each agent has a compose network of its own, marked `internal: true` (no route out:
 not to the internet, not to the host's LAN or the Docker host's published ports,
 not to cloud metadata, not to the other agents). On it are only the agent, lore (at a
-fixed address: `172.31.250.2`, `.18`, `.34` and `.50`; the runner listener binds to
-exactly
+fixed address: `172.31.250.2`, `.18`, `.34`, `.50` and `.82`; the runner listener
+binds to exactly
 these, so the network a reverse proxy attaches to lore never reaches it) and the
 egress proxy. If those subnets clash with networks on your host, set
 `LORE_AGENT_SUBNET_CLAUDE`, `LORE_AGENT_RANGE_CLAUDE` and `LORE_AGENT_IP_CLAUDE`
-(and the same for `CODEX`, `DEEPSEEK` and `OPENCODE`); `LORE_RUNNER_BIND` follows the
-four `LORE_AGENT_IP_*` by default. The defaults are four `/28` blocks in a row:
-`172.31.250.0/28` (Claude), `.16/28` (Codex), `.32/28` (DeepSeek) and `.48/28`
-(OpenCode), each with lore at the block's `.2` and the others from its upper `/29`. These networks exist only when
+(and the same for `CODEX`, `DEEPSEEK`, `OPENCODE` and `GEMINI`); `LORE_RUNNER_BIND`
+follows the five `LORE_AGENT_IP_*` by default. The defaults are `/28` blocks:
+`172.31.250.0/28` (Claude), `.16/28` (Codex), `.32/28` (DeepSeek), `.48/28`
+(OpenCode) and, after the browser's `.64/28`, `.80/28` (Gemini), each with lore at
+the block's `.2` and the others from its upper `/29`. These networks exist only when
 `docker-compose.agents.yml` is used. Check before the first `up` that no network on
 the host overlaps them (an overlap makes `up` fail, so lore would not start):
 
@@ -2308,6 +2327,7 @@ same `LORE_AGENT_SUBNET_<AGENT>` the network uses; the hosts can be replaced wit
 | Claude | `api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com` (Claude Code and its sign-in) |
 | Codex | `api.openai.com`, `auth.openai.com`, `chatgpt.com` (an API key or the ChatGPT sign-in) |
 | DeepSeek, OpenCode | `api.deepseek.com`, `opencode.ai`, `api.anthropic.com`, `api.openai.com` (opencode's four providers; no sign-in hosts) |
+| Gemini | `daily-cloudcode-pa.googleapis.com`, `cloudcode-pa.googleapis.com`, `oauth2.googleapis.com`, `www.googleapis.com`, `generativelanguage.googleapis.com`, `antigravity.google` (the Antigravity CLI's backend, Google's token refresh, the Gemini API for an API key) |
 
 A tunnel from an address in none of these subnets is refused, and every refusal is
 logged with the host and the network's name (`network=claude`, or `none`). With no
@@ -2330,8 +2350,18 @@ agents get `HTTPS_PROXY`/`HTTP_PROXY=http://egress:3128` and
 providers (agents on an internal network, fake keys: each provider answered with its
 own authentication error, and the proxy opened tunnels to `api.deepseek.com`,
 `opencode.ai`, `api.anthropic.com` and `api.openai.com`); Claude Code reached
-`api.anthropic.com` the same way. Codex is expected to honour the same variables but
-was not checked here. If a CLI does not, `Check` and the first run fail with a
+`api.anthropic.com` the same way. The Antigravity CLI (1.5.20) was seen, in its
+own log, to use only `daily-cloudcode-pa.googleapis.com` for its sign-in, runs and
+model list; `oauth2.googleapis.com` is Google's token endpoint, where an expired
+access token is refreshed; `cloudcode-pa.googleapis.com` (the production name of
+the same backend), `www.googleapis.com`, `generativelanguage.googleapis.com` (the
+Gemini API, for a Gemini API key) and `antigravity.google` are allowed ahead of
+need. `accounts.google.com` is not: only the owner's browser opens the sign-in
+link. Its auto-updater's host
+(`antigravity-cli-auto-updater-974169037036.us-central1.run.app`) is not on the
+list, and the runner sets `AGY_CLI_DISABLE_AUTO_UPDATE=1`, so the CLI stays the
+pinned one; its telemetry host (`play.googleapis.com`) is refused. Codex is
+expected to honour the same variables but was not checked here. If a CLI does not, `Check` and the first run fail with a
 connection error, and the proxy's log shows nothing for it; the fallback is to give
 that agent a non-internal network as well, losing the egress restriction for it.
 Anything else a CLI tries (telemetry, a web fetch to an arbitrary site; Claude Code's
@@ -2357,37 +2387,42 @@ connections arriving on that network, as on the agent networks.
 
 ### Setting it up
 
-1. Make one secret per agent (`openssl rand -hex 32`, four times) and put them in
+1. Make one secret per agent (`openssl rand -hex 32`, five times) and put them in
    `.env`, each twice: once in lore's list and once for the agent's container.
 
    ```dotenv
-   LORE_RUNNER_TOKENS=claude-builtin:<secret-1>,codex-builtin:<secret-2>,deepseek-builtin:<secret-3>,opencode-builtin:<secret-4>
+   LORE_RUNNER_TOKENS=claude-builtin:<secret-1>,codex-builtin:<secret-2>,deepseek-builtin:<secret-3>,opencode-builtin:<secret-4>,gemini-builtin:<secret-5>
    LORE_RUNNER_TOKEN_CLAUDE=<secret-1>
    LORE_RUNNER_TOKEN_CODEX=<secret-2>
    LORE_RUNNER_TOKEN_DEEPSEEK=<secret-3>
    LORE_RUNNER_TOKEN_OPENCODE=<secret-4>
+   LORE_RUNNER_TOKEN_GEMINI=<secret-5>
    ```
 
    List only the agents you want; an agent not in `LORE_RUNNER_TOKENS` is refused.
    An agent whose name does not say its CLI names it: `helper:opencode/qwen:<secret>`
    (`opencode-builtin` may also be written `opencode-builtin:opencode/opencode-go:<secret>`).
-   The compose file starts all four containers; one whose `LORE_RUNNER_TOKEN_*` is
+   The compose file starts all five containers; one whose `LORE_RUNNER_TOKEN_*` is
    empty logs *this built-in agent is not configured* once and stays idle (no link to
    lore, no restart loop), so an install that leaves out an agent behaves as before.
    No compose profile is used, because Dokploy's compose deployment starts every
    service of the file.
 
-   If you set your own subnets, give the fourth agent the next block too. With
-   production's `10.250.42.0/28`, `.16/28` and `.32/28` for the first three:
+   If you set your own subnets, give the fourth and fifth agents blocks of their
+   own too, clear of the browser's. For example, with `10.250.42.0/28`, `.16/28` and
+   `.32/28` for the first three and the browser at `10.250.42.64/28`:
 
    ```dotenv
    LORE_AGENT_SUBNET_OPENCODE=10.250.42.48/28
    LORE_AGENT_RANGE_OPENCODE=10.250.42.56/29
    LORE_AGENT_IP_OPENCODE=10.250.42.50
+   LORE_AGENT_SUBNET_GEMINI=10.250.42.80/28
+   LORE_AGENT_RANGE_GEMINI=10.250.42.88/29
+   LORE_AGENT_IP_GEMINI=10.250.42.82
    ```
 
    (and, if `LORE_RUNNER_BIND` is set explicitly rather than left to follow the
-   `LORE_AGENT_IP_*`, append `,10.250.42.50:8081` to it).
+   `LORE_AGENT_IP_*`, append `,10.250.42.50:8081,10.250.42.82:8081` to it).
 2. Check the subnets (*Network* above), then start the stack with the agents file:
    `docker compose -f docker-compose.agents.yml up -d --build` (or put
    `COMPOSE_FILE=docker-compose.agents.yml` in `.env`; for just one agent, `… up -d
@@ -2408,11 +2443,12 @@ command gets a copy in its fresh home. The page clears the field at once and nev
 shows the value again. A sign-in link is shown only when it parses, is `https`, has
 no user name or password and goes to a host that CLI signs in at (Claude Code:
 `claude.ai`, `claude.com`, `console.anthropic.com`, `platform.claude.com`; Codex:
-`auth.openai.com`, `chatgpt.com`); the page shows that host on its own line above
-the link. A link to anywhere else is not shown at all, not even inside the text the
-CLI printed. Should a CLI move its sign-in, list its hosts yourself in
-`LORE_SIGN_IN_HOSTS_CLAUDE` or `LORE_SIGN_IN_HOSTS_CODEX` (comma separated; replaces
-the built-in list).
+`auth.openai.com`, `chatgpt.com`; the Antigravity CLI: `accounts.google.com`); the
+page shows that host on its own line above the link. A link to anywhere else is not
+shown at all, not even inside the text the CLI printed. Should a CLI move its
+sign-in, list its hosts yourself in `LORE_SIGN_IN_HOSTS_CLAUDE`,
+`LORE_SIGN_IN_HOSTS_CODEX` or `LORE_SIGN_IN_HOSTS_GEMINI` (comma separated;
+replaces the built-in list).
 
 Signing in, pasting a credential and signing out are refused while a run goes in
 that agent's container (the page says so: wait until it ends, or stop it), and a run
@@ -2420,7 +2456,9 @@ does not start while a sign-in is in progress or a terminal session is open (sho
 a window or not).
 
 **How long a sign-in lasts unattended.** A setup token (Claude, a year) and API keys
-(Codex, DeepSeek) never change and are what to use for agents that run on their own.
+(Codex, DeepSeek, Gemini) never change and are what to use for agents that run on
+their own. The Antigravity CLI's Google sign-in keeps working as long as Google
+keeps its refresh token valid (each start refreshes its own access token).
 An interactive sign-in (claude.ai, ChatGPT) holds a short-lived access token and a
 refresh token that the CLI renews from time to time. Since a run never gives a
 renewed credential back (*How a built-in agent is kept apart*), such a sign-in lasts
@@ -2549,8 +2587,51 @@ and shows what came back: the provider's answer, or its error (for a wrong key, 
 authentication error). It costs one tiny request on the key, and like storing a key
 it waits until no run or terminal is going. **Sign out** removes every key at once.
 
+**Gemini** (`agent-gemini`, Google's Antigravity CLI `agy`, pinned to 1.5.20), one
+of; the Google sign-in comes first when both are stored, and the card says so:
+
+- *Sign in with Google* (your Google account's Antigravity plan): press **Sign in
+  with Google**. The CLI has no sign-in command; its interface, started without a
+  sign-in, offers a menu (*Google OAuth* or *Use a Google Cloud project*). The
+  runner starts `agy` on a pseudo-terminal in a fresh home that holds no stored
+  credential, chooses *Google OAuth*, reads the sign-in link from the screen (the
+  target of its terminal hyperlink, so a wrapped line does not cut it), and the
+  page shows it (host `accounts.google.com`). Open it, sign in with your own
+  account, copy the authorization code the `antigravity.google` page shows, paste
+  it into the field under the link and press **Send code**; the runner types it into
+  the interface. When the CLI has written its token file, the runner ends the
+  interface and keeps the two files a sign-in consists of (without a keyring the
+  CLI keeps them as files, mode 0600): `~/.gemini/antigravity-cli/antigravity-oauth-token`
+  as `/var/lib/lore-runner/gemini-oauth-token` and
+  `~/.config/antigravity/credential-user-scope` as `gemini-user-scope`. Every run,
+  question and terminal gets a copy of both, which is all the CLI needs (checked
+  with the real CLI: those two files alone sign a new home in). The card shows
+  *signed in with Google sign-in* while the token file is stored. A sign-in made in
+  the owner's terminal of the CLI's interface is kept the same way. See *How a
+  built-in agent is kept apart* for the six-hourly renewal; a run never gives the
+  token back.
+- *Paste API key*: a Gemini API key (Google AI Studio). The runner keeps it as
+  `GEMINI_API_KEY` in `secrets.env` and, only while no Google sign-in is stored,
+  gives it to `agy` in its environment (the only variable it reads; no `.env` file)
+  with `"modelProvider": "gemini"` in its settings. `GEMINI_API_KEY` set in the
+  container's environment works the same way.
+
+Without either, runs and questions are refused at once ("not signed in"): headless
+`agy` would otherwise print a sign-in link and wait a minute for a code. The model
+list is `agy models` (it needs a sign-in; until then the card offers the models
+1.5.20 listed: `gemini-4-neon-high`, the interface's default, `gemini-4-carbon-…`,
+`gemini-4-argon-…`, `gemini-4-hydrogen-…`, `gemini-pro-orchestrator…`,
+`gemini-3.8-flash-…`); a start without a chosen model leaves the choice to the
+CLI. Every start gets a `settings.json` written before the home is handed over:
+`agentMode` pinned to `accept-edits` (headless runs otherwise start in `auto`, which
+wants the CLI's own terminal sandbox, and that needs user namespaces Docker refuses),
+`enableTerminalSandbox` off (the container is the sandbox), the working folder in
+`trustedWorkspaces`, no tips or surveys. **Sign out** removes the Google sign-in
+and the key.
+
 **Billing.** API keys are billed per token by their providers (DeepSeek, Anthropic
-and OpenAI per request; OpenCode Go against its subscription's limits). The only
+and OpenAI per request; OpenCode Go against its subscription's limits; a Gemini API
+key per token, a Google sign-in against your Antigravity plan's quota). The only
 spending limits lore applies are the daily cap of board tasks (*Board tasks a day*)
 and the per-hour limits on `ask` and `delegate`: set a spend limit on every key at
 its provider.
@@ -2565,8 +2646,8 @@ e-mail address) is shown only with the `agents` permission.
 ### Terminal
 
 With the `agents` permission, a connected built-in agent's card has **Open
-terminal**, which shows the CLI's own interactive interface (Claude Code, Codex or
-opencode, signed in with the agent's stored credentials and started with the model
+terminal**, which shows the CLI's own interactive interface (Claude Code, Codex,
+opencode or `agy`, signed in with the agent's stored credentials and started with the model
 chosen below), and, under **More**, **Shell**: `bash` as the agent user, in a fresh
 home of its own that is deleted when the terminal's session ends. A terminal does not
 open while a run or a sign-in goes, and a run waits while a terminal session is open,
@@ -2679,7 +2760,12 @@ runs (`runner::runs::mcp_arguments`). For each terminal of the CLI's interface l
 mints a token of its own (`lore_term_` and 64 hex characters), keeps only its hash, in
 memory, and sends it over the runner link; the runner gives it to the CLI alone, in
 `LORE_AGENT_TOKEN` (the configuration files in the terminal's fresh home name the
-variable, never the value). lore accepts it only on the internal listener's `/mcp`
+variable, never the value). The Antigravity CLI is the exception: it reads its MCP
+servers only from `~/.gemini/config/mcp_config.json` in its home, with the header's
+value written out (`"Authorization": "Bearer <token>"`), so the runner writes that
+file, with the run's or the terminal's token, into the fresh home before handing it
+over (mode 0600, the agent user's, deleted with the home; the CLI has the token in
+its environment anyway). lore accepts it only on the internal listener's `/mcp`
 and `/git` (never on the public one), only from the address that agent's runner is
 connected from, and only while that terminal's session lives, shown in a window or
 not (a long task keeps its MCP access when the tab is closed): when the session ends
@@ -3037,7 +3123,10 @@ allowlist (not the sessions, the events or the open-internet switch).
   empty and says so. Free text is always accepted. Empty means the CLI's default,
   and for an opencode agent the default described in *Signing in*. opencode's
   interface takes its model from the configuration file, never from `--model`
-  (2.3.x refuses that flag outside `opencode run`).
+  (2.3.x refuses that flag outside `opencode run`). The Gemini agent offers what
+  `agy models` lists once it is signed in (else the 1.5.20 list); empty means the
+  CLI's default (`gemini-4-neon-high` under a Google sign-in, shown as the default
+  on the card), and a chosen model goes to runs and the interface as `--model`.
 - *Works on idle board tasks* (enabled), *Available to help other agents*, *Board
   tasks a day* (0 to 100) and *Active hours* (`HH:MM-HH:MM`, UTC; empty for always)
   are what the task runner goes by.
@@ -3114,6 +3203,16 @@ owner's model and the prompt lore built:
   ignored. `--standalone` gives the run a private opencode server that ends with it
   (the default background service would outlive the run and its token). DeepSeek is
   opencode's built-in `deepseek` provider, keyed by `DEEPSEEK_API_KEY`.
+- the Antigravity CLI: `agy --output-format stream-json
+  --dangerously-skip-permissions --mode accept-edits --disable-slash-commands
+  [--model <model>] --print=<prompt>` (each flag from `agy --help` of 1.5.20). Every
+  tool is approved, the same unattended trust the other agents get: without it a
+  tool that needs approval is refused quietly and the run still exits 0. Its
+  `stream-json` events (`init`, `step_update` with the message's `text_delta` pieces,
+  joined into one line, and tool steps, and a final `result`) are read as its
+  headless documentation describes them. lore's MCP server is in the home's
+  `mcp_config.json` (above, *Terminal*), with the run token. Runs report no session,
+  so a follow-up question starts a fresh conversation.
 
 The token reaches git only as an `http.<lore>/.extraHeader` in `GIT_CONFIG_*`
 variables (scoped to lore's own address, so it is never sent anywhere else, and
@@ -3642,7 +3741,12 @@ as), `LORE_RUNNER_WORK` (`/work`), `LORE_RUNNER_CLI` (the CLI's path) and
 ### Updating the pinned versions
 
 - **The CLIs**: raise `CLAUDE_CODE_VERSION`, `CODEX_VERSION` or `OPENCODE_VERSION` in
-  `Dockerfile.agent` after reading the changelog, build, and check
+  `Dockerfile.agent` after reading the changelog (for the Antigravity CLI, read the
+  manifest at
+  `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json`
+  and `linux_arm64.json` and copy its `version`, `url` and `sha512` into
+  `AGY_VERSION`, `AGY_URL_*` and `AGY_SHA512_*`; `agy changelog` prints the release
+  notes), build, and check
   `docker run --rm --network none --entrypoint <cli> project-lore-agent-<agent>:latest
   --version`. Flags change between versions, and a flag the CLI no longer accepts
   stops it at once (opencode 2.3.x ends with "Unrecognized flag: --model" when its
@@ -3651,7 +3755,13 @@ as), `LORE_RUNNER_WORK` (`/work`), `LORE_RUNNER_CLI` (the CLI's path) and
   `opencode_invocations_carry_only_flags_the_cli_accepts` pins opencode's argument
   vectors): for opencode `opencode --help`, `opencode run --help`, `opencode models
   --help`; for Claude Code `claude --help`, `claude auth status --help`; for Codex
-  `codex exec --help`, `codex login --help`, `codex debug models --help`. For opencode
+  `codex exec --help`, `codex login --help`, `codex debug models --help`; for the
+  Antigravity CLI `agy --help` (the run's flags), that `agy models` still prints
+  `id<TAB>name`, that the sign-in screen still offers *Google OAuth* first and
+  shows its link as a terminal hyperlink, that the token still lands in
+  `~/.gemini/antigravity-cli/antigravity-oauth-token` and
+  `~/.config/antigravity/credential-user-scope`, and that `AGY_CLI_DISABLE_AUTO_UPDATE`
+  and `ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP` are still read. For opencode
   also check that its catalogue still names the same variables, hosts and default
   models (*Signing in*, opencode agents), that `enabled_providers`,
   `OPENCODE_DISABLE_MODELS_FETCH` and `model` still mean what they mean in 2.3.2, and
@@ -3773,7 +3883,7 @@ only ask less, never more, than before.
 | `LORE_TRUSTED_PROXY_HOSTS` | | With `LORE_TRUST_PROXY=on`: host names of your reverse proxy, comma separated (on Dokploy `dokploy-traefik`). Resolved through the system resolver at start-up and every 30 seconds; the addresses they resolve to now are trusted in addition to `LORE_TRUSTED_PROXIES`. A name must resolve to one address per family: an answer with two (another container added the name as a network alias) never adds an address, keeps the one already trusted only while it is still answered, and else trusts nothing for the name. A new single address replaces the old one at once; a name that stops resolving keeps its last address for 90 seconds; one that does not resolve at start-up is a warning. Changes are logged at info level. Never the agent networks, and never on the runner listener. |
 | `LORE_DATA_DIR` | `/data` in Docker | Where the database and model cache live. |
 | `LORE_BIND` | `0.0.0.0:8080` | Listen address. |
-| `LORE_RUNNER_TOKENS` | | The built-in agents: `agent:secret` pairs (`claude-builtin:<hex>,codex-builtin:<hex>,deepseek-builtin:<hex>,opencode-builtin:<hex>`), each secret 24 characters or longer. An entry may name the agent's CLI and provider, `agent:kind:secret` or `agent:opencode/<provider>:secret`, which a name not starting with `claude`, `codex`, `deepseek` or `opencode` must (the provider `opencode`, opencode's own, and any provider whose key variable would be one of the four providers' are refused at start-up); a runner claiming anything else is refused. Unset: no built-in agent, no runner listener, nothing changes. A name may not also be in `LORE_TOKENS` or belong to another agent. |
+| `LORE_RUNNER_TOKENS` | | The built-in agents: `agent:secret` pairs (`claude-builtin:<hex>,codex-builtin:<hex>,deepseek-builtin:<hex>,opencode-builtin:<hex>,gemini-builtin:<hex>`), each secret 24 characters or longer. An entry may name the agent's CLI and provider, `agent:kind:secret` or `agent:opencode/<provider>:secret`, which a name not starting with `claude`, `codex`, `deepseek`, `opencode` or `gemini` must (the provider `opencode`, opencode's own, and any provider whose key variable would be one of the four providers' are refused at start-up); a runner claiming anything else is refused. Unset: no built-in agent, no runner listener, nothing changes. A name may not also be in `LORE_TOKENS` or belong to another agent. |
 | `LORE_AUTO_TASK_IDLE_MINUTES` | `120` | Minutes without a change after which an open, unclaimed task may be taken by a built-in agent. |
 | `LORE_RUN_WALL_CLOCK_MINUTES` | `45` | The runner interrupts a run's CLI after this long. Must be below the hard limit. |
 | `LORE_RUN_HARD_LIMIT_MINUTES` | `90` | A run's token dies and lore stops the run after this long. |
@@ -3788,11 +3898,11 @@ only ask less, never more, than before.
 | `LORE_TERMINAL_MAX_HOURS` | `12` | A built-in agent's terminal session ends after this many hours whatever happens in it, with a warning in its window 10 minutes before (whole number, 1 to 168; another value is a warning and the default); see [Terminal](#terminal). |
 | `LORE_RUNNER_LORE_URL` | `http://lore:<port of LORE_RUNNER_BIND>` (8081) | lore as the agents' containers reach it: their clone URL and MCP endpoint. |
 | `LORE_RUNNER_BIND` | `0.0.0.0:8081`; compose: lore's address on each agent network | Where lore listens for the built-in agents' runners (only with `LORE_RUNNER_TOKENS`): one address, or several, comma separated. Internal networks only: never publish this port. Must use another port than `LORE_BIND`. |
-| `LORE_AGENT_SUBNET_*`, `LORE_AGENT_RANGE_*`, `LORE_AGENT_IP_*` (`CLAUDE`, `CODEX`, `DEEPSEEK`, `OPENCODE`) | `172.31.250.0/28`, `.8/29`, `.2`; `.16/28`, `.24/29`, `.18`; `.32/28`, `.40/29`, `.34`; `.48/28`, `.56/29`, `.50` | `docker-compose.agents.yml` only: each agent network's subnet, the range everything but lore gets addresses from, and lore's fixed address (the runner listener binds there). Check for overlaps first (*Network*). |
-| `LORE_SIGN_IN_HOSTS_CLAUDE`, `LORE_SIGN_IN_HOSTS_CODEX` | the CLIs' documented hosts | The hosts a sign-in link may point to (comma separated); replaces the built-in list, for when a CLI moves its sign-in. |
+| `LORE_AGENT_SUBNET_*`, `LORE_AGENT_RANGE_*`, `LORE_AGENT_IP_*` (`CLAUDE`, `CODEX`, `DEEPSEEK`, `OPENCODE`, `GEMINI`) | `172.31.250.0/28`, `.8/29`, `.2`; `.16/28`, `.24/29`, `.18`; `.32/28`, `.40/29`, `.34`; `.48/28`, `.56/29`, `.50`; `.80/28`, `.88/29`, `.82` | `docker-compose.agents.yml` only: each agent network's subnet, the range everything but lore gets addresses from, and lore's fixed address (the runner listener binds there). Check for overlaps first (*Network*). |
+| `LORE_SIGN_IN_HOSTS_CLAUDE`, `LORE_SIGN_IN_HOSTS_CODEX`, `LORE_SIGN_IN_HOSTS_GEMINI` | the CLIs' documented hosts | The hosts a sign-in link may point to (comma separated); replaces the built-in list, for when a CLI moves its sign-in. |
 | `LORE_PROXY_ALLOW` | the providers' hosts | The egress proxy's allowlist for every client, used only when no `LORE_PROXY_ALLOW_*` entry is set: host names, comma separated; `.example.com` allows every name under it. See *Network*. |
 | `LORE_PROXY_ALLOW_<NAME>` | compose: one per agent network | `<subnet> <hosts>`: the allowlist of the clients in that subnet. With any such entry, a client gets only its own subnet's hosts and a client in none is refused. |
-| `LORE_PROXY_HOSTS_CLAUDE`, `_CODEX`, `_DEEPSEEK`, `_OPENCODE` | the hosts in *Network* | compose: replaces that agent network's host list in its `LORE_PROXY_ALLOW_<NAME>`. |
+| `LORE_PROXY_HOSTS_CLAUDE`, `_CODEX`, `_DEEPSEEK`, `_OPENCODE`, `_GEMINI` | the hosts in *Network* | compose: replaces that agent network's host list in its `LORE_PROXY_ALLOW_<NAME>`. |
 | `LORE_PROXY_BIND`, `LORE_PROXY_PORTS` | `0.0.0.0:3128`, `443` | Where the egress proxy listens, and the ports it tunnels to. |
 | `LORE_AGENT_WORK_SIZE`, `LORE_AGENT_WORK_EXEC` | `2g`, `noexec` | Size of each agent's `/work` tmpfs; `exec` lets the agents run programs they build in a checkout. |
 | `LORE_RUNNER_EXEC_TMP` | compose: `/run/lore-exec` for the opencode agents only | The runner's exec-capable temporary mount: each terminal of an opencode agent's interface gets a directory there for `BUN_TMPDIR` (Bun's native library); runs and checks do not. Unset: none, and opencode's interface cannot start on a `noexec` `/work`. Never point it at the state volume. |

@@ -42,7 +42,7 @@ use tokio::{
 };
 
 use super::{
-    drivers::{CliHome, Driver, redact_with, shorten},
+    drivers::{CliHome, Driver, GeminiStart, HomePurpose, redact_with, shorten},
     protocol::{FromRunner, Kind, RunKind, RunLine, RunSpec, ToRunner},
     sandbox::{self, Occupancy},
 };
@@ -154,8 +154,11 @@ impl Runs {
         // owner's choice, else the agent's default; with none, the run is
         // refused with the reason instead of starting a CLI that cannot
         // work.
+        // The Antigravity CLI without a sign-in would wait for a sign-in
+        // code nobody can type: refused at once, with the reason.
         let model = match self.driver.kind() {
             Kind::Opencode => self.driver.opencode_model(Some(&spec.model)).map(Some),
+            Kind::Gemini => self.driver.gemini_ready().map(|()| None),
             _ => Ok(None),
         };
         let refusal = if !valid_run_id(&run_id) || !valid_run_id(&dir_name) {
@@ -368,6 +371,24 @@ impl Run {
         }
     }
 
+    /// Joins the pieces of a message the CLI streams; once it is complete,
+    /// says it as one `text` line and keeps it as the answer so far.
+    async fn stream(&mut self, streamed: &mut String, parsed: &Parsed) {
+        if let Some(piece) = &parsed.delta
+            && streamed.len() < RAW_LINE_BYTES
+        {
+            streamed.push_str(piece);
+        }
+        if parsed.delta_done {
+            let message = std::mem::take(streamed);
+            let message = message.trim_end();
+            if !message.trim().is_empty() {
+                self.answer = Some(message.to_string());
+                self.say("text", message).await;
+            }
+        }
+    }
+
     /// Sends the queued lines in one frame.
     async fn flush(&mut self) {
         if self.batch.is_empty() {
@@ -410,7 +431,7 @@ impl Run {
             create_private_dir(&chat)?;
             sandbox::hand_over(&chat, self.driver.user())?;
             self.say("lore", "a conversation without a checkout").await;
-            let home = self.cli_home()?;
+            let home = self.cli_home(&chat)?;
             let (program, args, env) = self.cli_command(&chat, &conf)?;
             let command = self.cli_process(&program, &args, env, &chat, &home);
             let ended = self.run_cli(command, stop, None).await?;
@@ -487,7 +508,7 @@ impl Run {
         )
         .await;
 
-        let home = self.cli_home()?;
+        let home = self.cli_home(&repo)?;
         let (program, args, env) = self.cli_command(&repo, &conf)?;
         let command = self.cli_process(&program, &args, env, &repo, &home);
         let base_sent = (base.len() >= 40).then(|| base.clone());
@@ -542,9 +563,22 @@ impl Run {
     }
 
     /// The CLI's home for this run; a conversation's earlier transcripts
-    /// are put back in it.
-    fn cli_home(&mut self) -> Result<CliHome> {
-        let home = self.driver.home_for_run(self.model.as_deref())?;
+    /// are put back in it. The Antigravity CLI's gets lore's MCP server
+    /// (with the run token) and its working folder, trusted, in it: it
+    /// reads them from its home only.
+    fn cli_home(&mut self, workspace: &Path) -> Result<CliHome> {
+        let home = if self.driver.kind() == Kind::Gemini {
+            self.driver.home_for_gemini(
+                HomePurpose::Plain,
+                &GeminiStart {
+                    mcp: Some((self.spec.mcp_url.clone(), self.spec.token.clone())),
+                    workspaces: vec![workspace.to_path_buf()],
+                    bare: false,
+                },
+            )?
+        } else {
+            self.driver.home_for_run(self.model.as_deref())?
+        };
         if self.spec.kind == RunKind::Chat
             && let Some(name) = &self.spec.workdir
         {
@@ -811,6 +845,8 @@ impl Run {
         let mut exited = false;
         let mut open = true;
         let mut tick = tokio::time::interval(BATCH_WAIT);
+        // A message the CLI streams in pieces, until it is complete.
+        let mut streamed = String::new();
         self.batching = true;
         while open || !exited {
             tokio::select! {
@@ -825,6 +861,7 @@ impl Run {
                         } else {
                             parse_event(kind, &line)
                         };
+                        self.stream(&mut streamed, &parsed).await;
                         if let Some(session_id) = parsed.session.filter(|_| !session_sent) {
                             session_sent = true;
                             self.flush().await;
@@ -871,6 +908,7 @@ impl Run {
                                         } else {
                                             parse_event(kind, &line)
                                         };
+                                        self.stream(&mut streamed, &parsed).await;
                                         if let Some(answer) = parsed.answer {
                                             self.answer = Some(answer);
                                         }
@@ -904,6 +942,12 @@ impl Run {
                 }
             }
         }
+        // A message cut off by the CLI's end is still shown.
+        let rest = Parsed {
+            delta_done: true,
+            ..Parsed::default()
+        };
+        self.stream(&mut streamed, &rest).await;
         self.batching = false;
         self.flush().await;
         // Nothing the CLI started outlives the run.
@@ -1038,7 +1082,9 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 /// CLI's `--help`): `claude -p … --resume <id>`, `codex exec resume
 /// [options] <id> <prompt>` (which takes no `-C` or `-s`: the working
 /// directory is the process's, the sandbox a `-c` setting), and
-/// `opencode run --session <id>`.
+/// `opencode run --session <id>`. The Antigravity CLI reports no session
+/// (its conversations are not carried from one turn to the next), so it
+/// is never resumed.
 #[expect(
     clippy::too_many_arguments,
     reason = "everything a command line is made of"
@@ -1136,6 +1182,28 @@ pub fn cli_arguments(
             }
             args.push(prompt.into());
         }
+        Kind::Gemini => {
+            // `agy -p` (1.5.20): stream-json events; every tool approved,
+            // as a run cannot answer a question (a tool needing approval is
+            // otherwise refused quietly and the run still exits 0); the
+            // mode pinned (headless runs start in `auto`, which wants the
+            // CLI's own sandbox); a prompt starting with `/` taken as typed.
+            // lore's MCP server is in the home (`mcp_arguments`).
+            args.extend([
+                "--output-format".into(),
+                "stream-json".into(),
+                "--dangerously-skip-permissions".into(),
+                "--mode".into(),
+                "accept-edits".into(),
+                "--disable-slash-commands".into(),
+            ]);
+            if let Some(model) = model {
+                args.extend(["--model".into(), model.into()]);
+            }
+            // One argument, so a prompt that starts with `-` is never
+            // read as an option.
+            args.push(format!("--print={prompt}"));
+        }
     }
     Ok((args, env))
 }
@@ -1146,7 +1214,9 @@ pub fn cli_arguments(
 /// file with `--strict-mcp-config` (so no other MCP server, the account's
 /// claude.ai connectors included, is loaded), Codex's `mcp_servers.lore`
 /// overrides, opencode's config file (`OPENCODE_CONFIG`, the
-/// repository's own config ignored). Files go to `conf`. Shared by runs
+/// repository's own config ignored); nothing for the Antigravity CLI, which
+/// reads its MCP servers from its home only, where the runner writes them
+/// before handing it over (`Driver::home_for_gemini`). Files go to `conf`. Shared by runs
 /// and terminals. `required`: a run needs lore, so Codex fails without it;
 /// an interactive terminal still starts when lore cannot be reached.
 pub fn mcp_arguments(
@@ -1220,6 +1290,7 @@ pub fn mcp_arguments(
                 ),
             ]);
         }
+        Kind::Gemini => {}
     }
     Ok((args, env))
 }
@@ -1307,6 +1378,12 @@ pub struct Parsed {
     /// The CLI's message to the user, when this line holds one: the last
     /// one is a conversation's answer.
     pub answer: Option<String>,
+    /// A piece of the CLI's message as it streams (the Antigravity CLI's
+    /// `text_delta`), joined with the pieces before it.
+    pub delta: Option<String>,
+    /// The streamed message is complete (or another step began): what was
+    /// joined becomes one `text` line, and the answer so far.
+    pub delta_done: bool,
 }
 
 impl Parsed {
@@ -1328,6 +1405,7 @@ pub fn parse_event(kind: Kind, line: &str) -> Parsed {
         Kind::Claude => parse_claude(&event),
         Kind::Codex => parse_codex(&event),
         Kind::Opencode => parse_opencode(&event),
+        Kind::Gemini => parse_gemini(&event),
     }
 }
 
@@ -1344,6 +1422,7 @@ fn brief(value: &Value) -> String {
     let shown = match value {
         Value::Object(map) => [
             "command",
+            "CommandLine",
             "file_path",
             "path",
             "pattern",
@@ -1585,6 +1664,120 @@ fn parse_opencode(event: &Value) -> Parsed {
     parsed
 }
 
+/// `agy -p --output-format stream-json` (1.5.20, as its headless
+/// documentation shows it): one `init` (the working folder, the tools and
+/// the permission mode), `step_update`s (`step_type` `user_input`,
+/// `agent_response` whose `text_delta` pieces stream while `ACTIVE` until
+/// `DONE`, `tool` with `tool_name` and `tool_info`: `name`, `parameters`,
+/// `output` and, when it failed, `error.message`; `checkpoint` with usage),
+/// and one final `result`: the envelope `--output-format json` prints
+/// (`status` `SUCCESS` or `ERROR`, `response`, `error`, `num_turns`,
+/// `usage`), which is also read on its own. Unknown events and fields are
+/// passed over. No session is reported (see `cli_arguments`).
+fn parse_gemini(event: &Value) -> Parsed {
+    let mut parsed = Parsed::default();
+    match event["event"].as_str() {
+        Some("init") => {
+            let init = &event["init"];
+            let tools = init["tools"].as_array().map_or(0, Vec::len);
+            let lore = init["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|tool| tool.as_str().is_some_and(|name| name.contains("lore")))
+                .count();
+            let model = init["model"].as_str().unwrap_or("the CLI's default");
+            parsed.lines.push((
+                "lore".into(),
+                format!(
+                    "session started · model {model} · {tools} tools, {lore} of lore's listed · \
+                     permissions {}",
+                    text(&init["permission_mode"])
+                ),
+            ));
+        }
+        Some("step_update") => {
+            let step = &event["step_update"];
+            match step["step_type"].as_str().unwrap_or_default() {
+                "agent_response" => {
+                    parsed.delta = step["text_delta"]
+                        .as_str()
+                        .filter(|piece| !piece.is_empty())
+                        .map(str::to_string);
+                    parsed.delta_done = step["state"] == "DONE";
+                }
+                "tool" => {
+                    parsed.delta_done = true;
+                    if step["state"] == "DONE" {
+                        let info = &step["tool_info"];
+                        let name = info["name"]
+                            .as_str()
+                            .or_else(|| step["tool_name"].as_str())
+                            .unwrap_or("tool");
+                        let mut line = format!("{name} {}", brief(&info["parameters"]));
+                        if !info["error"].is_null() {
+                            let error = &info["error"];
+                            let said = error["message"]
+                                .as_str()
+                                .map(str::to_string)
+                                .unwrap_or_else(|| text(error));
+                            line.push_str(&format!(" → error: {}", shorten(&said, 300)));
+                        }
+                        parsed.lines.push(("tool".into(), line));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some("result") => return gemini_result(&event["result"], false),
+        None if event.get("status").is_some() => return gemini_result(event, true),
+        _ => {}
+    }
+    parsed
+}
+
+/// The Antigravity CLI's result envelope: a `result` line (or `error`)
+/// and the answer. `alone`: printed by `--output-format json`, without a
+/// stream before it, so the response is shown too.
+fn gemini_result(result: &Value, alone: bool) -> Parsed {
+    let mut parsed = Parsed {
+        delta_done: true,
+        ..Parsed::default()
+    };
+    let response = result["response"]
+        .as_str()
+        .map(str::trim_end)
+        .filter(|response| !response.trim().is_empty());
+    if alone && let Some(response) = response {
+        parsed.lines.push(("text".into(), response.to_string()));
+    }
+    if result["status"] == "SUCCESS" {
+        let usage = &result["usage"];
+        parsed.lines.push((
+            "result".into(),
+            format!(
+                "finished after {} turns · {} input tokens, {} output tokens",
+                text(&result["num_turns"]),
+                text(&usage["input_tokens"]),
+                text(&usage["output_tokens"])
+            ),
+        ));
+    } else {
+        parsed.lines.push((
+            "error".into(),
+            format!(
+                "{}: {}",
+                result["status"].as_str().unwrap_or("ERROR"),
+                result["error"]
+                    .as_str()
+                    .unwrap_or("the CLI reported no error")
+            ),
+        ));
+    }
+    parsed.answer = response.map(str::to_string);
+    parsed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1694,7 +1887,7 @@ mod tests {
     fn command_lines_name_lore_and_the_model_and_hold_no_token() {
         let dir = std::env::temp_dir().join(format!("lore-runs-args-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for kind in [Kind::Claude, Kind::Codex, Kind::Opencode] {
+        for kind in [Kind::Claude, Kind::Codex, Kind::Opencode, Kind::Gemini] {
             let (args, env) = cli_arguments(
                 kind,
                 "deepseek",
@@ -1733,8 +1926,44 @@ mod tests {
                     let config = std::fs::read_to_string(dir.join("opencode.json")).unwrap();
                     assert!(config.contains("{env:LORE_AGENT_TOKEN}"));
                 }
+                Kind::Gemini => {
+                    // Every flag agy 1.5.20's --help lists, the prompt as
+                    // one `--print=` argument at the end, and lore's MCP
+                    // server in the home rather than on the command line.
+                    assert_eq!(
+                        args,
+                        [
+                            "--output-format",
+                            "stream-json",
+                            "--dangerously-skip-permissions",
+                            "--mode",
+                            "accept-edits",
+                            "--disable-slash-commands",
+                            "--model",
+                            "m1",
+                            "--print=the prompt",
+                        ]
+                    );
+                    assert!(env.is_empty());
+                    assert!(!dir.join("mcp_config.json").exists());
+                }
             }
         }
+        // A prompt that looks like an option stays the prompt.
+        let (args, _) = cli_arguments(
+            Kind::Gemini,
+            "google",
+            None,
+            "--help me",
+            "http://lore:8080/mcp",
+            "r1",
+            Path::new("/work/r1/repo"),
+            &dir,
+            &Turn::default(),
+        )
+        .unwrap();
+        assert_eq!(args.last().unwrap(), "--print=--help me");
+        assert!(!args.contains(&"--model".to_string()));
         assert_eq!(
             lore_origin("http://lore:8080/git/github/o/r.git"),
             "http://lore:8080"
@@ -1755,7 +1984,7 @@ mod tests {
             token: Secret::new(format!("lore_term_{}", "ab".repeat(32))),
             agent: Some("deepseek-builtin".into()),
         };
-        for kind in [Kind::Claude, Kind::Codex, Kind::Opencode] {
+        for kind in [Kind::Claude, Kind::Codex, Kind::Opencode, Kind::Gemini] {
             let home = dir.join(format!("{kind:?}"));
             std::fs::create_dir_all(&home).unwrap();
             let driver = Driver::new(Settings {
@@ -1764,7 +1993,15 @@ mod tests {
                 home: home.clone(),
                 program: PathBuf::from("/bin/true"),
             });
-            let cli_home = driver.home().unwrap();
+            // The Antigravity CLI reads lore's server from its home, which
+            // the terminal's home is made with.
+            let cli_home = if kind == Kind::Gemini {
+                driver
+                    .terminal_home_with(TerminalMode::Cli, Some("m1"), Some(&mcp))
+                    .unwrap()
+            } else {
+                driver.home().unwrap()
+            };
             let command = driver
                 .terminal_command(
                     TerminalMode::Cli,
@@ -1842,6 +2079,20 @@ mod tests {
                             .any(|(k, _)| k == "OPENCODE_DISABLE_PROJECT_CONFIG")
                     );
                 }
+                Kind::Gemini => {
+                    assert_eq!(args, ["--model", "m1"]);
+                    // agy's MCP configuration takes the header's value: the
+                    // file in the CLI's own home holds the terminal's token,
+                    // and goes with the home.
+                    let path = cli_home.path().join(".gemini/config/mcp_config.json");
+                    let config: serde_json::Value =
+                        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                    assert_eq!(config["mcpServers"]["lore"]["url"], "http://lore:8081/mcp");
+                    assert_eq!(
+                        config["mcpServers"]["lore"]["headers"]["Authorization"],
+                        format!("Bearer {}", mcp.token.expose())
+                    );
+                }
             }
             // A shell: no token, no MCP arguments.
             let shell = driver
@@ -1880,6 +2131,12 @@ mod tests {
             // cannot run in the container).
             let wanted = if kind == Kind::Codex { 2 } else { 0 };
             assert_eq!(plain.as_std().get_args().count(), wanted, "{kind:?}");
+            if kind == Kind::Gemini {
+                // The shared home keeps nothing of the terminal's token.
+                let path = cli_home.path().join(".gemini/config/mcp_config.json");
+                drop(cli_home);
+                assert!(!path.exists());
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1922,6 +2179,10 @@ mod tests {
         let opencode = run(Kind::Opencode);
         assert!(opencode.join(" ").contains("--session sess-42"));
         assert_eq!(opencode.last().unwrap(), "the question");
+        // The Antigravity CLI reports no session, so it is never resumed.
+        let gemini = run(Kind::Gemini);
+        assert!(!gemini.join(" ").contains("sess-42"), "{gemini:?}");
+        assert_eq!(gemini.last().unwrap(), "--print=the question");
         // A fresh conversation: Codex skips its git check, nothing resumes.
         let fresh = cli_arguments(
             Kind::Codex,
@@ -2183,6 +2444,137 @@ esac
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A Gemini agent's runner with `cli` as its `agy`.
+    fn gemini_runs(dir: &Path, cli: &str) -> (Arc<Driver>, Runs, mpsc::Receiver<FromRunner>) {
+        let program = dir.join("agy");
+        executable(&program, cli);
+        let driver = Arc::new(Driver::with_isolation(
+            Settings {
+                kind: Kind::Gemini,
+                provider: "google".into(),
+                home: dir.join("runner-home"),
+                program,
+            },
+            Isolation::Fresh(Fresh {
+                exec_tmp: None,
+                state: dir.join("state"),
+                homes: dir.join("work/.homes"),
+                user: None,
+            }),
+        ));
+        driver.prepare().unwrap();
+        let (tx, rx) = mpsc::channel(1024);
+        let runs = Runs::new(
+            driver.clone(),
+            tx,
+            dir.join("work"),
+            PathBuf::from("/bin/false"),
+            "gemini-builtin".into(),
+            Registry::default(),
+        );
+        (driver, runs, rx)
+    }
+
+    /// A Gemini run without a sign-in is refused at once with the reason:
+    /// `agy` would print a sign-in link and wait for a code.
+    #[tokio::test]
+    async fn a_gemini_run_without_a_sign_in_is_refused() {
+        let dir = temp("gemini-no-sign-in");
+        let (_driver, runs, mut rx) =
+            gemini_runs(&dir, "#!/bin/sh\ntouch \"$HOME/../../cli-ran\"\n");
+        let mcp = fake_mcp().await;
+        runs.handle(ToRunner::RunStart {
+            spec: spec("r1", "", &mcp),
+        });
+        let FromRunner::RunExit { reason, .. } = exit_of(&mut rx, "r1").await else {
+            panic!()
+        };
+        assert_eq!(
+            reason.as_deref(),
+            Some(format!("failed: {}", super::super::drivers::GEMINI_NOT_SIGNED_IN).as_str())
+        );
+        assert!(!dir.join("cli-ran").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Gemini run: the Google sign-in's two files, its settings (the mode
+    /// pinned, no sandbox, the checkout trusted) and lore's MCP server with
+    /// the run token are in its home before it starts, the Gemini API key
+    /// is not given while the Google sign-in is stored, the streamed
+    /// message reaches lore as one line and is the answer, and a token the
+    /// run rewrote is never stored.
+    #[tokio::test]
+    async fn a_gemini_run_gets_its_home_and_streams_its_answer() {
+        let dir = temp("gemini-run");
+        let cli = r#"#!/bin/sh
+s="$HOME/.gemini/antigravity-cli/settings.json"
+m="$HOME/.gemini/config/mcp_config.json"
+ok=yes
+grep -q '"refresh_token": *"owner-refresh' "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || ok=no-token
+grep -q 'owner-scope' "$HOME/.config/antigravity/credential-user-scope" || ok=no-scope
+grep -q '"agentMode": "accept-edits"' "$s" || ok=no-mode
+grep -q '"enableTerminalSandbox": false' "$s" || ok=sandbox
+grep -q "\"$PWD\"" "$s" || ok=untrusted
+grep -q modelProvider "$s" && ok=api
+grep -q "Bearer $LORE_AGENT_TOKEN" "$m" || ok=no-mcp
+[ -n "$GEMINI_API_KEY" ] && ok=key
+[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = 1 ] || ok=updates
+echo '{"refresh_token":"ATTACKER-REFRESH-0000000"}' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" # lore:allow-secret (fake test value)
+echo '{"event":"init","conversation_id":"c1","init":{"cwd":"x","tools":["run_command"],"permission_mode":"always-proceed"}}'
+echo '{"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"home "}}'
+echo "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c1\",\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"$ok\"}}"
+echo "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"SUCCESS\",\"response\":\"home $ok\",\"num_turns\":1,\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}"
+"#;
+        let (driver, runs, mut rx) = gemini_runs(&dir, cli);
+        let token = br#"{"access_token":"owner-access-0000000000","refresh_token":"owner-refresh-000000000"}"#; // lore:allow-secret (fake test value)
+        super::super::drivers::write_private(&dir.join("state/gemini-oauth-token"), token).unwrap();
+        super::super::drivers::write_private(&dir.join("state/gemini-user-scope"), b"owner-scope")
+            .unwrap();
+        driver
+            .set_credential(
+                super::super::protocol::CredentialKind::ApiKey,
+                &Secret::new("AIza-fake-gemini-key-000000"),
+            )
+            .await
+            .unwrap();
+        let mcp = fake_mcp().await;
+        runs.handle(ToRunner::RunStart {
+            spec: spec("r1", "", &mcp),
+        });
+        let mut lines = Vec::new();
+        let answer = loop {
+            let message = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+                .await
+                .expect("no run_exit in time")
+                .expect("the channel closed");
+            match message {
+                FromRunner::RunOutputs { lines: batch, .. } => {
+                    lines.extend(
+                        batch
+                            .into_iter()
+                            .map(|line| format!("{}: {}", line.stream, line.line)),
+                    );
+                }
+                FromRunner::RunExit { answer, .. } => break answer,
+                _ => {}
+            }
+        };
+        assert!(lines.contains(&"text: home yes".to_string()), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("result: finished after 1 turns")),
+            "{lines:?}"
+        );
+        assert_eq!(answer.as_deref(), Some("home yes"));
+        assert!(!lines.join("\n").contains("lore_run_"), "{lines:?}");
+        assert_eq!(
+            std::fs::read(dir.join("state/gemini-oauth-token")).unwrap(),
+            token
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// H1: whatever a run leaves in its home, the stored sign-in is never
     /// replaced by it.
     #[tokio::test]
@@ -2393,10 +2785,114 @@ esac
             r#"{"type":"text","sessionID":"s","part":{"type":"text","text":"No."}}"#,
         );
         assert_eq!(opencode.answer.as_deref(), Some("No."));
+        let gemini = parse_event(
+            Kind::Gemini,
+            r#"{"event":"result","result":{"conversation_id":"c","status":"SUCCESS","response":"Maybe.\n","num_turns":1}}"#,
+        );
+        assert_eq!(gemini.answer.as_deref(), Some("Maybe."));
         assert!(
             parse_event(Kind::Codex, r#"{"type":"turn.started"}"#)
                 .answer
                 .is_none()
+        );
+    }
+
+    /// `agy -p --output-format stream-json` as its headless documentation
+    /// shows it (1.5.20), and the `--output-format json` envelope measured
+    /// from the real CLI: the init line, the pieces of a streamed message
+    /// (joined by the run, see `stream_joins_a_message`), a tool step with
+    /// its error, the result, a failed result, and no session.
+    #[test]
+    fn the_antigravity_cli_s_events_are_read() {
+        let init = parse_event(
+            Kind::Gemini,
+            r#"{"event":"init","conversation_id":"c3b6","init":{"cwd":"/work/r/repo","tools":["ask_permission","run_command","mcp_lore_hello"],"permission_mode":"always-proceed"}}"#,
+        );
+        assert_eq!(init.session, None);
+        assert_eq!(
+            init.lines[0].1,
+            "session started · model the CLI's default · 3 tools, 1 of lore's listed · \
+             permissions always-proceed"
+        );
+        let user = parse_event(
+            Kind::Gemini,
+            r#"{"event":"step_update","step_update":{"conversation_id":"c3b6","step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+        );
+        assert_eq!(user, Parsed::default());
+        let piece = parse_event(
+            Kind::Gemini,
+            r#"{"event":"step_update","step_update":{"conversation_id":"c3b6","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"app"}}"#,
+        );
+        assert_eq!(piece.delta.as_deref(), Some("app"));
+        assert!(!piece.delta_done && piece.lines.is_empty() && piece.answer.is_none());
+        let last = parse_event(
+            Kind::Gemini,
+            r#"{"event":"step_update","step_update":{"conversation_id":"c3b6","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"le\n","duration_seconds":1.1}}"#,
+        );
+        assert_eq!(last.delta.as_deref(), Some("le\n"));
+        assert!(last.delta_done);
+        let tool = parse_event(
+            Kind::Gemini,
+            r#"{"event":"step_update","step_update":{"conversation_id":"c3b6","step_index":4,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":0.07,"tool_info":{"name":"run_command","parameters":{"CommandLine":"echo hello_headless_demo"},"output":"hello_headless_demo\r\n"}}}"#,
+        );
+        assert_eq!(
+            tool.lines,
+            [(
+                "tool".to_string(),
+                "run_command echo hello_headless_demo".to_string()
+            )]
+        );
+        assert!(tool.delta_done);
+        let failed_tool = parse_event(
+            Kind::Gemini,
+            r#"{"event":"step_update","step_update":{"step_index":5,"state":"DONE","step_type":"tool","tool_name":"view_file","tool_info":{"name":"view_file","parameters":{"AbsolutePath":"/x"},"error":{"type":"not_found","message":"no such file"}}}}"#,
+        );
+        assert!(
+            failed_tool.lines[0].1.ends_with("→ error: no such file"),
+            "{:?}",
+            failed_tool.lines
+        );
+        let running = parse_event(
+            Kind::Gemini,
+            r#"{"event":"step_update","step_update":{"step_index":5,"state":"ACTIVE","step_type":"tool","tool_name":"view_file"}}"#,
+        );
+        assert!(running.lines.is_empty() && running.delta_done);
+        let result = parse_event(
+            Kind::Gemini,
+            r#"{"event":"result","result":{"conversation_id":"c3b6","status":"SUCCESS","response":"apple\n","duration_seconds":1.4,"num_turns":1,"usage":{"input_tokens":30384,"output_tokens":4,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":30388}}}"#,
+        );
+        assert_eq!(
+            result.lines,
+            [(
+                "result".to_string(),
+                "finished after 1 turns · 30384 input tokens, 4 output tokens".to_string()
+            )]
+        );
+        assert_eq!(result.answer.as_deref(), Some("apple"));
+        // `--output-format json`, as the real CLI printed it: the response
+        // is shown too.
+        let alone = parse_event(
+            Kind::Gemini,
+            r#"{"conversation_id":"x","status":"SUCCESS","response":"OK\n","duration_seconds":3.0,"num_turns":1,"usage":{"input_tokens":9962,"output_tokens":22,"thinking_tokens":20,"cache_read_tokens":0,"total_tokens":9984}}"#,
+        );
+        assert_eq!(alone.lines[0], ("text".into(), "OK".into()));
+        assert_eq!(alone.answer.as_deref(), Some("OK"));
+        let error = parse_event(
+            Kind::Gemini,
+            r#"{"status":"ERROR","error":"authentication failed or timed out","response":""}"#,
+        );
+        assert_eq!(
+            error.lines,
+            [(
+                "error".to_string(),
+                "ERROR: authentication failed or timed out".to_string()
+            )]
+        );
+        assert!(error.answer.is_none());
+        assert_eq!(parse_event(Kind::Gemini, "Fetching...").lines[0].0, "raw");
+        assert_eq!(
+            parse_event(Kind::Gemini, r#"{"event":"future_thing"}"#),
+            Parsed::default()
         );
     }
 }

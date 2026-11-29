@@ -18,7 +18,7 @@ pub(super) const SCHEMA: &str = r#"
 -- settings, and what its runner last reported (never a credential).
 CREATE TABLE IF NOT EXISTS builtin_agents (
     name           TEXT PRIMARY KEY,
-    kind           TEXT NOT NULL DEFAULT '',     -- claude | codex | opencode; '' until reported
+    kind           TEXT NOT NULL DEFAULT '',     -- claude | codex | opencode | gemini; '' until reported
     provider       TEXT NOT NULL DEFAULT '',
     model          TEXT NOT NULL DEFAULT '',     -- '' = the CLI's default
     enabled        INTEGER NOT NULL DEFAULT 0,

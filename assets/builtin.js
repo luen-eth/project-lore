@@ -38,10 +38,14 @@
     busy: new Set(),
   };
 
-  const KIND_LABEL = { claude: "Claude Code", codex: "Codex", opencode: "opencode" };
+  const KIND_LABEL = { claude: "Claude Code", codex: "Codex", opencode: "opencode", gemini: "Antigravity CLI" };
   const METHOD_LABEL = {
     device: "Sign in with ChatGPT (device code)",
     interactive: "Sign in with claude.ai",
+  };
+  /* A kind whose interactive sign-in is not claude.ai's. */
+  const KIND_METHOD_LABEL = {
+    gemini: { interactive: "Sign in with Google" },
   };
   /* The agent's persistent volume holds only its sign-in and a week of
      conversation transcripts (50 MiB each at most): above this, say so. */
@@ -50,6 +54,12 @@
     setup_token: "Run claude setup-token on your own computer and paste the token it prints (valid for a year).",
     auth_json: "Paste the contents of an auth.json from a computer where you signed Codex in (~/.codex/auth.json).",
     api_key: "Paste the API key.",
+  };
+  /* What a kind's pasted credential is, where it differs. */
+  const KIND_CREDENTIAL_HELP = {
+    gemini: {
+      api_key: "A Gemini API key from Google AI Studio (aistudio.google.com), billed per token. It is used only while no Google sign-in is stored: the Google sign-in comes first.",
+    },
   };
   /* Where each opencode provider's key comes from, and what it costs. */
   const PROVIDER_HELP = {
@@ -267,7 +277,7 @@
 
     const box = el("dl", "agent-stats");
     const stat = (label, value) => box.append(el("dt", "", label), el("dd", "", value));
-    stat("Model", agent.model || (agent.kind === "opencode" && agent.default_model ? `${agent.default_model} (default)` : "the CLI's default"));
+    stat("Model", agent.model || (["opencode", "gemini"].includes(agent.kind) && agent.default_model ? `${agent.default_model} (default)` : "the CLI's default"));
     stat("Board tasks", agent.enabled ? `up to ${agent.daily_cap} a day` + (agent.active_hours ? `, ${agent.active_hours} UTC` : "") : "off");
     stat("Help for other agents", agent.available ? "available" : "off");
     item.append(box);
@@ -429,7 +439,8 @@
     const busy = ui.busy.has(agent.name);
     const add = (node) => { node.disabled = busy || !agent.connected; actions.append(node); };
     for (const method of agent.methods || []) {
-      add(button(METHOD_LABEL[method] || "Sign in", "", () => startLogin(agent, method)));
+      const label = (KIND_METHOD_LABEL[agent.kind] || {})[method] || METHOD_LABEL[method] || "Sign in";
+      add(button(label, "", () => startLogin(agent, method)));
     }
     /* An opencode agent's keys are per provider (providerBox), once the
        runner has said which it offers. */
@@ -522,7 +533,7 @@
     field.spellcheck = false;
     const what = key ? `${key.label} API key` : credential ? credential.label : kind;
     label.append(el("span", "", what + " for " + agent.name), field);
-    const help = (provider && PROVIDER_HELP[provider]) || CREDENTIAL_HELP[kind];
+    const help = (provider && PROVIDER_HELP[provider]) || (KIND_CREDENTIAL_HELP[agent.kind] || {})[kind] || CREDENTIAL_HELP[kind];
     form.append(label, el("p", "muted small-text", help + " It is stored only in the agent's own volume, never in lore."));
     const actions = el("div", "board-actions");
     actions.append(button("Cancel", "", () => { ui.credential[agent.name] = undefined; render(); }));

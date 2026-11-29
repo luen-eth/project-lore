@@ -2238,7 +2238,8 @@ impl TaskRunner {
                     .map(|(kind, _)| kind.id().to_string())
                     .unwrap_or_else(|| agent.kind.clone()),
                 // An opencode agent without a chosen model starts with the
-                // default its runner reported (never opencode's own).
+                // default its runner reported (never opencode's own); the
+                // Gemini agent's runner reports its CLI's default.
                 model: if agent.model.is_empty() {
                     self.hub
                         .keys(&agent.name)

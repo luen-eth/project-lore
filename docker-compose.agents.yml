@@ -2,7 +2,7 @@
 # (it takes the `lore` service from docker-compose.yml with `extends`).
 #
 #   docker compose -f docker-compose.agents.yml up -d --build
-#                                  lore, the egress proxy and the four agents
+#                                  lore, the egress proxy and the five agents
 #   docker compose -f docker-compose.agents.yml up -d --build lore egress agent-claude
 #                                  lore and one of them
 #
@@ -77,7 +77,7 @@ services:
       LORE_RUNNER_TOKENS: ${LORE_RUNNER_TOKENS:-}
       # One listener per agent network, at lore's fixed address there:
       # nothing else (not the network a reverse proxy attaches) reaches it.
-      LORE_RUNNER_BIND: ${LORE_RUNNER_BIND:-${LORE_AGENT_IP_CLAUDE:-172.31.250.2}:8081,${LORE_AGENT_IP_CODEX:-172.31.250.18}:8081,${LORE_AGENT_IP_DEEPSEEK:-172.31.250.34}:8081,${LORE_AGENT_IP_OPENCODE:-172.31.250.50}:8081}
+      LORE_RUNNER_BIND: ${LORE_RUNNER_BIND:-${LORE_AGENT_IP_CLAUDE:-172.31.250.2}:8081,${LORE_AGENT_IP_CODEX:-172.31.250.18}:8081,${LORE_AGENT_IP_DEEPSEEK:-172.31.250.34}:8081,${LORE_AGENT_IP_OPENCODE:-172.31.250.50}:8081,${LORE_AGENT_IP_GEMINI:-172.31.250.82}:8081}
       # Where the agents' runs reach lore's MCP endpoint and git proxy.
       LORE_RUNNER_LORE_URL: ${LORE_RUNNER_LORE_URL:-http://lore:8081}
       # The agent browser (off without LORE_BROWSER_TOKEN): browser-host's
@@ -103,6 +103,8 @@ services:
         ipv4_address: ${LORE_AGENT_IP_DEEPSEEK:-172.31.250.34}
       agent-opencode:
         ipv4_address: ${LORE_AGENT_IP_OPENCODE:-172.31.250.50}
+      agent-gemini:
+        ipv4_address: ${LORE_AGENT_IP_GEMINI:-172.31.250.82}
       browser:
         ipv4_address: ${LORE_BROWSER_IP_LORE:-172.31.250.66}
 
@@ -124,6 +126,9 @@ services:
       LORE_PROXY_ALLOW_CODEX: ${LORE_AGENT_SUBNET_CODEX:-172.31.250.16/28} ${LORE_PROXY_HOSTS_CODEX:-api.openai.com,auth.openai.com,chatgpt.com}
       LORE_PROXY_ALLOW_DEEPSEEK: ${LORE_AGENT_SUBNET_DEEPSEEK:-172.31.250.32/28} ${LORE_PROXY_HOSTS_DEEPSEEK:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com}
       LORE_PROXY_ALLOW_OPENCODE: ${LORE_AGENT_SUBNET_OPENCODE:-172.31.250.48/28} ${LORE_PROXY_HOSTS_OPENCODE:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com}
+      # The Antigravity CLI's backend, Google's token refresh, the Gemini
+      # API (for an API key) and antigravity.google; not its auto-updater.
+      LORE_PROXY_ALLOW_GEMINI: ${LORE_AGENT_SUBNET_GEMINI:-172.31.250.80/28} ${LORE_PROXY_HOSTS_GEMINI:-daily-cloudcode-pa.googleapis.com,cloudcode-pa.googleapis.com,oauth2.googleapis.com,www.googleapis.com,generativelanguage.googleapis.com,antigravity.google}
     healthcheck:
       disable: true
     read_only: true
@@ -137,6 +142,7 @@ services:
       - agent-codex
       - agent-deepseek
       - agent-opencode
+      - agent-gemini
 
   agent-claude:
     <<: *agent
@@ -229,6 +235,27 @@ services:
     networks:
       - agent-opencode
 
+  # Google's Antigravity CLI (agy) with Gemini models: a Google account
+  # sign-in from the Agents panel (or a Gemini API key). A Go program: it
+  # needs no exec mount; its own terminal sandbox is off (the container is
+  # the sandbox) and it does not update itself.
+  agent-gemini:
+    <<: *agent
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+      args:
+        AGENT: gemini
+    image: project-lore-agent-gemini:latest
+    environment:
+      <<: *agent-env
+      LORE_RUNNER_AGENT: gemini-builtin
+      LORE_RUNNER_TOKEN: ${LORE_RUNNER_TOKEN_GEMINI:-}
+    volumes:
+      - agent-gemini-state:/var/lib/lore-runner
+    networks:
+      - agent-gemini
+
   # The agent browser: headless Chrome, started by `lore browser-host` only
   # while an agent (or the owner) holds it. Its one network is internal and
   # shared with lore alone; every request leaves through lore's proxy for
@@ -294,6 +321,13 @@ networks:
       config:
         - subnet: ${LORE_AGENT_SUBNET_OPENCODE:-172.31.250.48/28}
           ip_range: ${LORE_AGENT_RANGE_OPENCODE:-172.31.250.56/29}
+  # After the browser's block (.64/28).
+  agent-gemini:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${LORE_AGENT_SUBNET_GEMINI:-172.31.250.80/28}
+          ip_range: ${LORE_AGENT_RANGE_GEMINI:-172.31.250.88/29}
 
   # The agent browser's network: lore and the browser only, no route out.
   browser:
@@ -313,3 +347,4 @@ volumes:
   agent-codex-state:
   agent-deepseek-state:
   agent-opencode-state:
+  agent-gemini-state:

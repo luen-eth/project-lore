@@ -109,6 +109,62 @@ pub const OPENCODE_MODELS_ARGS: [&str; 2] = ["models", "--standalone"];
 /// What the card says when an opencode agent has no key at all.
 pub const NO_KEY: &str = "no API key stored: paste one on the agent's card (Sign-in) first";
 
+/// The models the Antigravity CLI (`agy` 1.5.20) lists with `agy models`
+/// for a Google sign-in, offered before the runner is asked (the CLI lists
+/// them only when signed in) and when it cannot be asked.
+pub const GEMINI_MODELS: &[&str] = &[
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-low",
+    "gemini-4-carbon-high",
+    "gemini-4-carbon-medium",
+    "gemini-4-carbon-low",
+    "gemini-4-argon-high",
+    "gemini-4-argon-medium",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-low",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-argon",
+    "gemini-3.8-flash-high",
+    "gemini-3.8-flash-medium",
+];
+
+/// The model the Antigravity CLI's interface starts with ("Gemini 4 Neon ·
+/// high"); a start without a chosen model leaves the choice to the CLI.
+pub const GEMINI_DEFAULT_MODEL: &str = "gemini-4-neon-high";
+
+/// The Gemini API key the Antigravity CLI reads (only this variable, no
+/// `.env` file), with `"modelProvider": "gemini"` in its settings.
+const GEMINI_KEY_VAR: &str = "GEMINI_API_KEY";
+
+/// The Antigravity CLI's Google sign-in, relative to its home: the OAuth
+/// token (written 0600 when the system keyring is missing) and the scope
+/// record beside it. These two files alone sign a fresh home in.
+const GEMINI_TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
+const GEMINI_SCOPE_FILE: &str = ".config/antigravity/credential-user-scope";
+
+/// What the card says when the Gemini agent has neither sign-in.
+pub const GEMINI_NOT_SIGNED_IN: &str =
+    "not signed in: sign in with Google on the agent's card, or paste a Gemini API key";
+
+/// The size of the pseudo-terminal the Google sign-in runs in: wide enough
+/// for the sign-in link to stay on one line.
+const GEMINI_LOGIN_COLS: u16 = 1000;
+const GEMINI_LOGIN_ROWS: u16 = 50;
+
+/// How long the Google sign-in waits for its menu, then for its link.
+const GEMINI_MENU_WAIT: Duration = Duration::from_secs(60);
+
+/// How long after a code is typed the sign-in waits for the token file.
+const GEMINI_CODE_WAIT: Duration = Duration::from_secs(90);
+
+/// Most of the sign-in interface's output kept to read the link from.
+const GEMINI_SCREEN_CAP: usize = 512 * 1024;
+
 /// How long a `claude setup-token` token lasts.
 const SETUP_TOKEN_DAYS: i64 = 365;
 
@@ -215,6 +271,14 @@ pub struct CliHome {
     /// The driver's set of paths in use, which the janitor leaves alone;
     /// this home leaves it when dropped.
     live: Option<Live>,
+    /// The Antigravity CLI starts with the Gemini API key (no Google
+    /// sign-in is stored): its settings name the Gemini API and only then
+    /// does `GEMINI_API_KEY` reach it.
+    gemini_key: bool,
+    /// The Antigravity CLI's MCP configuration written into a shared home
+    /// (it holds the run's or the terminal's token): removed with the
+    /// home, which itself stays. A fresh home goes whole.
+    gemini_mcp: Option<PathBuf>,
 }
 
 /// Paths under `/work` in use right now (a run's directory, a CLI home):
@@ -257,6 +321,17 @@ impl CliHome {
         self.path.join(".config/opencode/opencode.json")
     }
 
+    /// The Antigravity CLI's settings (`agy` reads
+    /// `~/.gemini/antigravity-cli/settings.json`).
+    fn gemini_settings(&self) -> PathBuf {
+        self.path.join(".gemini/antigravity-cli/settings.json")
+    }
+
+    /// The Antigravity CLI's user-level MCP servers.
+    fn gemini_mcp_config(&self) -> PathBuf {
+        self.path.join(".gemini/config/mcp_config.json")
+    }
+
     /// The temporary directory of a fresh home (so nothing is left in
     /// the shared `/tmp` for a later run to find).
     fn tmp(&self) -> PathBuf {
@@ -270,6 +345,11 @@ impl CliHome {
             Kind::Claude => &[".claude/projects"],
             Kind::Codex => &[".codex/sessions"],
             Kind::Opencode => &[".local/share/opencode/storage"],
+            // Its conversations (`~/.gemini/antigravity-cli/conversations`
+            // and a SQLite index) are not plain transcripts: none is
+            // carried, and a follow-up starts a fresh conversation (its
+            // runs report no session).
+            Kind::Gemini => &[],
         }
     }
 }
@@ -291,6 +371,12 @@ impl Drop for CliHome {
         {
             tracing::warn!(path = %side.display(), %error, "a terminal's configuration could not be deleted");
         }
+        if let Some(mcp) = &self.gemini_mcp
+            && let Err(error) = std::fs::remove_file(mcp)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %mcp.display(), %error, "an MCP configuration could not be deleted");
+        }
         if let Some(live) = &self.live {
             let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
             live.remove(&self.path);
@@ -310,6 +396,11 @@ struct Login {
     id: u64,
     child: Child,
     stdin: Option<ChildStdin>,
+    /// The Antigravity CLI's sign-in runs in its interface, on a
+    /// pseudo-terminal: its master side, where the code is typed.
+    pty: Option<Arc<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>>,
+    /// When a code was last typed into the Antigravity CLI's sign-in.
+    code_at: Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
     home: CliHome,
     slot: Exclusive,
 }
@@ -350,6 +441,26 @@ pub enum HomePurpose {
     Plain,
     /// A terminal: of the CLI's interface (`cli`) or a shell.
     Terminal { cli: bool },
+}
+
+/// What an Antigravity CLI start needs in its home besides the sign-in.
+/// Written before the home is handed over (the runner has no
+/// CAP_DAC_OVERRIDE), into the home itself: `agy` reads its MCP servers
+/// only from `~/.gemini/config/mcp_config.json`.
+#[derive(Debug, Clone, Default)]
+pub struct GeminiStart {
+    /// lore's MCP endpoint and the bearer token the CLI calls it with (the
+    /// run's, or the terminal's). The configuration holds the token itself:
+    /// the file is the agent user's (0600, in its 0700 home, which goes
+    /// with the start), and the CLI has the token in `LORE_AGENT_TOKEN`
+    /// anyway.
+    pub mcp: Option<(String, Secret)>,
+    /// The folders the CLI works in (the checkout), trusted ahead
+    /// (`trustedWorkspaces`) so no trust question stops it; the home is
+    /// always trusted.
+    pub workspaces: Vec<PathBuf>,
+    /// A sign-in: no stored credential goes into the home.
+    pub bare: bool,
 }
 
 /// Largest stored credential file (`auth.json`, `.credentials.json`)
@@ -621,6 +732,49 @@ impl Driver {
         }
     }
 
+    /// The stored Google sign-in of the Antigravity CLI: its OAuth token.
+    fn gemini_token(&self) -> PathBuf {
+        match &self.isolation {
+            Isolation::Shared => self.settings.home.join(GEMINI_TOKEN_FILE),
+            Isolation::Fresh(fresh) => fresh.state.join("gemini-oauth-token"),
+        }
+    }
+
+    /// The scope record stored with the Google sign-in.
+    fn gemini_scope(&self) -> PathBuf {
+        match &self.isolation {
+            Isolation::Shared => self.settings.home.join(GEMINI_SCOPE_FILE),
+            Isolation::Fresh(fresh) => fresh.state.join("gemini-user-scope"),
+        }
+    }
+
+    /// Whether the Antigravity CLI has a Google sign-in stored (the token
+    /// file is there). It is used before a Gemini API key.
+    pub fn gemini_google(&self) -> bool {
+        sandbox::read_regular(&self.gemini_token(), MAX_CREDENTIAL_FILE)
+            .is_some_and(|bytes| !bytes.trim_ascii().is_empty())
+    }
+
+    /// Whether a Gemini API key is stored, or set in the container's
+    /// environment.
+    fn gemini_has_key(&self) -> bool {
+        self.stored_vars()
+            .iter()
+            .any(|(name, _)| name == GEMINI_KEY_VAR)
+            || std::env::var(GEMINI_KEY_VAR).is_ok_and(|v| !v.trim().is_empty())
+    }
+
+    /// Whether the Antigravity CLI can start signed in, or why not: without
+    /// either sign-in it would print a sign-in link and wait for a code a
+    /// run cannot type, so a run or a question is refused at once.
+    pub fn gemini_ready(&self) -> std::result::Result<(), String> {
+        if self.gemini_google() || self.gemini_has_key() {
+            Ok(())
+        } else {
+            Err(GEMINI_NOT_SIGNED_IN.into())
+        }
+    }
+
     /// Where conversations keep their transcripts between turns.
     fn conversations(&self) -> Option<PathBuf> {
         match &self.isolation {
@@ -830,6 +984,7 @@ impl Driver {
         match self.kind() {
             Kind::Claude => vec!["CLAUDE_CODE_OAUTH_TOKEN".into()],
             Kind::Codex => vec!["CODEX_API_KEY".into()],
+            Kind::Gemini => vec![GEMINI_KEY_VAR.into()],
             Kind::Opencode => self
                 .opencode_providers()
                 .into_iter()
@@ -845,6 +1000,7 @@ impl Driver {
         match self.kind() {
             Kind::Claude => vec![CLAUDE_TOKEN_VAR.into()],
             Kind::Codex => Vec::new(),
+            Kind::Gemini => vec![GEMINI_KEY_VAR.into()],
             Kind::Opencode => self
                 .opencode_providers()
                 .into_iter()
@@ -898,6 +1054,8 @@ impl Driver {
             exec_tmp: None,
             side: None,
             live: None,
+            gemini_key: false,
+            gemini_mcp: None,
         };
         self.write_cli_config(&home, false, None)
     }
@@ -1023,6 +1181,13 @@ impl Driver {
                 let config = self.opencode_config(model, home.providers.as_deref());
                 write_private(&path, serde_json::to_string_pretty(&config)?.as_bytes())?;
             }
+            Kind::Gemini => {
+                let settings = gemini_settings(home.gemini_key, &[home.path()]);
+                write_private(
+                    &home.gemini_settings(),
+                    serde_json::to_string_pretty(&settings)?.as_bytes(),
+                )?;
+            }
         }
         Ok(())
     }
@@ -1065,14 +1230,35 @@ impl Driver {
         self.make_home(HomePurpose::Plain, model, providers)
     }
 
+    /// The home of an Antigravity CLI run, question or terminal, with what
+    /// `start` adds to it: lore's MCP server and the trusted workspaces,
+    /// written before the home is handed over.
+    pub fn home_for_gemini(&self, purpose: HomePurpose, start: &GeminiStart) -> Result<CliHome> {
+        self.make_home_with(purpose, None, None, Some(start))
+    }
+
     fn make_home(
         &self,
         purpose: HomePurpose,
         model: Option<&str>,
         providers: Option<Vec<String>>,
     ) -> Result<CliHome> {
+        self.make_home_with(purpose, model, providers, None)
+    }
+
+    fn make_home_with(
+        &self,
+        purpose: HomePurpose,
+        model: Option<&str>,
+        providers: Option<Vec<String>>,
+        gemini: Option<&GeminiStart>,
+    ) -> Result<CliHome> {
+        // The Antigravity CLI takes the Gemini API key only when no Google
+        // sign-in is stored (the Google sign-in comes first).
+        let bare = gemini.is_some_and(|start| start.bare);
+        let gemini_key = self.kind() == Kind::Gemini && !bare && !self.gemini_google();
         let Isolation::Fresh(fresh) = &self.isolation else {
-            let home = CliHome {
+            let mut home = CliHome {
                 path: self.settings.home.clone(),
                 fresh: false,
                 providers,
@@ -1080,9 +1266,14 @@ impl Driver {
                 exec_tmp: None,
                 side: None,
                 live: None,
+                gemini_key,
+                gemini_mcp: None,
             };
             if self.kind() == Kind::Opencode {
                 self.write_cli_config(&home, false, model)?;
+            }
+            if self.kind() == Kind::Gemini {
+                self.write_gemini_home(&mut home, gemini)?;
             }
             return Ok(home);
         };
@@ -1102,7 +1293,7 @@ impl Driver {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(side.clone());
         }
-        let home = CliHome {
+        let mut home = CliHome {
             path,
             fresh: true,
             providers,
@@ -1110,6 +1301,8 @@ impl Driver {
             exec_tmp: None,
             side,
             live: Some(self.live.clone()),
+            gemini_key,
+            gemini_mcp: None,
         };
         sandbox::make_dir(home.path(), 0o700)?;
         sandbox::make_dir(&home.tmp(), 0o700)?;
@@ -1131,11 +1324,52 @@ impl Driver {
                     write_private(&home.claude_dir().join(".credentials.json"), &bytes)?;
                 }
             }
+            Kind::Gemini => {
+                // The Google sign-in: only its two files, copied.
+                if !home.gemini_key && !bare {
+                    for (stored, relative) in [
+                        (self.gemini_token(), GEMINI_TOKEN_FILE),
+                        (self.gemini_scope(), GEMINI_SCOPE_FILE),
+                    ] {
+                        if let Some(bytes) = sandbox::read_regular(&stored, MAX_CREDENTIAL_FILE) {
+                            write_private(&home.path().join(relative), &bytes)?;
+                        }
+                    }
+                }
+                self.write_gemini_home(&mut home, gemini)?;
+            }
             Kind::Opencode => {}
         }
         sandbox::hand_over(home.path(), fresh.user)
             .with_context(|| format!("handing {} to the agent user", home.path().display()))?;
         Ok(home)
+    }
+
+    /// Writes the Antigravity CLI's settings into a home (the Gemini API
+    /// when `home.gemini_key`, the home and `start`'s workspaces trusted)
+    /// and, with lore's MCP server in `start`, its MCP configuration. A
+    /// shared home's MCP file is removed again with the home.
+    fn write_gemini_home(&self, home: &mut CliHome, start: Option<&GeminiStart>) -> Result<()> {
+        let mut trusted: Vec<&Path> = vec![home.path()];
+        if let Some(start) = start {
+            trusted.extend(start.workspaces.iter().map(PathBuf::as_path));
+        }
+        let settings = gemini_settings(home.gemini_key, &trusted);
+        write_private(
+            &home.gemini_settings(),
+            serde_json::to_string_pretty(&settings)?.as_bytes(),
+        )?;
+        if let Some((url, token)) = start.and_then(|start| start.mcp.as_ref()) {
+            let path = home.gemini_mcp_config();
+            write_private(
+                &path,
+                serde_json::to_string_pretty(&gemini_mcp_config(url, token.expose()))?.as_bytes(),
+            )?;
+            if !home.is_fresh() {
+                home.gemini_mcp = Some(path);
+            }
+        }
+        Ok(())
     }
 
     /// Gives a fresh home of an opencode agent its directory on the exec
@@ -1192,6 +1426,7 @@ impl Driver {
                 self.claude_credentials(),
             ),
             Kind::Opencode => return Ok(false),
+            Kind::Gemini => return self.harvest_gemini(home, source),
         };
         let _ = sandbox::reclaim(home.path());
         let Some(bytes) = sandbox::read_regular(&found, MAX_CREDENTIAL_FILE) else {
@@ -1241,6 +1476,57 @@ impl Driver {
         Ok(true)
     }
 
+    /// [`Driver::harvest`] for the Antigravity CLI: its token file (a
+    /// regular file, not empty, of at most [`MAX_CREDENTIAL_FILE`]) and the
+    /// scope record beside it. From the owner any account is stored. From
+    /// the clean status check only a renewal: a token must be stored
+    /// already, both must be JSON, and their refresh token must be the same
+    /// (Google keeps it across access-token refreshes, so another account's
+    /// sign-in has another one); else nothing is taken back, and the stored
+    /// sign-in still works (each start refreshes its access token itself).
+    fn harvest_gemini(&self, home: &CliHome, source: Source) -> Result<bool> {
+        let _ = sandbox::reclaim(home.path());
+        let token =
+            sandbox::read_regular(&home.path().join(GEMINI_TOKEN_FILE), MAX_CREDENTIAL_FILE)
+                .filter(|bytes| !bytes.trim_ascii().is_empty());
+        let Some(token) = token else {
+            return Ok(false);
+        };
+        let before = sandbox::read_regular(&self.gemini_token(), MAX_CREDENTIAL_FILE);
+        if before.as_deref() == Some(&token[..]) {
+            return Ok(false);
+        }
+        if source == Source::Clean {
+            let refresh = |bytes: &[u8]| {
+                serde_json::from_slice::<serde_json::Value>(bytes)
+                    .ok()
+                    .and_then(|value| gemini_refresh_token(&value))
+            };
+            let old = before.as_deref().and_then(refresh);
+            if old.is_none() || old != refresh(&token) {
+                tracing::warn!(
+                    "a renewed Google sign-in that is not the stored one's was not stored"
+                );
+                return Ok(false);
+            }
+            write_private(&self.gemini_token(), &token)?;
+            return Ok(true);
+        }
+        create_private_dir(&self.state_dir())?;
+        write_private(&self.gemini_token(), &token)?;
+        match sandbox::read_regular(&home.path().join(GEMINI_SCOPE_FILE), MAX_CREDENTIAL_FILE) {
+            Some(scope) => write_private(&self.gemini_scope(), &scope)?,
+            // A scope record of an earlier sign-in does not go with this one.
+            None => match std::fs::remove_file(self.gemini_scope()) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error).context("removing an old scope record");
+                }
+                _ => {}
+            },
+        }
+        Ok(true)
+    }
+
     /// The credentials stored in the volume, as `NAME=value` pairs: only
     /// the names this CLI uses.
     fn stored_vars(&self) -> Vec<(String, String)> {
@@ -1278,6 +1564,21 @@ impl Driver {
                 collect_long_strings(&value, &mut secrets);
             }
         }
+        // The Antigravity CLI's token file: its long strings when it is
+        // JSON, else every long word of it.
+        if let Some(bytes) = sandbox::read_regular(&self.gemini_token(), MAX_CREDENTIAL_FILE) {
+            match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                Ok(value) => collect_long_strings(&value, &mut secrets),
+                Err(_) => secrets.extend(
+                    String::from_utf8_lossy(&bytes)
+                        .split(|c: char| {
+                            c.is_whitespace() || matches!(c, '"' | ',' | ':' | '{' | '}')
+                        })
+                        .filter(|word| word.len() >= 16)
+                        .map(str::to_string),
+                ),
+            }
+        }
         secrets
     }
 
@@ -1291,10 +1592,33 @@ impl Driver {
     /// the agent's default; see [`Driver::opencode_model`]); refused with
     /// the reason when there is no key for it, rather than starting a CLI
     /// that cannot work. A shell opens whatever is stored.
+    #[cfg(test)]
     pub fn terminal_home(&self, mode: TerminalMode, model: Option<&str>) -> Result<CliHome> {
+        self.terminal_home_with(mode, model, None)
+    }
+
+    /// [`Driver::terminal_home`], with lore's MCP server for the CLI's
+    /// interface when lore sent one: the Antigravity CLI reads it from its
+    /// home, so it is written there before the home is handed over (the
+    /// other CLIs get it on their command line, [`Driver::terminal_command`]).
+    pub fn terminal_home_with(
+        &self,
+        mode: TerminalMode,
+        model: Option<&str>,
+        mcp: Option<&TerminalMcp>,
+    ) -> Result<CliHome> {
         let purpose = HomePurpose::Terminal {
             cli: mode == TerminalMode::Cli,
         };
+        if self.kind() == Kind::Gemini {
+            let start = GeminiStart {
+                mcp: mcp
+                    .filter(|_| mode == TerminalMode::Cli)
+                    .map(|mcp| (mcp.url.clone(), mcp.token.clone())),
+                ..GeminiStart::default()
+            };
+            return self.home_for_gemini(purpose, &start);
+        }
         if self.kind() == Kind::Opencode && mode == TerminalMode::Cli {
             let model = self
                 .opencode_model(model)
@@ -1335,6 +1659,7 @@ impl Driver {
                 // "Unrecognized flag: --model"); its model is in the
                 // configuration written into the home (`terminal_home`).
                 Kind::Opencode => {}
+                Kind::Gemini => args.extend(["--model".into(), model.into()]),
             }
         }
         // Codex's own sandbox (bubblewrap) needs user namespaces, which
@@ -1463,6 +1788,15 @@ impl Driver {
                     // proxy refuses): the lists stay what the image has.
                     .env("OPENCODE_DISABLE_MODELS_FETCH", "1");
             }
+            Kind::Gemini => {
+                command
+                    // No self-update (its host is not on the egress
+                    // allowlist either): the CLI stays the pinned one.
+                    .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+                    // Searches use the image's ripgrep: the bundled one would
+                    // be extracted into the home, on a noexec mount.
+                    .env("ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP", "true");
+            }
         }
         for name in PROXY_VARS {
             if let Ok(value) = std::env::var(name)
@@ -1473,13 +1807,17 @@ impl Driver {
         }
         // Only the names this CLI uses: Claude Code never gets
         // ANTHROPIC_API_KEY (it is signed in with the subscription only),
-        // and an opencode start scoped to some providers (a run, `ask`, a
-        // provider check) gets only their keys.
+        // an opencode start scoped to some providers (a run, `ask`, a
+        // provider check) gets only their keys, and the Antigravity CLI
+        // gets the Gemini API key only without a Google sign-in.
         let allowed = |name: &str| match &home.providers {
             Some(only) if self.kind() == Kind::Opencode => self
                 .opencode_providers()
                 .iter()
                 .any(|p| p.key_var == name && only.contains(&p.id)),
+            // The Gemini API key only when the home starts with it (no
+            // Google sign-in stored).
+            _ if self.kind() == Kind::Gemini => home.gemini_key,
             _ => true,
         };
         for name in self.passthrough_vars() {
@@ -1619,9 +1957,15 @@ impl Driver {
             Kind::Claude => self.claude_status().await,
             Kind::Codex => self.codex_status().await,
             Kind::Opencode => self.opencode_status(),
+            Kind::Gemini => self.gemini_status(),
         };
         let (keys, default_model) = match self.kind() {
             Kind::Opencode => (self.provider_keys(), self.opencode_model(None).ok()),
+            // What the CLI starts with under a Google sign-in when no model
+            // is chosen; the Gemini API's list differs, so none is named.
+            Kind::Gemini if self.gemini_google() => {
+                (Vec::new(), Some(GEMINI_DEFAULT_MODEL.to_string()))
+            }
             _ => (Vec::new(), None),
         };
         FromRunner::Status {
@@ -1645,15 +1989,20 @@ impl Driver {
     /// credential back; this is the only way a renewal reaches the store
     /// without the owner. Answers whether one was stored.
     ///
-    /// Only Codex: its stored file names the ChatGPT account, so a renewal
-    /// can be told from another account's sign-in. Claude's file names no
+    /// Codex, whose stored file names the ChatGPT account, so a renewal can
+    /// be told from another account's sign-in, and the Antigravity CLI,
+    /// whose renewed token keeps the stored refresh token
+    /// ([`Driver::harvest_gemini`]). Claude's file names no
     /// account, and its refresh token changes on every renewal, so nothing
     /// offline tells a renewal from a credential a hostile process planted:
     /// a Claude interactive sign-in is never taken back without the owner
     /// (it may need signing in again; a setup token does not).
     pub async fn renew_sign_in(&self) -> Result<bool> {
-        let stored = match self.kind() {
-            Kind::Codex => self.codex_auth(),
+        let (stored, check): (PathBuf, &[&str]) = match self.kind() {
+            Kind::Codex => (self.codex_auth(), &["login", "status"]),
+            // `agy models` needs the sign-in: an expired access token is
+            // refreshed on the way.
+            Kind::Gemini => (self.gemini_token(), &["models"]),
             Kind::Claude | Kind::Opencode => return Ok(false),
         };
         if !self.is_fresh() || !stored.is_file() {
@@ -1667,7 +2016,7 @@ impl Driver {
             bail!("a process of the agent user is still alive; the renewal waits");
         }
         let home = self.home()?;
-        let _ = self.run_in(&home, &["login", "status"], None).await;
+        let _ = self.run_in(&home, check, None).await;
         self.sweep().await;
         if self.agent_alive() {
             bail!("a process of the agent user outlived the renewal; nothing was taken back");
@@ -1772,6 +2121,41 @@ impl Driver {
         (true, Some(method), None, detail)
     }
 
+    /// The Antigravity CLI is signed in when its Google sign-in (the token
+    /// file) is stored, or else a Gemini API key; the Google sign-in comes
+    /// first, and the detail says when a key waits behind it. Read from
+    /// the store alone: no request is made.
+    fn gemini_status(&self) -> (bool, Option<String>, Option<String>, String) {
+        let key_from_env = !self
+            .stored_vars()
+            .iter()
+            .any(|(name, _)| name == GEMINI_KEY_VAR)
+            && std::env::var(GEMINI_KEY_VAR).is_ok_and(|v| !v.trim().is_empty());
+        let key = self.gemini_has_key();
+        if self.gemini_google() {
+            let mut detail =
+                "signed in with a Google account (the Antigravity CLI's Google OAuth sign-in)"
+                    .to_string();
+            if key {
+                detail.push_str(
+                    "; a Gemini API key is stored too, and is used only without the Google sign-in",
+                );
+            }
+            return (true, Some("Google sign-in".into()), None, detail);
+        }
+        if key {
+            let detail = if key_from_env {
+                "a Gemini API key, set in the container's environment (GEMINI_API_KEY); \
+                 sign in with Google to use your Google account instead"
+            } else {
+                "a Gemini API key stored in the agent's volume; sign in with Google to use \
+                 your Google account instead"
+            };
+            return (true, Some("Gemini API key".into()), None, detail.into());
+        }
+        (false, None, None, GEMINI_NOT_SIGNED_IN.into())
+    }
+
     fn sign_in_meta(&self) -> Option<serde_json::Value> {
         std::fs::read_to_string(self.sign_in_file())
             .ok()
@@ -1824,6 +2208,23 @@ impl Driver {
                     .filter_map(|p| p.default_model)
                     .collect();
                 (fallback, "fallback")
+            }
+            Kind::Gemini => {
+                // `agy models` needs a sign-in: without one it would wait
+                // for a sign-in code.
+                if self.gemini_ready().is_ok()
+                    && let Ok(output) = self.run(&["models"], None).await
+                    && output.success
+                {
+                    let models = gemini_models(&output.text);
+                    if !models.is_empty() {
+                        return (models, "cli");
+                    }
+                }
+                (
+                    GEMINI_MODELS.iter().map(|m| m.to_string()).collect(),
+                    "fallback",
+                )
             }
         }
     }
@@ -1905,6 +2306,16 @@ impl Driver {
                         self.sweep().await;
                         self.harvest(&home, Source::Owner)?;
                         Ok("codex is signed in with the API key".into())
+                    }
+                    Kind::Gemini => {
+                        self.store_var(GEMINI_KEY_VAR, value)?;
+                        Ok(if self.gemini_google() {
+                            "the Gemini API key is stored in the agent's volume; the Google \
+                             sign-in stays in use while it is stored"
+                                .into()
+                        } else {
+                            "the Gemini API key is stored in the agent's volume".into()
+                        })
                     }
                     _ => {
                         let provider = self.opencode_provider(
@@ -2047,6 +2458,8 @@ impl Driver {
             self.sign_in_file(),
             self.codex_auth(),
             self.claude_credentials(),
+            self.gemini_token(),
+            self.gemini_scope(),
         ];
         if !self.is_fresh() {
             // The shared home keeps what the CLIs wrote themselves.
@@ -2061,6 +2474,8 @@ impl Driver {
                 Kind::Opencode => {
                     files.push(home.join(".local/share/opencode/auth.json"));
                 }
+                // Its two files are the stored ones (`gemini_token`).
+                Kind::Gemini => {}
             }
         }
         let mut left = Vec::new();
@@ -2112,6 +2527,9 @@ impl Driver {
                 method.id()
             );
         }
+        if self.kind() == Kind::Gemini {
+            return self.gemini_login_start(id, out).await;
+        }
         self.cancel_login().await;
         // Refused while a run goes: its processes could read a fresh
         // sign-in from this one's. Nothing of the agent user is alive
@@ -2160,6 +2578,8 @@ impl Driver {
             id,
             child,
             stdin,
+            pty: None,
+            code_at: Arc::default(),
             home,
             slot,
         });
@@ -2272,6 +2692,243 @@ impl Driver {
         Ok(())
     }
 
+    /// The Antigravity CLI's Google sign-in. It has no sign-in command: its
+    /// interface, started without a sign-in, offers a menu ("Select login
+    /// method: 1. Google OAuth  2. Use a Google Cloud project"). The runner
+    /// starts `agy` on a pseudo-terminal in a fresh home without any stored
+    /// credential, chooses Google OAuth (Enter), and reads the sign-in link
+    /// from the screen; the page shows it, and the code the browser shows
+    /// is typed into the interface ([`Driver::login_code`]). Once the CLI
+    /// has written its token file the interface is ended and the two files
+    /// of the sign-in are stored ([`Driver::harvest_gemini`]).
+    async fn gemini_login_start(
+        self: &Arc<Self>,
+        id: u64,
+        out: mpsc::Sender<FromRunner>,
+    ) -> Result<()> {
+        self.cancel_login().await;
+        // As every sign-in: the container is held, and nothing of the
+        // agent user is alive when it starts.
+        let slot = self.exclusive("a sign-in").await?;
+        let home = self.home_for_gemini(
+            HomePurpose::Plain,
+            &GeminiStart {
+                bare: true,
+                ..GeminiStart::default()
+            },
+        )?;
+        let token = home.path().join(GEMINI_TOKEN_FILE);
+        let mut command = self.command_for(&self.settings.program, &[], &home);
+        command.env("TERM", "xterm-256color").env_remove("NO_COLOR");
+        let (child, master) = super::terminal::spawn_on_pty(
+            command,
+            rustix::termios::Winsize {
+                ws_row: GEMINI_LOGIN_ROWS,
+                ws_col: GEMINI_LOGIN_COLS,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .with_context(|| format!("starting {}", self.settings.program.display()))?;
+        let master = Arc::new(master);
+        let code_at: Arc<std::sync::Mutex<Option<tokio::time::Instant>>> = Arc::default();
+        *self.login.lock().await = Some(Login {
+            id,
+            child,
+            stdin: None,
+            pty: Some(master.clone()),
+            code_at: code_at.clone(),
+            home,
+            slot,
+        });
+        let driver = self.clone();
+        tokio::spawn(async move {
+            driver
+                .gemini_login_watch(id, master, code_at, token, out)
+                .await;
+        });
+        Ok(())
+    }
+
+    /// Follows the Antigravity CLI's sign-in screen (see
+    /// [`Driver::gemini_login_start`]) until the token file is written, the
+    /// interface ends, or a wait runs out; then ends it, keeps a sign-in
+    /// that was made, and reports.
+    async fn gemini_login_watch(
+        self: Arc<Self>,
+        id: u64,
+        master: Arc<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>,
+        code_at: Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
+        token: PathBuf,
+        out: mpsc::Sender<FromRunner>,
+    ) {
+        let started = tokio::time::Instant::now();
+        let deadline = started + LOGIN_TIMEOUT;
+        let mut screen = String::new();
+        let mut buffer = vec![0u8; 16 * 1024];
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let (mut chose, mut prompted, mut written) = (false, false, false);
+        let failure: Option<&str> = loop {
+            tokio::select! {
+                read = super::terminal::read_some(&master, &mut buffer) => match read {
+                    Ok(0) | Err(_) => {
+                        break Some("the Antigravity CLI ended before the sign-in finished");
+                    }
+                    Ok(n) => {
+                        if screen.len() < GEMINI_SCREEN_CAP {
+                            screen.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                        }
+                    }
+                },
+                _ = tick.tick() => {}
+            }
+            if !self.login_is(id).await {
+                // Cancelled, or replaced by a newer sign-in.
+                return;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break Some("the sign-in did not finish in time");
+            }
+            if !chose {
+                let text = strip_ansi(&screen);
+                if text.contains("Google OAuth") {
+                    // The menu is up with Google OAuth first: Enter.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    if super::terminal::write_all(&master, b"\r").await.is_err() {
+                        break Some("the Antigravity CLI's sign-in menu could not be answered");
+                    }
+                    chose = true;
+                } else if now - started > GEMINI_MENU_WAIT {
+                    break Some("the Antigravity CLI did not show its sign-in menu");
+                }
+                continue;
+            }
+            if !prompted {
+                let url = gemini_sign_in_url(&screen)
+                    .filter(|_| strip_ansi(&screen).contains("authorization code"));
+                if let Some(url) = url {
+                    prompted = true;
+                    let _ = out
+                        .send(FromRunner::LoginPrompt {
+                            id,
+                            url: Some(url),
+                            code: None,
+                            needs_code: true,
+                            message: "Open the link, sign in with your Google account, then \
+                                      paste the authorization code the page shows."
+                                .into(),
+                        })
+                        .await;
+                } else if now - started > GEMINI_MENU_WAIT * 2 {
+                    break Some("the Antigravity CLI showed no sign-in link");
+                }
+                continue;
+            }
+            let typed = *code_at.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(at) = typed {
+                if self.agent_sees_file(&token).await {
+                    // A moment for the CLI to finish writing both files.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    written = true;
+                    break None;
+                }
+                if now - at > GEMINI_CODE_WAIT {
+                    break Some(
+                        "the code was not accepted (no sign-in was written); start the sign-in \
+                         again and paste the newest code",
+                    );
+                }
+            }
+        };
+        // End the interface and everything it started, then read its home.
+        let (home, slot) = {
+            let mut guard = self.login.lock().await;
+            match guard.take() {
+                Some(mut login) if login.id == id => {
+                    if let Some(session) = login
+                        .child
+                        .id()
+                        .and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
+                    {
+                        super::terminal::kill_session(session);
+                    }
+                    let _ = login.child.kill().await;
+                    (login.home, login.slot)
+                }
+                other => {
+                    *guard = other;
+                    return;
+                }
+            }
+        };
+        drop(master);
+        self.sweep().await;
+        let mut ok = false;
+        let mut message = failure.unwrap_or("signed in").to_string();
+        if written {
+            match self.harvest(&home, Source::Owner) {
+                Ok(true) => ok = true,
+                Ok(false) if self.gemini_google() => ok = true,
+                Ok(false) => message = "the sign-in left no token to store".into(),
+                Err(error) => {
+                    tracing::warn!(%error, "storing a new sign-in failed");
+                    message = "the sign-in could not be stored".into();
+                }
+            }
+        }
+        drop(home);
+        self.clean_now();
+        drop(slot);
+        if !prompted {
+            let _ = out
+                .send(FromRunner::LoginPrompt {
+                    id,
+                    url: None,
+                    code: None,
+                    needs_code: false,
+                    message: message.clone(),
+                })
+                .await;
+        }
+        let _ = out.send(FromRunner::LoginDone { id, ok, message }).await;
+        let _ = out.send(self.status(None).await).await;
+    }
+
+    /// Whether the sign-in `id` is still the running one.
+    async fn login_is(&self, id: u64) -> bool {
+        self.login
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|login| login.id == id)
+    }
+
+    /// Whether a file in a home handed over exists and is not empty, as the
+    /// agent user sees it: the runner, without CAP_DAC_OVERRIDE, cannot
+    /// look into the home itself (`test -s`, run as that user).
+    async fn agent_sees_file(&self, path: &Path) -> bool {
+        let mut command = Command::new("test");
+        command
+            .arg("-s")
+            .arg(path)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(value) = std::env::var("PATH") {
+            command.env("PATH", value);
+        }
+        if let Some(user) = self.user() {
+            command.uid(user.uid).gid(user.gid);
+        }
+        matches!(
+            tokio::time::timeout(Duration::from_secs(5), command.status()).await,
+            Ok(Ok(status)) if status.success()
+        )
+    }
+
     /// Writes the code the browser showed to the running sign-in.
     pub async fn login_code(&self, code: &Secret) -> Result<()> {
         let code = code.expose().trim();
@@ -2279,6 +2936,17 @@ impl Driver {
             bail!("the code must be one line");
         }
         let mut guard = self.login.lock().await;
+        if let Some(login) = guard.as_mut()
+            && let Some(master) = login.pty.clone()
+        {
+            // The interface's code field: the code, a moment, then Enter.
+            super::terminal::write_all(&master, code.as_bytes()).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            super::terminal::write_all(&master, b"\r").await?;
+            *login.code_at.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(tokio::time::Instant::now());
+            return Ok(());
+        }
         let Some(stdin) = guard.as_mut().and_then(|login| login.stdin.as_mut()) else {
             bail!("no sign-in is waiting for a code; start it again");
         };
@@ -2293,6 +2961,14 @@ impl Driver {
         let taken = self.login.lock().await.take();
         match taken {
             Some(mut login) => {
+                if login.pty.is_some()
+                    && let Some(session) = login
+                        .child
+                        .id()
+                        .and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
+                {
+                    super::terminal::kill_session(session);
+                }
                 let _ = login.child.kill().await;
                 true
             }
@@ -2388,6 +3064,114 @@ impl Driver {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
         plain.then(|| self.conversations().map(|dir| dir.join(conversation)))?
     }
+}
+
+/// The Antigravity CLI's settings for one start
+/// (`~/.gemini/antigravity-cli/settings.json`, keys from its reference):
+/// - `agentMode` pinned to `accept-edits`: headless runs otherwise start in
+///   `auto`, which wants the CLI's own terminal sandbox (user namespaces,
+///   which Docker's seccomp profile refuses); runs add
+///   `--dangerously-skip-permissions`, the unattended trust the other
+///   agents get, and the container is the sandbox;
+/// - `enableTerminalSandbox` off, for the same reason;
+/// - no tips and no feedback survey, and a colour scheme set, as the
+///   interface asks for one on its first start;
+/// - `trustedWorkspaces`: the home and the start's working folders;
+/// - with `key` (no Google sign-in stored), `modelProvider: "gemini"`: the
+///   Gemini API with the key in `GEMINI_API_KEY`.
+pub fn gemini_settings(key: bool, trusted: &[&Path]) -> serde_json::Value {
+    let mut trusted: Vec<String> = trusted.iter().map(|p| p.display().to_string()).collect();
+    trusted.dedup();
+    let mut settings = serde_json::json!({
+        "agentMode": "accept-edits",
+        "enableTerminalSandbox": false,
+        "showTips": false,
+        "showFeedbackSurvey": false,
+        "colorScheme": "terminal",
+        "trustedWorkspaces": trusted,
+    });
+    if key {
+        settings["modelProvider"] = "gemini".into();
+    }
+    settings
+}
+
+/// The Antigravity CLI's MCP configuration
+/// (`~/.gemini/config/mcp_config.json`): lore's server over Streamable
+/// HTTP, called with `token`.
+pub fn gemini_mcp_config(url: &str, token: &str) -> serde_json::Value {
+    serde_json::json!({
+        "mcpServers": { "lore": {
+            "url": url,
+            "headers": { "Authorization": format!("Bearer {token}") },
+        } }
+    })
+}
+
+/// The model ids in `agy models` output: `id<TAB>name` (or columns of
+/// spaces) per line after a "Fetching available models..." line.
+pub fn gemini_models(text: &str) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let (Some(id), Some(_name)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let plain = id.len() <= 100
+            && id.starts_with(|c: char| c.is_ascii_lowercase())
+            && id.contains('-')
+            && id.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '_')
+            });
+        if plain && !models.iter().any(|m| m == id) {
+            models.push(id.to_string());
+        }
+    }
+    models
+}
+
+/// The Google sign-in link the Antigravity CLI's interface shows, from its
+/// raw output: the target of its terminal hyperlink (OSC 8), which holds
+/// the whole link however the screen wraps it; else, in the plain text,
+/// the link joined from the lines it was wrapped over. Only a link to
+/// `accounts.google.com`.
+pub fn gemini_sign_in_url(raw: &str) -> Option<String> {
+    const START: &str = "https://accounts.google.com/";
+    // OSC 8: ESC ] 8 ; params ; URL (BEL | ESC \).
+    let mut rest = raw;
+    while let Some(at) = rest.find("\u{1b}]8;") {
+        rest = &rest[at + 4..];
+        let Some(semi) = rest.find(';') else { break };
+        let target = &rest[semi + 1..];
+        let end = target.find(['\u{7}', '\u{1b}']).unwrap_or(target.len());
+        let url = &target[..end];
+        if url.starts_with(START) && url.len() > START.len() && url.chars().all(url_char) {
+            return Some(url.to_string());
+        }
+    }
+    // Plain text: the link's first line and, when nothing follows it
+    // there, each next line that is all link characters (a wrapped piece),
+    // up to a blank line or one that is not.
+    let text = strip_ansi(raw);
+    let lines: Vec<&str> = text.lines().collect();
+    let first = lines.iter().rposition(|line| line.contains(START))?;
+    let tail = &lines[first][lines[first].find(START)?..];
+    let mut url: String = tail.chars().take_while(|c| url_char(*c)).collect();
+    if tail[url.len()..].trim().is_empty() {
+        for next in &lines[first + 1..] {
+            let piece = next.trim();
+            if piece.is_empty() || !piece.chars().all(url_char) {
+                break;
+            }
+            url.push_str(piece);
+        }
+    }
+    (url.len() > START.len()).then_some(url)
+}
+
+/// A character a URL may hold unescaped.
+fn url_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c)
 }
 
 /// Deletes the entries of `dir` not changed for `days`.
@@ -2520,6 +3304,20 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&temp);
     }
     written
+}
+
+/// The refresh token in the Antigravity CLI's token file, wherever its
+/// JSON keeps it (`refresh_token` or `refreshToken`, at the top or one
+/// level down).
+fn gemini_refresh_token(value: &serde_json::Value) -> Option<String> {
+    let direct = |value: &serde_json::Value| {
+        ["refresh_token", "refreshToken"]
+            .iter()
+            .find_map(|key| value[*key].as_str())
+            .filter(|token| !token.is_empty())
+            .map(str::to_string)
+    };
+    direct(value).or_else(|| value.as_object()?.values().find_map(direct))
 }
 
 /// Every string of at least 16 characters inside a JSON value.
@@ -3277,7 +4075,9 @@ esac
     fn codex_s_terminal_runs_without_its_own_sandbox() {
         let dir = temp("codex-term");
         let driver = fresh(&dir, Kind::Codex, "#!/bin/sh\n");
-        let home = driver.home_for(HomePurpose::Terminal { cli: true }).unwrap();
+        let home = driver
+            .home_for(HomePurpose::Terminal { cli: true })
+            .unwrap();
         let args = |mode| -> Vec<String> {
             driver
                 .terminal_command(mode, Some("gpt-5.5"), None, Path::new("/bin/sh"), &home)
@@ -3288,8 +4088,15 @@ esac
                 .collect()
         };
         let cli = args(TerminalMode::Cli);
-        assert!(cli.windows(2).any(|w| w == ["-s", "danger-full-access"]), "{cli:?}");
-        assert!(!args(TerminalMode::Shell).iter().any(|a| a == "danger-full-access"));
+        assert!(
+            cli.windows(2).any(|w| w == ["-s", "danger-full-access"]),
+            "{cli:?}"
+        );
+        assert!(
+            !args(TerminalMode::Shell)
+                .iter()
+                .any(|a| a == "danger-full-access")
+        );
         drop(home);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4358,6 +5165,298 @@ esac
             String::from_utf8_lossy(&identity.stdout).trim(),
             "deepseek-builtin@users.noreply.lore.invalid"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The interface's sign-in screen as `agy` 1.5.20 drew it on a
+    /// 1000-column terminal (example values in the link): the link is the
+    /// target of a terminal hyperlink, and the same text again.
+    const GEMINI_SCREEN: &str = "\u{1b}[?1049h\u{1b}[H\u{1b}[2J Welcome to the \u{1b}[38;5;69mAntigravity CLI\u{1b}[m. You are currently not signed in.\r\n\r\n Select login method:\r\n > 1. Google OAuth\r\n\u{1b}[4G2. Use a Google Cloud project\r\n\u{1b}[3A\u{1b}[J\u{1b}M \u{28f7}  Signing in...\u{1b}[K\u{1b}[8;2HYour browser should open automatically. If not:\u{1b}[K\r\n\r\n \u{1b}[34;4m\u{1b}]8;id=jk2aa8;https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=example.apps.googleusercontent.com&code_challenge=abc&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=xyz\u{7}https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=example.apps.googleusercontent.com&code_challenge=abc&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=xyz\u{1b}[m\u{1b}]8;;\u{7}\r\n\r\n If you aren't automatically redirected, paste the authorization code below:\r\n\r\n \u{1b}[37;7ma\u{1b}[38;5;240;27muthorization code...\u{1b}[m\r\n";
+
+    const GEMINI_LINK: &str = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=example.apps.googleusercontent.com&code_challenge=abc&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=xyz";
+
+    /// The sign-in link is read from the hyperlink, or joined from the
+    /// lines a narrow screen wrapped it over; nothing but a Google
+    /// accounts link is taken.
+    #[test]
+    fn the_antigravity_sign_in_link_is_read_from_its_screen() {
+        assert_eq!(
+            gemini_sign_in_url(GEMINI_SCREEN).as_deref(),
+            Some(GEMINI_LINK)
+        );
+        let (head, tail) = GEMINI_LINK.split_at(70);
+        let (middle, end) = tail.split_at(90);
+        let wrapped = format!(
+            "Authentication required. Please visit the URL to log in:\n  {head}\n  {middle}\n{end}   \n\nWaiting for authentication (timeout 60s)...\n"
+        );
+        assert_eq!(gemini_sign_in_url(&wrapped).as_deref(), Some(GEMINI_LINK));
+        let one_line = format!("visit {GEMINI_LINK}\nIf you aren't redirected, paste the code:\n");
+        assert_eq!(gemini_sign_in_url(&one_line).as_deref(), Some(GEMINI_LINK));
+        assert_eq!(
+            gemini_sign_in_url("\u{1b}]8;;https://evil.example/x\u{7}https://evil.example/x"),
+            None
+        );
+        assert_eq!(gemini_sign_in_url("no link"), None);
+    }
+
+    /// `agy models` lists `id<TAB>name`, or columns, after a line of its
+    /// own.
+    #[test]
+    fn the_antigravity_model_list_is_read() {
+        let listed = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-3.8-flash-medium        Gemini 3.8 Flash (Medium)\ngemini-pro-orchestrator   Orchestrator (Carbon)\n...\nError: something\n";
+        assert_eq!(
+            gemini_models(listed),
+            vec![
+                "gemini-4-neon-high",
+                "gemini-3.8-flash-medium",
+                "gemini-pro-orchestrator"
+            ]
+        );
+        assert!(gemini_models("Authentication required. Please visit the URL").is_empty());
+        assert!(GEMINI_MODELS.contains(&GEMINI_DEFAULT_MODEL));
+    }
+
+    /// The settings pin the mode and turn the CLI's own sandbox off, trust
+    /// the given folders, and name the Gemini API only for the key; the MCP
+    /// configuration names lore with the bearer token.
+    #[test]
+    fn the_antigravity_settings_and_mcp_configuration() {
+        let google = gemini_settings(
+            false,
+            &[Path::new("/work/.homes/h-1"), Path::new("/work/r1/repo")],
+        );
+        assert_eq!(google["agentMode"], "accept-edits");
+        assert_eq!(google["enableTerminalSandbox"], false);
+        assert_eq!(
+            google["trustedWorkspaces"],
+            serde_json::json!(["/work/.homes/h-1", "/work/r1/repo"])
+        );
+        assert!(google.get("modelProvider").is_none());
+        assert_eq!(gemini_settings(true, &[])["modelProvider"], "gemini");
+        let mcp = gemini_mcp_config("http://lore:8081/mcp", "lore_run_x");
+        assert_eq!(
+            mcp,
+            serde_json::json!({ "mcpServers": { "lore": {
+                "url": "http://lore:8081/mcp",
+                "headers": { "Authorization": "Bearer lore_run_x" },
+            } } })
+        );
+    }
+
+    /// The Google sign-in comes first: its two files go into every home and
+    /// the Gemini API key does not reach the CLI; with the key alone the
+    /// settings name the Gemini API and the key is given. Without either,
+    /// starts are refused. Status names the method in use, and sign-out
+    /// removes both.
+    #[tokio::test]
+    async fn the_gemini_agent_prefers_the_google_sign_in_to_its_key() {
+        let dir = temp("gemini-methods");
+        let driver = fresh(
+            &dir,
+            Kind::Gemini,
+            "#!/bin/sh\ncase \"$1\" in --version) echo 1.5.20 ;; models) echo 'Fetching available models...'; printf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\n' ;; *) echo \"key=${GEMINI_API_KEY:-none} update=$AGY_CLI_DISABLE_AUTO_UPDATE rg=$ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP\"; cat \"$HOME/.gemini/antigravity-cli/settings.json\" ;; esac\n",
+        );
+        assert_eq!(driver.gemini_ready(), Err(GEMINI_NOT_SIGNED_IN.to_string()));
+        let FromRunner::Status {
+            signed_in, detail, ..
+        } = driver.status(None).await
+        else {
+            panic!()
+        };
+        assert!(!signed_in && detail == GEMINI_NOT_SIGNED_IN);
+        assert_eq!(driver.models().await.1, "fallback");
+        let key = Secret::new("AIza-fake-gemini-key-0000000"); // lore:allow-secret (fake test value)
+        driver
+            .set_credential(CredentialKind::ApiKey, &key)
+            .await
+            .unwrap();
+        let output = driver.run(&["x"], None).await.unwrap();
+        assert!(output.text.contains("key=[redacted]"), "{}", output.text);
+        assert!(output.text.contains("update=1 rg=true"), "{}", output.text);
+        assert!(
+            output.text.contains("\"modelProvider\": \"gemini\""),
+            "{}",
+            output.text
+        );
+        let FromRunner::Status {
+            signed_in,
+            method,
+            default_model,
+            ..
+        } = driver.status(None).await
+        else {
+            panic!()
+        };
+        assert!(signed_in);
+        assert_eq!(method.as_deref(), Some("Gemini API key"));
+        assert_eq!(default_model, None);
+        assert_eq!(
+            driver.models().await,
+            (vec!["gemini-4-neon-high".to_string()], "cli")
+        );
+        // A Google sign-in made in a terminal is stored, and comes first.
+        let home = driver
+            .home_for(HomePurpose::Terminal { cli: true })
+            .unwrap();
+        write_private(
+            &home.path().join(GEMINI_TOKEN_FILE),
+            br#"{"access_token":"owner-access-000000000","refresh_token":"owner-refresh-00000000"}"#, // lore:allow-secret (fake test value)
+        )
+        .unwrap();
+        write_private(&home.path().join(GEMINI_SCOPE_FILE), b"scope-record").unwrap();
+        assert!(driver.harvest(&home, Source::Owner).unwrap());
+        drop(home);
+        let output = driver.run(&["x"], None).await.unwrap();
+        assert!(output.text.contains("key=none"), "{}", output.text);
+        assert!(!output.text.contains("modelProvider"), "{}", output.text);
+        let home = driver.home().unwrap();
+        assert_eq!(
+            std::fs::read(home.path().join(GEMINI_SCOPE_FILE)).unwrap(),
+            b"scope-record"
+        );
+        drop(home);
+        let FromRunner::Status {
+            signed_in,
+            method,
+            detail,
+            default_model,
+            ..
+        } = driver.status(None).await
+        else {
+            panic!()
+        };
+        assert!(signed_in);
+        assert_eq!(method.as_deref(), Some("Google sign-in"));
+        assert!(
+            detail.contains("a Gemini API key is stored too"),
+            "{detail}"
+        );
+        assert_eq!(default_model.as_deref(), Some(GEMINI_DEFAULT_MODEL));
+        // The token never shows in what the CLI prints.
+        assert_eq!(
+            driver.redact("t owner-refresh-00000000 owner-access-000000000"),
+            "t [redacted] [redacted]"
+        );
+        assert_eq!(driver.logout().await.unwrap(), "signed out");
+        assert!(!dir.join("state/gemini-oauth-token").exists());
+        assert!(!dir.join("state/gemini-user-scope").exists());
+        assert!(driver.gemini_ready().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The clean renewal takes back only a token that keeps the stored
+    /// refresh token; the owner's sign-in may be any account.
+    #[test]
+    fn a_renewed_google_sign_in_must_keep_its_refresh_token() {
+        let dir = temp("gemini-renew");
+        let driver = fresh(&dir, Kind::Gemini, "#!/bin/sh\n");
+        let stored = dir.join("state/gemini-oauth-token");
+        let put = |bytes: &[u8]| {
+            let home = driver.home().unwrap();
+            write_private(&home.path().join(GEMINI_TOKEN_FILE), bytes).unwrap();
+            home
+        };
+        // Nothing stored yet: a clean check takes nothing.
+        let home = put(br#"{"refresh_token":"first-refresh-token-0001"}"#); // lore:allow-secret (fake test value)
+        assert!(!driver.harvest(&home, Source::Clean).unwrap());
+        assert!(driver.harvest(&home, Source::Owner).unwrap());
+        let renewed =
+            br#"{"access_token":"new-access-00000001","refresh_token":"first-refresh-token-0001"}"#; // lore:allow-secret (fake test value)
+        assert!(driver.harvest(&put(renewed), Source::Clean).unwrap());
+        assert_eq!(std::fs::read(&stored).unwrap(), renewed);
+        let other =
+            br#"{"access_token":"x-access-00000001","refresh_token":"other-refresh-token-0001"}"#; // lore:allow-secret (fake test value)
+        assert!(!driver.harvest(&put(other), Source::Clean).unwrap());
+        assert!(
+            !driver
+                .harvest(&put(b"not json at all"), Source::Clean)
+                .unwrap()
+        );
+        assert!(!driver.harvest(&put(b"  \n"), Source::Owner).unwrap());
+        assert_eq!(std::fs::read(&stored).unwrap(), renewed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Google sign-in, driven on a pseudo-terminal as `agy` shows it:
+    /// the menu is answered with Enter, the link is sent to the page, the
+    /// code is typed, and once the token file is written the interface is
+    /// ended and both files are stored.
+    #[tokio::test]
+    async fn the_google_sign_in_is_driven_in_the_antigravity_interface() {
+        let dir = temp("gemini-login");
+        let screen = GEMINI_SCREEN.replace('\'', "'\\''");
+        let menu_end = screen.find(" \u{28f7}").unwrap();
+        let body = format!(
+            "#!/bin/sh\n\
+             [ -e \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ] && {{ echo signed-in-already; exit 3; }}\n\
+             printf '%s' '{}'\n\
+             read choice\n\
+             printf '%s' '{}'\n\
+             read code\n\
+             if [ \"$code\" = good-code ]; then\n\
+               mkdir -p \"$HOME/.gemini/antigravity-cli\" \"$HOME/.config/antigravity\"\n\
+               printf '{{\"refresh_token\":\"made-refresh-0000000001\"}}' > \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\n\
+               printf 'scope' > \"$HOME/.config/antigravity/credential-user-scope\"\n\
+               echo 'Choose a colour scheme'\n\
+             else echo 'Error: invalid code'; fi\n\
+             sleep 60\n",
+            &screen[..menu_end],
+            &screen[menu_end..],
+        );
+        let driver = Arc::new(fresh(&dir, Kind::Gemini, &body));
+        // A stored sign-in does not go into the sign-in's home.
+        write_private(
+            &dir.join("state/gemini-oauth-token"),
+            b"{\"refresh_token\":\"old-refresh-000000001\"}",
+        )
+        .unwrap(); // lore:allow-secret (fake test value)
+        let (tx, mut rx) = mpsc::channel(16);
+        driver
+            .login_start(7, LoginMethod::Interactive, tx)
+            .await
+            .unwrap();
+        async fn next(rx: &mut mpsc::Receiver<FromRunner>) -> FromRunner {
+            tokio::time::timeout(Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the sign-in said nothing in time")
+                .expect("the channel closed")
+        }
+        let FromRunner::LoginPrompt {
+            id,
+            url,
+            needs_code,
+            ..
+        } = next(&mut rx).await
+        else {
+            panic!("no prompt")
+        };
+        assert_eq!(
+            (id, url.as_deref(), needs_code),
+            (7, Some(GEMINI_LINK), true)
+        );
+        driver.login_code(&Secret::new("good-code")).await.unwrap();
+        let FromRunner::LoginDone { ok, message, .. } = next(&mut rx).await else {
+            panic!("no end")
+        };
+        assert!(ok, "{message}");
+        assert!(matches!(
+            next(&mut rx).await,
+            FromRunner::Status {
+                signed_in: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            std::fs::read(dir.join("state/gemini-oauth-token")).unwrap(),
+            br#"{"refresh_token":"made-refresh-0000000001"}"# // lore:allow-secret (fake test value)
+        );
+        assert_eq!(
+            std::fs::read(dir.join("state/gemini-user-scope")).unwrap(),
+            b"scope"
+        );
+        // The container is free again, and the interface is gone.
+        driver.occupancy().start_run().unwrap();
+        driver.occupancy().end_run();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
