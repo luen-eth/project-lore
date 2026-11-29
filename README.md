@@ -1646,6 +1646,8 @@ Every admin route is mapped to exactly one access level in a table in
 | `PUT` | `/admin/api/builtin/{name}` (model, enabled, available, daily cap, active hours) | `agents` |
 | `POST` | `/admin/api/builtin/{name}/refresh`, `/login`, `/login/code`, `/login/cancel`, `/credential`, `/logout` | `agents` |
 | `GET` | `/admin/api/builtin/{name}/terminal` (WebSocket; `Origin` must be the page's own) | `agents` |
+| `GET`, `POST` | `/admin/api/ai-status`, `/admin/api/ai-status/refresh` (AI Status: the agents' usage limits; the refresh is JSON only and bounded per agent) | signed in |
+| `GET`, `POST` | `/admin/api/ai-status`, `/admin/api/ai-status/refresh` (AI Status: the agents' usage limits; the refresh is JSON only) | signed in |
 | `GET` | `/admin/terminal`, `/admin/terminal.js`, `/admin/terminal.css`, `/admin/vendor/xterm-6.0.0/{xterm.js,xterm.css,LICENSE}`, `/admin/vendor/addon-fit-0.11.0/{addon-fit.js,LICENSE}` | nothing |
 | `GET` | `/admin/api/projects/aliases` | signed in |
 | `GET`, `POST` | `/admin/api/projects/rename` (the preview with the row counts; the rename) | `write` |
@@ -3116,6 +3118,56 @@ allowlist (not the sessions, the events or the open-internet switch).
   closes connections arriving there, as on the agent networks).
 - *Agents against each other*: one holder at a time; the owner sees who holds it
   and can release it.
+
+### AI Status: the accounts' usage limits
+
+The admin page's **AI Status** view (in the top bar; under *More* on a phone) shows,
+for each built-in agent, how much of its account's usage limits is used: one bar per
+window (5 hours, weekly, monthly, …) with the percentage, coloured green, amber and red
+as it fills, and when it resets ("resets in 2h 14m (14:30)"), the plan or account kind,
+credit balances, when it was read, and a Refresh button. An agent that is offline or
+not signed in says so instead.
+
+**Where the numbers come from.** lore asks each agent's runner (`limits`, a message of
+the runner link); the runner reads them **inside the agent's container**, with the
+sign-in stored there, and answers only numbers and short words. The stored credential
+never reaches lore, the browser, the logs or an API answer. Every request goes through
+the container's egress proxy (`HTTPS_PROXY`, hosts already on each agent's list), has
+short timeouts and a capped answer; every CLI process is short-lived, in a fresh home
+with an empty working directory, and killed with its children when done.
+
+| Agent | Sign-in | What is read |
+| --- | --- | --- |
+| Claude Code | claude.ai sign-in | `GET https://api.anthropic.com/api/oauth/usage` (`anthropic-beta: oauth-2025-04-20`) with the stored access token: the 5-hour and weekly windows (and weekly Opus/Sonnet, extra usage, when the plan has them). The token is only read, never refreshed: an expired one waits for Claude Code's next run. |
+| Claude Code | setup token | Nothing: a setup token may only run models. The card says "limits unavailable for this sign-in type". |
+| Codex | ChatGPT sign-in | The CLI's own app server (`codex app-server`, JSON-RPC `initialize` then `account/rateLimits/read`) while the container is idle and the stored token was refreshed less than seven days ago (Codex refreshes an older one when it loads it, which would rotate the stored refresh token in a home that is thrown away); otherwise `GET https://chatgpt.com/backend-api/wham/usage` with the stored access token. Windows are named by their length (300 minutes is 5h, 10080 weekly, 43200 monthly). |
+| Codex | API key | Nothing: "API key: no quota API". |
+| opencode | OpenCode Go key | `GET https://opencode.ai/zen/go/v1/usage` (the path opencode 2.3.2 itself asks; `/inference/go/v1/usage` if that is not found): the rolling, weekly and monthly windows. |
+| opencode | DeepSeek key | `GET https://api.deepseek.com/user/balance`: the balance per currency. Other providers' keys have no quota API. |
+| Antigravity CLI | Google sign-in | The CLI itself, `agy --output-format json --print-timeout 90s --print=/usage` (slash commands on, unlike runs), only while the container is idle. Its JSON is read defensively; when it has another shape the CLI's text is shown as text (stripped of control characters and secrets, capped at 4,000 characters). |
+| Antigravity CLI | Gemini API key | Nothing: "API key: no quota API". |
+
+**Gemini and Google's terms.** lore never calls Google's internal quota API itself:
+third-party use of that API may breach Google's terms of service. It asks the
+Antigravity CLI, Google's own client, to print its `/usage`, as a person would in the
+CLI.
+
+**How often.** lore keeps the latest reading of each agent in memory. It asks an agent
+when the page's Refresh is pressed, or when the page is open and the last reading is
+older than 15 minutes (the open page polls every minute, every few seconds while a
+reading runs); nothing is read while no page is open. Either way an agent is asked at
+most once every 5 minutes, one request at a time. The runner itself answers its last
+reading for a minute, leaves a provider that answered HTTP 429 alone for 15 minutes,
+and while a run, a terminal or a sign-in holds the container it starts no CLI process
+and answers its last reading instead. What a runner answers is checked again in lore
+(lore's own name for the agent, a known account kind, percentages from 0 to 100,
+bounded texts), and the page puts every text in as text, never as HTML.
+
+**Who sees it.** Every signed-in user, the viewer too: `GET /admin/api/ai-status` and
+`POST /admin/api/ai-status/refresh` (JSON only, same origin) answer percentages, reset
+times, plans and balances, never a credential or an account id. A refresh is bounded by
+the same interval whoever asks. A runner older than this lore does not know `limits`:
+its card says the container did not answer in time until its image is rebuilt.
 
 ### Models and settings
 
