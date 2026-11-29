@@ -8098,7 +8098,7 @@ mod tests {
         let response = http
             .post(format!("{base}/admin/api/restore/full"))
             .header(header::COOKIE, &cookie)
-            .header(header::ORIGIN, "https://other.luen.casa")
+            .header(header::ORIGIN, "https://other.owner.example")
             .header("sec-fetch-site", "same-site")
             .body("not a database")
             .send()

@@ -884,7 +884,7 @@ mod tests {
     #[test]
     fn owner_patterns_are_validated() {
         assert_eq!(validate_pattern(" Example.COM. ").unwrap(), "example.com");
-        assert_eq!(validate_pattern(".luen.casa").unwrap(), ".luen.casa");
+        assert_eq!(validate_pattern(".owner.example").unwrap(), ".owner.example");
         assert!(validate_pattern("*-1-2-3-4.sslip.io").is_ok());
         for bad in [
             "",
@@ -912,10 +912,10 @@ mod tests {
         lan.private_cidr = Some(cidr("192.168.5.0/24"));
         lan.ports = vec![3000];
         Policy {
-            allow: vec![entry(".luen.casa"), sslip, lan, entry("example.com")],
+            allow: vec![entry(".owner.example"), sslip, lan, entry("example.com")],
             deny: vec![
-                ("data.luen.casa".into(), "it is lore".into()),
-                ("control.luen.casa".into(), "it is the Dokploy panel".into()),
+                ("lore.owner.example".into(), "it is lore".into()),
+                ("panel.owner.example".into(), "it is the Dokploy panel".into()),
             ],
             never: vec![
                 cidr("172.31.250.0/28"),
@@ -931,13 +931,13 @@ mod tests {
     #[test]
     fn the_deny_list_beats_the_allowlist() {
         let p = policy();
-        assert!(p.check_name("app.luen.casa", 443).is_ok());
+        assert!(p.check_name("app.owner.example", 443).is_ok());
         assert!(matches!(
-            p.check_name("DATA.luen.casa.", 443),
+            p.check_name("LORE.owner.example.", 443),
             Err(Refusal::Never { .. })
         ));
         assert!(matches!(
-            p.check_name("control.luen.casa", 80),
+            p.check_name("panel.owner.example", 80),
             Err(Refusal::Never { .. })
         ));
         assert!(matches!(

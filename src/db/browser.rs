@@ -549,17 +549,17 @@ mod tests {
         let db = db();
         let entry = db
             .add_browser_allow(&NewBrowserAllow {
-                pattern: ".luen.casa".into(),
+                pattern: ".owner.example".into(),
                 ports: "80,443".into(),
                 added_by: "admin".into(),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(entry.pattern, ".luen.casa");
+        assert_eq!(entry.pattern, ".owner.example");
         // The pattern is unique, whatever its case.
         assert!(
             db.add_browser_allow(&NewBrowserAllow {
-                pattern: ".LUEN.casa".into(),
+                pattern: ".OWNER.example".into(),
                 ports: "80".into(),
                 added_by: "admin".into(),
                 ..Default::default()
@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(db.browser_allow().unwrap().len(), 1);
         assert_eq!(
             db.remove_browser_allow(entry.id).unwrap().unwrap().pattern,
-            ".luen.casa"
+            ".owner.example"
         );
         assert!(db.remove_browser_allow(entry.id).unwrap().is_none());
 

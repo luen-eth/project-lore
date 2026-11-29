@@ -9,7 +9,7 @@ fn db(name: &str) -> Db {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = Db::open(&dir.join("lore.db")).unwrap();
-    for pattern in ["app.test", ".luen.casa"] {
+    for pattern in ["app.test", ".owner.example"] {
         db.add_browser_allow(&NewBrowserAllow {
             pattern: pattern.into(),
             ports: "80,443".into(),
@@ -29,7 +29,7 @@ fn config(url: &str) -> BrowserConfig {
         subnet: None,
         idle: Duration::from_secs(300),
         max: Duration::from_secs(3600),
-        extra_deny: vec!["admin.luen.casa".into()],
+        extra_deny: vec!["admin.owner.example".into()],
         log_days: 0,
         open_internet_forbidden: false,
         watch_every: Duration::from_millis(100),
@@ -103,7 +103,7 @@ async fn browser(name: &str) -> (Arc<Browser>, fake::Fake) {
         config(&fake.url),
         Events::new(),
         Vec::new(),
-        vec!["data.luen.casa".into()],
+        vec!["lore.owner.example".into()],
     );
     browser.start_background().await.unwrap();
     (browser, fake)
@@ -126,17 +126,17 @@ fn urls_are_checked_before_anything_opens() {
         config("ws://127.0.0.1:1/host"),
         Events::new(),
         Vec::new(),
-        vec!["data.luen.casa".into()],
+        vec!["lore.owner.example".into()],
     );
     assert!(browser.check_url("https://app.test/x?y=1").is_ok());
-    assert!(browser.check_url("http://shop.luen.casa/").is_ok());
+    assert!(browser.check_url("http://shop.owner.example/").is_ok());
     for (url, says) in [
         ("file:///etc/passwd", "only http and https"),
         ("chrome://version", "only http and https"),
         ("javascript:alert(1)", "only http and https"),
         ("https://example.org/", "not on the browser's allowlist"),
-        ("https://data.luen.casa/admin", "never allowed (it is lore)"),
-        ("https://admin.luen.casa/", "never allowed"),
+        ("https://lore.owner.example/admin", "never allowed (it is lore)"),
+        ("https://admin.owner.example/", "never allowed"),
         ("http://10.0.0.1/", "is an address"),
         ("http://172.31.250.66:8081/", "is an address"),
         ("http://[::1]/", "is an address"),
@@ -148,10 +148,10 @@ fn urls_are_checked_before_anything_opens() {
         assert!(error.contains(says), "{url}: {error}");
     }
     // The admin page's own host joins the deny list.
-    browser.note_own_host("lore.luen.casa:443");
+    browser.note_own_host("lore.owner.example:443");
     assert!(
         browser
-            .check_url("https://lore.luen.casa/")
+            .check_url("https://lore.owner.example/")
             .unwrap_err()
             .contains("it is lore")
     );
@@ -362,7 +362,7 @@ async fn the_owner_takes_control_and_agent_actions_wait() {
             .owner_input(
                 "luis",
                 OwnerInput::Nav {
-                    url: "https://data.luen.casa/".into()
+                    url: "https://lore.owner.example/".into()
                 }
             )
             .await
@@ -585,7 +585,7 @@ fn review_backup_import_validates_the_allowlist() {
         config("ws://127.0.0.1:1/host"),
         Events::new(),
         Vec::new(),
-        vec!["data.luen.casa".into()],
+        vec!["lore.owner.example".into()],
     );
     assert!(browser.check_url("https://evil.com/").is_err());
     let before = db.browser_allow().unwrap().len();

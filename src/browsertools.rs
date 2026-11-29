@@ -527,7 +527,7 @@ mod tests {
             },
             Events::new(),
             Vec::new(),
-            vec!["data.luen.casa".into()],
+            vec!["lore.owner.example".into()],
         );
         (lore.with_browser(browser), Some(fake))
     }
@@ -680,7 +680,7 @@ mod tests {
             .browser_open_tool(
                 &parts,
                 serde_json::from_value(
-                    json!({"session_id": session, "url": "https://data.luen.casa/"}),
+                    json!({"session_id": session, "url": "https://lore.owner.example/"}),
                 )
                 .unwrap(),
             )
@@ -854,7 +854,7 @@ mod tests {
         assert!(text.contains("URL: https://news.example.org/"), "{text}");
         assert!(text.contains("open-internet mode"), "{text}");
         let denied = lore
-            .browser_open_tool(&parts, url(&session, "https://data.luen.casa/"))
+            .browser_open_tool(&parts, url(&session, "https://lore.owner.example/"))
             .await
             .unwrap_err();
         assert!(denied.contains("never allowed"), "{denied}");

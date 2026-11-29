@@ -1799,7 +1799,7 @@ moves this one to a new token. `Admin::require_fresh` is the one check, for late
 features too.
 
 **Per host.** A passkey is bound to the host name lore was reached at when it was
-made (the relying-party id, e.g. `data.luen.casa`); it is offered and accepted only
+made (the relying-party id, e.g. `lore.owner.example`); it is offered and accepted only
 there, and the Security list marks others *for another host*. Passkeys need a host
 the request names acceptably (`LORE_ALLOWED_HOSTS` when set) and, behind a proxy,
 `LORE_TRUST_PROXY` for `X-Forwarded-Proto: https`. Set `LORE_WEBAUTHN_RP_ID` to a
@@ -2894,8 +2894,8 @@ the ones that fail, and touches the allowlist only for an importer with `agents`
   literals and names whose last label is all digits (`0177.0.0.1`), and any address that is loopback, link-local (cloud metadata at
   `169.254.169.254`), unspecified or multicast, lore's own addresses, the agent
   networks or the browser network. A private address is reached only through an
-  entry's private range. So `.luen.casa` opens the owner's sites while
-  `data.luen.casa` (lore) and `control.luen.casa` (Dokploy) stay closed.
+  entry's private range. So `.owner.example` opens the owner's sites while
+  `lore.owner.example` (lore) and `panel.owner.example` (Dokploy) stay closed.
 - Only `http` and `https` URLs open (`file:`, `chrome:`, `javascript:` and `data:`
   pages are refused by lore before navigation and again for every request the page
   makes); downloads are denied and file pickers refused.

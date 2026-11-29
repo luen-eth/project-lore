@@ -631,7 +631,7 @@ mod tests {
             },
             crate::events::Events::new(),
             Vec::new(),
-            vec!["data.luen.casa".into()],
+            vec!["lore.owner.example".into()],
         );
         let admin = Admin::new(
             db.clone(),
@@ -746,7 +746,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|d| d["pattern"] == "data.luen.casa")
+                .any(|d| d["pattern"] == "lore.owner.example")
         );
         let add = |cookie: &str, body: serde_json::Value| {
             http.post(format!("{base}/admin/api/browser/allow"))
@@ -765,7 +765,7 @@ mod tests {
             json!({"pattern": "*"}),
             json!({"pattern": ".com"}),
             json!({"pattern": "1.2.3.4"}),
-            json!({"pattern": "data.luen.casa"}),
+            json!({"pattern": "lore.owner.example"}),
             json!({"pattern": "x.test", "private_cidr": "8.8.8.0/24"}),
             json!({"pattern": "x.test", "private_cidr": "127.0.0.0/8"}),
             json!({"pattern": "x.test", "resolve_cidr": "10.0.0.0/8"}),
@@ -954,7 +954,7 @@ mod tests {
         assert!(browser.open_internet());
         assert!(browser.check_url("https://news.example.org/").is_ok());
         // Lore's own hosts stay refused, and so do other ports.
-        assert!(browser.check_url("https://data.luen.casa/").is_err());
+        assert!(browser.check_url("https://lore.owner.example/").is_err());
         assert!(browser.check_url("http://news.example.org:22/").is_err());
         assert!(browser.check_url("http://10.0.0.1/").is_err());
         let seen: serde_json::Value = state(&writer).await.unwrap().json().await.unwrap();
