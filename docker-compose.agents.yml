@@ -37,10 +37,13 @@ x-agent: &agent
   read_only: true
   tmpfs:
     - &tmpfs-tmp /tmp:size=512m,mode=1777,nosuid,nodev,noexec
-    # Set LORE_AGENT_WORK_EXEC=exec if the agents must run programs they
-    # build in a checkout (compiled tests); scripts run through an
+    # exec: the agents build and run what they build in a checkout (cargo's
+    # build scripts and tests, native npm and pip packages). Set
+    # LORE_AGENT_WORK_EXEC=noexec to refuse that; scripts run through an
     # interpreter (`sh x.sh`, `python x.py`, `node x.js`) work either way.
-    - &tmpfs-work /work:size=${LORE_AGENT_WORK_SIZE:-2g},mode=0711,nosuid,nodev,${LORE_AGENT_WORK_EXEC:-noexec}
+    # A Rust build needs room: raise LORE_AGENT_WORK_SIZE (and
+    # LORE_AGENT_MEMORY, which the tmpfs counts against) for large projects.
+    - &tmpfs-work /work:size=${LORE_AGENT_WORK_SIZE:-2g},mode=0711,nosuid,nodev,${LORE_AGENT_WORK_EXEC:-exec}
   cpus: ${LORE_AGENT_CPUS:-2}
   mem_limit: ${LORE_AGENT_MEMORY:-4g}
   pids_limit: 512
@@ -122,14 +125,23 @@ services:
       # gets only its own network's hosts, and a client in none of these
       # subnets is refused (LORE_PROXY_ALLOW then applies to nobody). The
       # host lists can be replaced with LORE_PROXY_HOSTS_<AGENT>.
-      LORE_PROXY_ALLOW_CLAUDE: ${LORE_AGENT_SUBNET_CLAUDE:-172.31.250.0/28} ${LORE_PROXY_HOSTS_CLAUDE:-api.anthropic.com,claude.ai,console.anthropic.com,platform.claude.com}
-      LORE_PROXY_ALLOW_CODEX: ${LORE_AGENT_SUBNET_CODEX:-172.31.250.16/28} ${LORE_PROXY_HOSTS_CODEX:-api.openai.com,auth.openai.com,chatgpt.com}
-      LORE_PROXY_ALLOW_DEEPSEEK: ${LORE_AGENT_SUBNET_DEEPSEEK:-172.31.250.32/28} ${LORE_PROXY_HOSTS_DEEPSEEK:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com}
-      LORE_PROXY_ALLOW_OPENCODE: ${LORE_AGENT_SUBNET_OPENCODE:-172.31.250.48/28} ${LORE_PROXY_HOSTS_OPENCODE:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com}
+      #
+      # Every agent also gets the package registries it builds with
+      # (LORE_PROXY_DEV_HOSTS): Rust (crates.io, its index and downloads,
+      # static.rust-lang.org, cdn.pyke.io for the ONNX runtime lore's
+      # embeddings link), npm, PyPI, Node releases for nvm (nodejs.org) and
+      # Go modules (proxy.golang.org, sum.golang.org). Replace the list with
+      # LORE_PROXY_DEV_HOSTS=<hosts>, or set it empty to allow none. The
+      # default is repeated on each line below: compose has no variables of
+      # its own.
+      LORE_PROXY_ALLOW_CLAUDE: ${LORE_AGENT_SUBNET_CLAUDE:-172.31.250.0/28} ${LORE_PROXY_HOSTS_CLAUDE:-api.anthropic.com,claude.ai,console.anthropic.com,platform.claude.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org}
+      LORE_PROXY_ALLOW_CODEX: ${LORE_AGENT_SUBNET_CODEX:-172.31.250.16/28} ${LORE_PROXY_HOSTS_CODEX:-api.openai.com,auth.openai.com,chatgpt.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org}
+      LORE_PROXY_ALLOW_DEEPSEEK: ${LORE_AGENT_SUBNET_DEEPSEEK:-172.31.250.32/28} ${LORE_PROXY_HOSTS_DEEPSEEK:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org}
+      LORE_PROXY_ALLOW_OPENCODE: ${LORE_AGENT_SUBNET_OPENCODE:-172.31.250.48/28} ${LORE_PROXY_HOSTS_OPENCODE:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org}
       # The Antigravity CLI's backend, Google's token refresh and the
       # Gemini API (for an API key); not its auto-updater, not
       # www.googleapis.com (Drive, Cloud Storage: a place to send data to).
-      LORE_PROXY_ALLOW_GEMINI: ${LORE_AGENT_SUBNET_GEMINI:-172.31.250.80/28} ${LORE_PROXY_HOSTS_GEMINI:-daily-cloudcode-pa.googleapis.com,aicode.googleapis.com,www.googleapis.com,play.googleapis.com,www.gstatic.com,oauth2.googleapis.com,generativelanguage.googleapis.com}
+      LORE_PROXY_ALLOW_GEMINI: ${LORE_AGENT_SUBNET_GEMINI:-172.31.250.80/28} ${LORE_PROXY_HOSTS_GEMINI:-daily-cloudcode-pa.googleapis.com,aicode.googleapis.com,www.googleapis.com,play.googleapis.com,www.gstatic.com,oauth2.googleapis.com,generativelanguage.googleapis.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org}
     healthcheck:
       disable: true
     read_only: true

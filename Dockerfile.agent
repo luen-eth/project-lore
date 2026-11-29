@@ -124,6 +124,50 @@ RUN PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin \
        "graphifyy[solidity,sql]==${GRAPHIFY_VERSION}" \
     && rm -rf /root/.cache /tmp/graphify-constraints.txt
 
+# Development tools, so an agent can build and test what it works on:
+# - a C toolchain (Rust links with it, and native npm and pip packages
+#   compile with it);
+# - Python 3 (Debian's) with its headers, venv and pip;
+# - Go (Debian's golang-go); GOPATH and the build cache live in the
+#   agent's fresh home (~/go, ~/.cache);
+# - the Rust toolchain of the build stage above (the same pinned image:
+#   rustc and cargo of the version lore itself is built with). Only the
+#   toolchain is copied, not rustup: its binaries are linked onto PATH, so
+#   they need no RUSTUP_HOME (the runner clears the environment), and cargo
+#   keeps its registry in the agent's fresh home (~/.cargo);
+# - nvm, pinned by its release tag, in /opt/nvm; bash loads it with
+#   NVM_DIR=~/.nvm, so the Node versions an agent installs go into its
+#   home. Node and npm of the base image stay the default.
+# The registries and downloads are reached through the egress proxy
+# (LORE_PROXY_DEV_HOSTS in docker-compose.agents.yml).
+ARG NVM_VERSION=0.40.3
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential pkg-config \
+       python3-dev python3-venv python3-pip golang-go \
+    && rm -rf /var/lib/apt/lists/* \
+    && go version
+COPY --from=build /usr/local/rustup/toolchains /opt/rust/toolchains
+RUN set -eu; \
+    set -- /opt/rust/toolchains/*/; \
+    if [ "$#" -ne 1 ] || [ ! -x "${1}bin/cargo" ]; then \
+      echo "expected exactly one Rust toolchain with cargo in /opt/rust/toolchains" >&2; exit 1; \
+    fi; \
+    for tool in "${1}"bin/*; do ln -s "$tool" /usr/local/bin/; done; \
+    rustc --version; cargo --version
+RUN mkdir -p /opt/nvm \
+    && curl -fsSL --proto '=https' "https://github.com/nvm-sh/nvm/archive/refs/tags/v${NVM_VERSION}.tar.gz" \
+       | tar -xz -C /opt/nvm --strip-components=1 \
+    && test -s /opt/nvm/nvm.sh
+COPY <<'EOF' /etc/profile.d/nvm.sh
+# nvm for every bash, with the Node versions in the user's own home.
+export NVM_DIR="${HOME}/.nvm"
+[ -d "$NVM_DIR" ] || mkdir -p "$NVM_DIR" 2>/dev/null || true
+[ -s /opt/nvm/nvm.sh ] && . /opt/nvm/nvm.sh --no-use
+[ -s /opt/nvm/bash_completion ] && . /opt/nvm/bash_completion
+EOF
+# Login shells read /etc/profile.d; interactive ones /etc/bash.bashrc.
+RUN echo '[ -s /etc/profile.d/nvm.sh ] && . /etc/profile.d/nvm.sh' >> /etc/bash.bashrc
+
 # The node image's own user has uid 1000; the agent gets its own. Its
 # "home" in the image is never used: every CLI command gets a fresh one.
 RUN useradd --uid 10002 --user-group --no-create-home --home-dir /nonexistent \

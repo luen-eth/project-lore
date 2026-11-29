@@ -5052,7 +5052,11 @@ esac
             .split("LORE_PROXY_HOSTS_GEMINI:-")
             .nth(1)
             .unwrap()
-            .trim_end_matches('}')
+            // Its own list ends at the first `}`; the shared development
+            // hosts (LORE_PROXY_DEV_HOSTS) follow it.
+            .split('}')
+            .next()
+            .unwrap()
             .split(',')
             .collect();
         assert_eq!(
