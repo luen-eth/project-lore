@@ -136,7 +136,7 @@
   function graphStyle() {
     const asked = new URLSearchParams(location.search).get("graph");
     if (asked === "2d" || asked === "3d") return "engine";
-    return store.get(STYLE_KEY) === "engine" ? "engine" : "galaxy";
+    return store.get(STYLE_KEY) === "galaxy" ? "galaxy" : "engine";
   }
 
   /* Swaps the global graph between the galaxy and the engine, carrying

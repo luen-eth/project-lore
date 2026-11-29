@@ -18,13 +18,16 @@ const KIND_RADIUS = { update: 3.4, decision: 4.6, bug: 3.9, note: 3.1, todo: 3.4
    between memories shows, across projects too, whatever its length
    (lengthFade: true brings back the older look, where links between
    projects faded out with their length). Tune here. */
+/* The classic network look (the owner's choice, 2026-11-29: "do not move
+   away from it"): links in their project's colour, 0.2 + 0.4 × similarity
+   between memories, hubs 0.16, agents 0.1, under the nodes' glow. */
 const LINK_VISIBILITY = {
   hub: 0.16, // a project hub to each of its memories
-  sameProject: 0.24, sameProjectGain: 0.3, // + similarity × gain
-  crossProject: 0.2, crossProjectGain: 0.3, // between memories of two projects
-  agent: 0.14, // an agent to each project it wrote in
-  width2d: 0.8, // the 2D view's line width in CSS pixels, at any zoom
-  over2d: true, // the 2D view draws links over the nodes' glow
+  sameProject: 0.2, sameProjectGain: 0.4, // + similarity × gain
+  crossProject: 0.2, crossProjectGain: 0.4, // between memories of two projects
+  agent: 0.1, // an agent to each project it wrote in
+  width2d: 0.9, // the 2D view's line width in CSS pixels, at any zoom
+  over2d: false, // the 2D view draws links under the nodes' glow
   lengthFade: false,
 };
 const TOOLS = {
@@ -436,7 +439,7 @@ class FlatGraph {
       for (const link of this.links) {
         const lit = !dimming || (this.bright(link.a) && this.bright(link.b));
         const color = link.kind === "synapse" ? link.b.color : link.a.color;
-        let alpha = 0.012;
+        let alpha = 0.03;
         if (lit) {
           const V = LINK_VISIBILITY;
           if (link.kind === "hub") alpha = V.hub;
@@ -2376,7 +2379,7 @@ function wantedGraphMode() {
   if (asked === "2d" || asked === "3d") return asked;
   let stored = null;
   try { stored = localStorage.getItem(GRAPH_MODE_KEY); } catch { /* private mode */ }
-  return stored === "2d" ? "2d" : "3d";
+  return stored === "3d" ? "3d" : "2d";
 }
 // The Galaxy (galaxy.js, the default under Settings → Memory graph) is
 // built instead when it is the chosen style, so the WebGL engine is made
@@ -2387,7 +2390,7 @@ function galaxyChosen() {
   if (asked === "2d" || asked === "3d") return false;
   let stored = null;
   try { stored = localStorage.getItem("lore.graph.style"); } catch { /* private mode */ }
-  return stored !== "engine";
+  return stored === "galaxy";
 }
 let graph = galaxyChosen()
   ? new window.LoreGalaxy($("galaxy"), $("graph-stage"))
@@ -2441,10 +2444,10 @@ function switchGraph(mode, remember) {
 }
 $("graph-mode").addEventListener("click", () => switchGraph(graph.mode === "2d" ? "3d" : "2d", true));
 
-// Project and memory labels are off until the owner shows them; the choice is
-// remembered per browser. (The key changed when the default became "off", so
-// an older "shown" choice does not carry over.)
-const LABELS_KEY = "lore.graph.labels.v2";
+// Project and agent names show, as on the classic page, until the owner
+// hides them; the choice is remembered per browser (a new key, so the old
+// "off" default does not carry over).
+const LABELS_KEY = "lore.graph.labels.v3";
 function setLabels(show, remember) {
   graph.showLabels = show;
   const button = $("labels-toggle");
@@ -2455,7 +2458,7 @@ function setLabels(show, remember) {
 {
   let stored = null;
   try { stored = localStorage.getItem(LABELS_KEY); } catch { /* private mode */ }
-  setLabels(stored === "1", false);
+  setLabels(stored !== "0", false);
 }
 $("labels-toggle").addEventListener("click", () => setLabels(!graph.showLabels, true));
 
