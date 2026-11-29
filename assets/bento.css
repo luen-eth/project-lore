@@ -461,53 +461,42 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .memory-item:hover { background: rgba(255, 255, 255, 0.05); }
 .memory-item .board-item-head { align-items: center; }
 
-/* ---------- AI Status ---------- */
+/* ---------- Usage limits: a strip at the top of the Agents panel ---------- */
 
-#app[data-view="aistatus"] .bento { visibility: hidden; }
-.aistatus-view .board-head { justify-content: flex-start; flex-wrap: wrap; }
-.aistatus-view .board-head h2 { margin: 0; }
-#aistatus-refresh { margin-left: auto; }
-.aistatus-intro { margin: 0; }
-.aistatus-list {
-  display: grid; gap: var(--gap); align-content: start; min-height: 0; overflow-y: auto;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-}
-.aistatus-list > p { grid-column: 1 / -1; margin: 0; }
-.ai-card {
-  display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px;
+.ai-strip {
+  display: flex; flex-direction: column; gap: 2px; margin: 0 0 10px; padding: 8px 10px;
   border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.025);
 }
-.ai-card p { margin: 0; overflow-wrap: anywhere; }
-.ai-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.ai-card-title { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-.ai-card-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-card-title small { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-limit { display: flex; flex-direction: column; gap: 5px; --level: var(--ok); }
-.ai-limit.mid { --level: var(--warn); }
-.ai-limit.high { --level: var(--danger); }
-.ai-limit-top { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
-.ai-limit-label { min-width: 0; overflow-wrap: anywhere; }
-.ai-limit-pct { color: var(--level); font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
-.ai-limit-bar { height: 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
-.ai-limit-fill {
-  display: block; height: 100%; min-width: 2px; border-radius: inherit; background: var(--level);
-  box-shadow: 0 0 10px var(--level); transition: width 0.4s ease;
+.ai-strip[hidden] { display: none; }
+.ai-strip-head { display: flex; align-items: center; gap: 10px; padding: 0 2px 4px; }
+.ai-strip-title {
+  font-size: 11px; font-weight: 650; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
 }
-.ai-limit-reset { font-size: 12px; font-variant-numeric: tabular-nums; }
-.ai-extra { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13px; }
-.ai-extra dt { color: var(--muted); }
-.ai-extra dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.ai-error { color: var(--muted); font-style: italic; }
-.ai-raw {
-  margin: 0; max-height: 220px; overflow: auto; padding: 8px 10px; border-radius: 8px;
-  border: 1px solid var(--line); background: rgba(0, 0, 0, 0.25); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+.ai-strip .ai-strip-refresh { margin-left: auto; height: auto; min-height: 0; padding: 3px 10px; font-size: 12px; border-radius: 8px; }
+.ai-row {
+  display: grid; grid-template-columns: minmax(150px, 200px) minmax(0, 1fr); align-items: center; gap: 12px;
+  padding: 6px 2px; border-top: 1px solid var(--line);
 }
-.ai-card-foot { margin-top: auto !important; padding-top: 6px; border-top: 1px solid var(--line); }
+.ai-who { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ai-who .avatar { width: 26px; height: 26px; flex: none; }
+.ai-who-name { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.ai-who-name strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-who-name small { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-width: 0; }
+.ai-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; --level: var(--ok); cursor: default; }
+.ai-chip.mid { --level: var(--warn); }
+.ai-chip.high { --level: var(--danger); }
+.ai-chip-label { color: var(--muted); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.ai-chip-bar { width: 56px; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; flex: none; }
+.ai-chip-fill { display: block; height: 100%; min-width: 2px; border-radius: inherit; background: var(--level); transition: width 0.4s ease; }
+.ai-chip-pct { color: var(--level); font-weight: 650; font-variant-numeric: tabular-nums; min-width: 30px; }
+.ai-extra-chip { font-size: 12px; font-variant-numeric: tabular-nums; }
+.ai-note { margin: 0; font-style: italic; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .ai-card { padding: 12px; }
-  #aistatus-refresh { min-height: 44px; }
+  .ai-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .ai-strip .ai-strip-refresh { min-height: 36px; }
 }
-@media (prefers-reduced-motion: reduce) { .ai-limit-fill { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .ai-chip-fill { transition: none; } }
 
 /* ---------- Existing panels, drawer, tooltip, banners ---------- */
 

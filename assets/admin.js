@@ -7148,7 +7148,7 @@ function closeMore() {
 }
 
 function currentDestination() {
-  for (const name of ["integrations", "profile", "users", "agents", "backup", "notes", "todo", "board", "files", "side", "feed", "memories", "aistatus", "graphview"]) {
+  for (const name of ["integrations", "profile", "users", "agents", "backup", "notes", "todo", "board", "files", "side", "feed", "memories", "graphview"]) {
     if (DESTINATIONS[name] && DESTINATIONS[name].shown()) return name;
   }
   return "graph";

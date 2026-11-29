@@ -3129,14 +3129,14 @@ allowlist (not the sessions, the events or the open-internet switch).
 - *Agents against each other*: one holder at a time; the owner sees who holds it
   and can release it.
 
-### AI Status: the accounts' usage limits
+### Usage limits: the accounts' limits on the Agents panel
 
-The admin page's **AI Status** view (in the top bar; under *More* on a phone) shows,
-for each built-in agent, how much of its account's usage limits is used: one bar per
-window (5 hours, weekly, monthly, …) with the percentage, coloured green, amber and red
-as it fills, and when it resets ("resets in 2h 14m (14:30)"), the plan or account kind,
-credit balances, when it was read, and a Refresh button. An agent that is offline or
-not signed in says so instead.
+The top of the **Agents** panel shows a strip with one line per built-in agent: its
+plan or account kind, and for each window of its account's usage limits (5 hours,
+weekly, monthly, …) a small bar with the percentage used, coloured green, amber and red
+as it fills; hovering a bar shows when it resets ("resets in 2h 14m (14:30)"), hovering
+the line when it was read. Credit balances follow the bars, and a Refresh button reads
+the limits again. An agent that is offline or not signed in says so instead.
 
 **Where the numbers come from.** lore asks each agent's runner (`limits`, a message of
 the runner link); the runner reads them **inside the agent's container**, with the
@@ -3173,11 +3173,12 @@ and answers its last reading instead. What a runner answers is checked again in 
 (lore's own name for the agent, a known account kind, percentages from 0 to 100,
 bounded texts), and the page puts every text in as text, never as HTML.
 
-**Who sees it.** Every signed-in user, the viewer too: `GET /admin/api/ai-status` and
+**Who sees it.** Whoever may open the Agents panel. The routes answer every signed-in
+user, the viewer too: `GET /admin/api/ai-status` and
 `POST /admin/api/ai-status/refresh` (JSON only, same origin) answer percentages, reset
 times, plans and balances, never a credential or an account id. A refresh is bounded by
 the same interval whoever asks. A runner older than this lore does not know `limits`:
-its card says the container did not answer in time until its image is rebuilt.
+its line says the container did not answer in time until its image is rebuilt.
 
 ### Models and settings
 

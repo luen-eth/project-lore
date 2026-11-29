@@ -1,5 +1,5 @@
 /* The Bento layout: the overview grid of cards, the views of the top bar
-   (Overview, Memories, Graph, Projects, Board, AI Status), the Agents and Settings
+   (Overview, Memories, Graph, Projects, Board), the Agents and Settings
    menus, the bell, Ctrl+K, and the memory graph's two modes.
 
    It sits on top of app.js: it reads the page's state (state, board,
@@ -254,33 +254,25 @@
   TAB_OF.memories = "more";
   TAB_OF.graphview = "more";
 
-  /* AI Status: the usage limits of the built-in agents' accounts, a page
-     like Memories (GET /admin/api/ai-status). The server reads an agent
-     again when its reading is old and the page asks, at most every five
-     minutes; while the page is open it is polled every minute, every few
+  /* The built-in agents' usage limits: a strip of one line per agent at
+     the top of the Agents panel (GET /admin/api/ai-status). The server
+     reads an agent again when its reading is old, at most every five
+     minutes; while the panel is open it is polled every minute, every few
      seconds while a reading runs. Every text that came from an agent is
      put in with textContent, never as HTML. */
-  const aiView = $("aistatus-view");
-  const ai = { timer: 0, data: null, error: "", refreshed: false };
-  const AI_KINDS = { claude: "Claude Code", codex: "Codex", opencode: "opencode", gemini: "Antigravity CLI" };
-  DESTINATIONS.aistatus = {
-    shown: () => !aiView.hidden,
-    open: () => { aiView.hidden = false; renderAiStatus(); loadAiStatus(false); },
-    close: () => { aiView.hidden = true; clearTimeout(ai.timer); },
-  };
-  TAB_OF.aistatus = "more";
-  $("more-aistatus").addEventListener("click", () => showDestination("aistatus"));
-  $("aistatus-refresh").addEventListener("click", () => { ai.refreshed = true; loadAiStatus(true); });
+  const agentsPanel = $("agents-panel");
+  const strip = $("ai-strip");
+  const ai = { timer: 0, data: null, error: "" };
 
   function scheduleAiStatus() {
     clearTimeout(ai.timer);
-    if (aiView.hidden) return;
+    if (agentsPanel.hidden) return;
     const reading = ai.data && (ai.data.agents || []).some((agent) => agent.fetching);
     ai.timer = setTimeout(() => loadAiStatus(false), reading ? 3000 : 60000);
   }
 
   async function loadAiStatus(refresh) {
-    if (aiView.hidden) return;
+    if (agentsPanel.hidden) return;
     if (!refresh && document.hidden) { scheduleAiStatus(); return; }
     try {
       const response = refresh
@@ -291,11 +283,17 @@
       ai.error = "";
     } catch (error) {
       if (error.message === "signed out") return;
-      ai.error = `AI Status could not be loaded (${error.message}).`;
+      ai.error = `Usage limits could not be loaded (${error.message}).`;
     }
     renderAiStatus();
     scheduleAiStatus();
   }
+
+  new MutationObserver(() => {
+    if (agentsPanel.hidden) { clearTimeout(ai.timer); return; }
+    renderAiStatus();
+    loadAiStatus(false);
+  }).observe(agentsPanel, { attributes: true, attributeFilter: ["hidden"] });
 
   function aiDuration(seconds) {
     const s = Math.max(0, Math.round(seconds));
@@ -323,98 +321,85 @@
 
   function aiAccount(limits) {
     if (limits.account_kind === "api_key") return "API key";
-    if (limits.account_kind === "none") return "No account";
-    if (!limits.plan) return "Subscription";
-    return `${limits.plan.charAt(0).toUpperCase()}${limits.plan.slice(1)} plan`;
+    if (limits.account_kind === "none") return "no account";
+    if (!limits.plan) return "subscription";
+    return `${limits.plan.charAt(0).toUpperCase()}${limits.plan.slice(1)}`;
   }
 
-  function aiWindow(limit) {
+  /* One window: its label, a small bar and the percentage used; the reset
+     time in the title (hover) and for screen readers. */
+  function aiChip(limit) {
     const used = Math.max(0, Math.min(100, Number(limit.used_percent) || 0));
     const shown = used > 0 && used < 1 ? "<1" : String(Math.round(used));
-    const row = el("div", "ai-limit " + (used >= 85 ? "high" : used >= 60 ? "mid" : "low"));
-    const top = el("div", "ai-limit-top");
-    top.append(el("span", "ai-limit-label", limit.label), el("span", "ai-limit-pct", `${shown}% used`));
-    const bar = el("div", "ai-limit-bar");
+    const chip = el("span", "ai-chip " + (used >= 85 ? "high" : used >= 60 ? "mid" : "low"));
+    const bits = [`${limit.label}: ${shown}% used`];
+    if (limit.status) bits.push(limit.status);
+    if (limit.resets_at) bits.push(aiResets(limit.resets_at));
+    chip.title = bits.join(" · ");
+    const bar = el("span", "ai-chip-bar");
     bar.setAttribute("role", "meter");
     bar.setAttribute("aria-valuemin", "0");
     bar.setAttribute("aria-valuemax", "100");
     bar.setAttribute("aria-valuenow", String(Math.round(used)));
-    bar.setAttribute("aria-label", `${limit.label}: ${shown}% used`);
-    const fill = el("span", "ai-limit-fill");
+    bar.setAttribute("aria-label", chip.title);
+    const fill = el("span", "ai-chip-fill");
     fill.style.width = `${used}%`;
     bar.append(fill);
-    row.append(top, bar);
-    const bits = [];
-    if (limit.status) bits.push(limit.status);
-    if (limit.resets_at) bits.push(aiResets(limit.resets_at));
-    if (bits.length) row.append(el("div", "ai-limit-reset muted", bits.join(" · ")));
+    chip.append(el("span", "ai-chip-label", limit.label), bar, el("span", "ai-chip-pct", `${shown}%`));
+    return chip;
+  }
+
+  function aiRow(agent) {
+    const row = el("div", "ai-row");
+    const limits = agent.limits;
+    const who = el("div", "ai-who");
+    const name = el("div", "ai-who-name");
+    name.append(el("strong", "", agent.display_name || agent.name));
+    const sub = agent.state === "offline" ? "offline"
+      : agent.state === "signed_out" ? "not signed in"
+      : agent.fetching && !limits ? "reading…"
+      : limits ? aiAccount(limits) : "";
+    if (sub) name.append(el("small", "muted", sub));
+    who.append(avatarNode(agent.name, "", agent.avatar), name);
+    row.append(who);
+    const chips = el("div", "ai-chips");
+    if (agent.state === "ready" && limits) {
+      for (const limit of limits.windows || []) chips.append(aiChip(limit));
+      for (const extra of limits.extra || []) chips.append(el("span", "ai-extra-chip", `${extra.label} ${extra.value}`));
+      const note = limits.error || (!(limits.windows || []).length && !(limits.extra || []).length && limits.note) || "";
+      if (note) chips.append(el("span", "muted small-text ai-note", note));
+      if (limits.fetched_at) {
+        const ago = relative(Math.max(0, Math.round(Date.now() / 1000 - limits.fetched_at)));
+        row.title = `Read at ${aiClock(limits.fetched_at)} (${ago === "now" ? "just now" : ago + " ago"})`;
+      }
+    } else if (agent.error) {
+      chips.append(el("span", "muted small-text ai-note", agent.error));
+    }
+    row.append(chips);
     return row;
   }
 
-  function aiCard(agent) {
-    const card = el("article", "ai-card");
-    const limits = agent.limits;
-    const head = el("div", "ai-card-head");
-    const title = el("div", "ai-card-title");
-    title.append(el("strong", "", agent.display_name || agent.name));
-    const sub = [AI_KINDS[agent.kind] || agent.kind || "built-in agent"];
-    if (agent.state === "ready" && limits) sub.push(aiAccount(limits));
-    title.append(el("small", "muted", sub.join(" · ")));
-    head.append(avatarNode(agent.name, "", agent.avatar), title);
-    const pill = agent.fetching ? ["Reading…", " working"]
-      : agent.state === "offline" ? ["Offline", ""]
-      : agent.state === "signed_out" ? ["Not signed in", ""] : null;
-    if (pill) head.append(el("span", "state-pill" + pill[1], pill[0]));
-    card.append(head);
-    if (agent.state === "offline") {
-      card.append(el("p", "muted small-text", "The agent's container is not connected to lore."));
-      return card;
-    }
-    if (agent.state === "signed_out") {
-      card.append(el("p", "muted small-text", "Sign the agent in on the Agents panel to see its limits."));
-      return card;
-    }
-    if (!limits) {
-      if (!agent.error) card.append(el("p", "muted small-text", agent.fetching ? "Reading the limits…" : "Not read yet."));
-    } else {
-      for (const limit of limits.windows || []) card.append(aiWindow(limit));
-      if ((limits.extra || []).length) {
-        const list = el("dl", "ai-extra");
-        for (const extra of limits.extra) list.append(el("dt", "", extra.label), el("dd", "", extra.value));
-        card.append(list);
-      }
-      if (limits.note) card.append(el("p", "muted small-text", limits.note));
-      if (limits.error) card.append(el("p", "muted small-text ai-error", limits.error));
-      if (limits.raw_text) card.append(el("pre", "ai-raw", limits.raw_text));
-    }
-    if (agent.error) card.append(el("p", "muted small-text ai-error", agent.error));
-    const foot = [];
-    if (limits && limits.fetched_at) {
-      const ago = relative(Math.max(0, Math.round(Date.now() / 1000 - limits.fetched_at)));
-      foot.push(`Read at ${aiClock(limits.fetched_at)} (${ago === "now" ? "just now" : ago + " ago"})`);
-    }
-    if (ai.refreshed && !agent.fetching && agent.next_in_secs > 0) foot.push(`can be read again in ${aiDuration(agent.next_in_secs)}`);
-    if (foot.length) card.append(el("p", "muted small-text ai-card-foot", foot.join(" · ")));
-    return card;
-  }
-
   function renderAiStatus() {
-    const list = $("aistatus-list");
-    const refresh = $("aistatus-refresh");
     const data = ai.data;
-    list.replaceChildren();
-    if (ai.error) list.append(el("p", "muted small-text ai-error", ai.error));
-    $("aistatus-when").textContent = data && data.configured ? `Updated ${aiClock(Date.now() / 1000)}` : "";
-    if (!data) { refresh.disabled = false; return; }
-    if (!data.configured || !(data.agents || []).length) {
-      refresh.disabled = true;
-      list.append(el("p", "muted", "No built-in agents are configured in this lore."));
+    strip.replaceChildren();
+    if (ai.error) {
+      strip.hidden = false;
+      strip.append(el("p", "muted small-text ai-note", ai.error));
       return;
     }
+    if (!data || !data.configured || !(data.agents || []).length) { strip.hidden = true; return; }
+    strip.hidden = false;
+    const head = el("div", "ai-strip-head");
     const reading = data.agents.some((agent) => agent.fetching);
+    head.append(el("span", "ai-strip-title", "Usage limits"), el("span", "muted small-text", reading ? "reading…" : `updated ${aiClock(Date.now() / 1000)}`));
+    const refresh = el("button", "ghost ai-strip-refresh", "Refresh");
+    refresh.type = "button";
     refresh.disabled = reading;
-    refresh.textContent = reading ? "Reading…" : "Refresh";
-    for (const agent of data.agents) list.append(aiCard(agent));
+    refresh.title = "Read the limits again (each agent at most every five minutes)";
+    refresh.addEventListener("click", () => loadAiStatus(true));
+    head.append(refresh);
+    strip.append(head);
+    for (const agent of data.agents) strip.append(aiRow(agent));
   }
 
   if ($("vault-toggle")) {
@@ -429,13 +414,13 @@
   DESTINATIONS.todo = { shown: () => !$("todo").hidden, open: () => $("todo-toggle").click(), close: () => window.closeTodo() };
   TAB_OF.notes = "more";
   TAB_OF.todo = "more";
-  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", notes: "notes", todo: "todo", vaults: "vault", aistatus: "aistatus" };
+  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", notes: "notes", todo: "todo", vaults: "vault" };
   function openView(name) {
     closeMenus();
     const destination = VIEW_DESTINATION[name] || "graph";
     if (destination !== "graph" && !DESTINATIONS[destination]) return;
     // A popup's own tab closes it again.
-    if (name !== "overview" && name !== "memories" && name !== "aistatus" && destination !== "graph" && DESTINATIONS[destination].shown()) { showDestination("graph"); syncNav(); return; }
+    if (name !== "overview" && name !== "memories" && destination !== "graph" && DESTINATIONS[destination].shown()) { showDestination("graph"); syncNav(); return; }
     showDestination(destination);
     syncNav();
   }
@@ -448,7 +433,6 @@
     if (shown("todo")) return "todo";
     if (shown("vault")) return "vaults";
     if (shown("memories")) return "memories";
-    if (shown("aistatus")) return "aistatus";
     if (shown("graphview")) return "graph";
     if (shown("side")) return "projects";
     return "overview";
@@ -1295,7 +1279,7 @@
   new MutationObserver(() => {
     if (app.hidden) {
       closeMenus(); closeAgentMenu(); app.classList.remove("view-graph"); memoriesView.hidden = true;
-      DESTINATIONS.aistatus.close(); ai.data = null; ai.refreshed = false;
+      clearTimeout(ai.timer); ai.data = null; strip.hidden = true;
     }
   }).observe(app, { attributes: true, attributeFilter: ["hidden"] });
 
