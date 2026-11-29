@@ -854,6 +854,9 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   }
 }
 .panel-scrim[hidden] { display: none; }
+/* The fresh-sign-in dialog lives in the Settings (profile) popup; when
+   another popup (the browser's, say) asks for it, Settings comes in front. */
+#app > .profile.reauth-front { z-index: 10; }
 
 /* ---------- Popups in the theme: frosted glass like the cards, a card
    header, a close (×) in the corner ---------- */
