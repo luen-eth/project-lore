@@ -5698,8 +5698,11 @@ async function askReauth() {
   }
   // The dialog lives in the profile panel; when another panel asked, the
   // profile shows over it for the moment, without closing that panel.
+  // It is raised above the other panels (they share its place and its
+  // layer, and one added later would cover it).
   reauthOpenedProfile = $("profile").hidden;
   if (reauthOpenedProfile) $("profile").hidden = false;
+  $("profile").classList.add("reauth-front");
   $("reauth").hidden = false;
   $("reauth").scrollIntoView({ block: "nearest" });
   $("reauth-password").focus();
@@ -5708,6 +5711,7 @@ async function askReauth() {
 
 function closeReauth(confirmed) {
   $("reauth").hidden = true;
+  $("profile").classList.remove("reauth-front");
   if (reauthOpenedProfile) { $("profile").hidden = true; reauthOpenedProfile = false; }
   for (const id of ["reauth-password", "reauth-code", "reauth-recovery"]) $(id).value = "";
   if (reauthWaiting) { const done = reauthWaiting; reauthWaiting = null; done(confirmed); }
