@@ -1876,7 +1876,10 @@ mod tests {
                     .get_envs()
                     .all(|(k, _)| k != "LORE_AGENT_TOKEN")
             );
-            assert_eq!(plain.as_std().get_args().count(), 0);
+            // Codex alone takes `-s danger-full-access` (its own sandbox
+            // cannot run in the container).
+            let wanted = if kind == Kind::Codex { 2 } else { 0 };
+            assert_eq!(plain.as_std().get_args().count(), wanted, "{kind:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

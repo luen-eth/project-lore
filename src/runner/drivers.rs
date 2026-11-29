@@ -1337,6 +1337,15 @@ impl Driver {
                 Kind::Opencode => {}
             }
         }
+        // Codex's own sandbox (bubblewrap) needs user namespaces, which
+        // Docker's seccomp profile refuses: in the terminal every shell
+        // command failed ("bwrap: No permissions to create a new
+        // namespace"). The container is the sandbox, as for a run
+        // (`runs.rs`: `-s danger-full-access`): a user without root or
+        // capabilities, a read-only root and the egress proxy.
+        if mode == TerminalMode::Cli && self.kind() == Kind::Codex {
+            args.extend(["-s".into(), "danger-full-access".into()]);
+        }
         let mut extra_env: Vec<(String, String)> = Vec::new();
         let token = match (mode, mcp) {
             (TerminalMode::Cli, Some(mcp)) => {
@@ -3258,6 +3267,29 @@ esac
         assert!(!run.contains_key("ANTHROPIC_API_KEY"));
         let settings = std::fs::read_to_string(home.claude_dir().join("settings.json")).unwrap();
         assert!(!settings.contains("apiKeyHelper"), "{settings}");
+        drop(home);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Codex's terminal runs without Codex's own sandbox (bubblewrap
+    /// cannot make namespaces in the container); the shell gets no flag.
+    #[test]
+    fn codex_s_terminal_runs_without_its_own_sandbox() {
+        let dir = temp("codex-term");
+        let driver = fresh(&dir, Kind::Codex, "#!/bin/sh\n");
+        let home = driver.home_for(HomePurpose::Terminal { cli: true }).unwrap();
+        let args = |mode| -> Vec<String> {
+            driver
+                .terminal_command(mode, Some("gpt-5.5"), None, Path::new("/bin/sh"), &home)
+                .unwrap()
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let cli = args(TerminalMode::Cli);
+        assert!(cli.windows(2).any(|w| w == ["-s", "danger-full-access"]), "{cli:?}");
+        assert!(!args(TerminalMode::Shell).iter().any(|a| a == "danger-full-access"));
         drop(home);
         let _ = std::fs::remove_dir_all(&dir);
     }
