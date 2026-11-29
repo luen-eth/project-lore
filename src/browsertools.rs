@@ -61,12 +61,42 @@ pub struct BrowserOpenArgs {
     pub session_id: String,
     /// The page to open: http or https, on a host the owner allowed.
     pub url: String,
+    /// A device to test as: `desktop` (1280×800), `laptop` (1440×900),
+    /// `tablet` (820×1180, mobile with touch) or `phone` (390×844, mobile
+    /// with touch). `width`, `height` and `mobile` override its values.
+    pub device: Option<String>,
     /// Viewport width in CSS pixels (320–1920, default 1280).
     pub width: Option<u32>,
     /// Viewport height in CSS pixels (320–1200, default 800).
     pub height: Option<u32>,
+    /// Emulate a phone or tablet: mobile viewport (meta viewport, no
+    /// scrollbars), touch input and a mobile user agent (default false,
+    /// true for `tablet` and `phone`). The size stays until changed.
+    pub mobile: Option<bool>,
     /// Also return a screenshot (default false).
     pub screenshot: Option<bool>,
+}
+
+/// `browser_open`'s size: the device's (desktop by default), with
+/// `width`, `height` and `mobile` taking over where given.
+pub(crate) fn open_size(args: &BrowserOpenArgs) -> Result<(u32, u32, bool), String> {
+    let (w, h, m) = match args.device.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("") | Some("desktop") => (browser::DEFAULT_WIDTH, browser::DEFAULT_HEIGHT, false),
+        Some("laptop") => (1440, 900, false),
+        Some("tablet") => (820, 1180, true),
+        Some("phone") | Some("mobile") => (390, 844, true),
+        Some(other) => {
+            return Err(format!(
+                "unknown device {other:?}: use desktop, laptop, tablet or phone (or width and height)"
+            ));
+        }
+    };
+    let width = args.width.unwrap_or(w);
+    let height = args.height.unwrap_or(h);
+    if !(320..=1920).contains(&width) || !(320..=1200).contains(&height) {
+        return Err("width must be 320–1920 and height 320–1200".into());
+    }
+    Ok((width, height, args.mobile.unwrap_or(m)))
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -298,12 +328,10 @@ impl Lore {
         let (browser, caller) = self
             .browser_gate(parts, &args.session_id, "browser_open")
             .await?;
-        let width = args.width.unwrap_or(browser::DEFAULT_WIDTH);
-        let height = args.height.unwrap_or(browser::DEFAULT_HEIGHT);
-        if !(320..=1920).contains(&width) || !(320..=1200).contains(&height) {
-            return Err("width must be 320–1920 and height 320–1200".into());
-        }
-        let mut text = browser.open(&caller, &args.url, width, height).await?;
+        let (width, height, mobile) = open_size(&args)?;
+        let mut text = browser
+            .open_sized(&caller, &args.url, width, height, mobile)
+            .await?;
         if browser.open_internet() {
             text.push_str(OPEN_INTERNET_NOTE);
         }
@@ -863,5 +891,34 @@ mod tests {
             .await
             .unwrap_err();
         assert!(port.contains("80 and 443"), "{port}");
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    fn args(device: Option<&str>, width: Option<u32>, mobile: Option<bool>) -> BrowserOpenArgs {
+        BrowserOpenArgs {
+            session_id: "s".into(),
+            url: "https://app.test/".into(),
+            device: device.map(str::to_string),
+            width,
+            height: None,
+            mobile,
+            screenshot: None,
+        }
+    }
+
+    #[test]
+    fn devices_give_their_size_and_overrides_win() {
+        assert_eq!(open_size(&args(None, None, None)).unwrap(), (1280, 800, false));
+        assert_eq!(open_size(&args(Some("phone"), None, None)).unwrap(), (390, 844, true));
+        assert_eq!(open_size(&args(Some("Tablet"), None, None)).unwrap(), (820, 1180, true));
+        assert_eq!(open_size(&args(Some("laptop"), None, None)).unwrap(), (1440, 900, false));
+        assert_eq!(open_size(&args(Some("phone"), Some(360), None)).unwrap(), (360, 844, true));
+        assert_eq!(open_size(&args(None, Some(375), Some(true))).unwrap(), (375, 800, true));
+        assert!(open_size(&args(Some("watch"), None, None)).unwrap_err().contains("unknown device"));
+        assert!(open_size(&args(None, Some(200), None)).is_err());
     }
 }

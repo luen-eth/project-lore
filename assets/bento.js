@@ -458,7 +458,7 @@
      Browser panel (state, allowlist, switches) stays in the Settings menu. */
   function adoptBrowser() {
     const chip = $("browser-chip");
-    if (chip && !chip.closest(".top-tools")) $("bell").before(chip);
+    if (chip && !chip.closest(".top-tools")) $("settings-open").before(chip);
     const toggle = $("browser-toggle");
     const entry = $("agents-menu-browser");
     if (!toggle) return;
@@ -861,22 +861,42 @@
     });
   }
 
-  /* ---------- The bell: board messages waiting ---------- */
+  /* ---------- Counts on the top bar's tabs ----------
+     Board: the open tasks, with a dot when board messages (or handoff
+     notes) wait to be read; Agents: the agents active now. One place each,
+     no second button for the same panel. */
 
   function waitingMessages() {
     if (!board.data) return [];
     return board.data.messages.filter((message) => (message.kind === "handoff" ? !message.delivered_at : !message.read_by.length));
   }
-  function renderBell() {
-    const waiting = waitingMessages();
-    const dot = $("bell-dot");
-    dot.hidden = !waiting.length;
-    $("bell").setAttribute("aria-label", waiting.length ? `Board messages: ${waiting.length} waiting` : "Board messages");
-    $("bell").title = waiting.length
-      ? `${plural(waiting.length, "board message", "board messages")} not read yet (handoff notes waiting for a session included)`
-      : "Board messages: none waiting";
+  function navBadge(pill, cls) {
+    let badge = pill.querySelector(".nav-badge");
+    if (!badge) { badge = el("span", "nav-badge " + cls); pill.append(badge); }
+    return badge;
   }
-  $("bell").addEventListener("click", () => openBoard("messages"));
+  const boardPill = document.querySelector('#nav [data-view="board"]');
+  function renderBell() {
+    const waiting = waitingMessages().length;
+    const open = Number($("stat-tasks").textContent) || 0;
+    const badge = navBadge(boardPill, "tasks");
+    badge.textContent = open ? String(open) : "";
+    badge.hidden = !open && !waiting;
+    badge.classList.toggle("waiting", waiting > 0);
+    boardPill.title = [open ? plural(open, "open task", "open tasks") : "No open tasks",
+      waiting ? `${plural(waiting, "board message", "board messages")} not read yet` : ""].filter(Boolean).join(" · ");
+  }
+  function renderActiveAgents() {
+    const active = Number($("stat-online").textContent) || 0;
+    const badge = navBadge($("nav-agents"), "active");
+    badge.textContent = String(active);
+    badge.hidden = !active;
+    $("nav-agents").title = active ? `${plural(active, "agent", "agents")} active in the last five minutes` : "No agent active right now";
+  }
+  for (const [id, render] of [["stat-tasks", renderBell], ["stat-online", renderActiveAgents]]) {
+    new MutationObserver(render).observe($(id), { childList: true, characterData: true, subtree: true });
+  }
+  renderActiveAgents();
 
   /* ---------- Files and notes card ---------- */
 

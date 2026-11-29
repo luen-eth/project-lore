@@ -708,3 +708,35 @@ async fn refusals_are_rate_limited_and_actions_logged_with_outcomes() {
     assert_eq!(scroll.outcome, "ok");
     assert!(events.iter().all(|e| e.outcome != "running"));
 }
+
+#[tokio::test]
+async fn phone_and_tablet_sizes_emulate_a_mobile_device() {
+    let (browser, fake) = browser("mobile").await;
+    let a = caller("claude-builtin", "s_a");
+    let answer = browser
+        .open_sized(&a, "https://app.test/", 390, 844, true)
+        .await
+        .unwrap();
+    assert!(answer.contains("Viewport: 390×844 (phone: mobile, touch)"), "{answer}");
+    let metrics = fake.sent_of("Emulation.setDeviceMetricsOverride");
+    let last = &metrics.last().unwrap()["params"];
+    assert_eq!((last["width"].as_u64(), last["height"].as_u64(), last["mobile"].as_bool()), (Some(390), Some(844), Some(true)));
+    assert_eq!(fake.sent_of("Emulation.setTouchEmulationEnabled").last().unwrap()["params"]["enabled"], true);
+    let agent = fake.sent_of("Emulation.setUserAgentOverride").last().unwrap()["params"]["userAgent"].as_str().unwrap().to_string();
+    assert!(agent.contains("Mobile"), "{agent}");
+
+    // A tablet: still mobile, a tablet user agent.
+    browser
+        .open_sized(&a, "https://app.test/", 820, 1180, true)
+        .await
+        .unwrap();
+    let agent = fake.sent_of("Emulation.setUserAgentOverride").last().unwrap()["params"]["userAgent"].as_str().unwrap().to_string();
+    assert!(agent.contains("Tablet") && !agent.contains("Mobile"), "{agent}");
+
+    // Back to the desktop: touch off, the viewport no longer mobile.
+    let answer = browser.open(&a, "https://app.test/", 1280, 800).await.unwrap();
+    assert!(answer.contains("Viewport: 1280×800\n") || answer.contains("Viewport: 1280×800"), "{answer}");
+    assert!(!answer.contains("mobile, touch"), "{answer}");
+    assert_eq!(fake.sent_of("Emulation.setTouchEmulationEnabled").last().unwrap()["params"]["enabled"], false);
+    assert_eq!(fake.sent_of("Emulation.setDeviceMetricsOverride").last().unwrap()["params"]["mobile"], false);
+}

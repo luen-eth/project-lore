@@ -2947,7 +2947,7 @@ services" and the panel's **Enabled** switch turn them off; a terminal whose
 
 | Tool | What it does |
 |---|---|
-| `browser_open` | `url`, `width?` 320–1920 (1280), `height?` 320–1200 (800), `screenshot?`: takes the browser if free, checks the URL, opens it, waits for the load and a quiet network (30 s at most) |
+| `browser_open` | `url`, `device?` (`desktop` 1280×800, `laptop` 1440×900, `tablet` 820×1180, `phone` 390×844), `width?` 320–1920, `height?` 320–1200, `mobile?` (tablet and phone: mobile viewport, touch input and a mobile user agent), `screenshot?`: takes the browser if free, checks the URL, sets the size, opens it, waits for the load and a quiet network (30 s at most); opening again with another size resizes the page; the answer names the viewport |
 | `browser_screenshot` | `full_page?`, `selector?`: a JPEG (q70) as MCP image content plus a text block |
 | `browser_click` | `x`,`y` (viewport CSS pixels) or `selector` or `text`; waits for a navigation it caused |
 | `browser_type` | `text?` (≤ 10,000 characters), `selector?` to focus first, `key?` (Enter, Tab, Escape, Backspace, Delete, arrows, Home, End, PageUp, PageDown, Space), `submit?` |

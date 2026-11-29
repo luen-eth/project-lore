@@ -395,7 +395,9 @@
     ui.state = state;
     const held = Boolean(state.holder);
     who.textContent = held ? state.holder : "Agent browser";
-    where.textContent = held ? (state.url || "") : "Closed";
+    const view = state.viewport;
+    const size = view ? ` · ${view.w}×${view.h}${view.mobile ? (view.w < 600 ? " phone" : " tablet") : ""}` : "";
+    where.textContent = held ? (state.url || "") + size : "Closed";
     const mine = controlledByMe(state);
     badge.textContent = mine ? "controlled by you" : state.controller && state.controller !== "agent" ? `controlled by ${state.controller.replace("owner:", "")}` : held ? "agent" : "closed";
     badge.className = "term-state " + (mine ? "open" : held ? "connecting" : "ended");
