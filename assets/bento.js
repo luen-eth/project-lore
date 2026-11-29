@@ -227,6 +227,8 @@
   $("graph-center").addEventListener("click", fitGraph);
   // The graph floats on the page (no card frame, no heading): the labels
   // and full-size buttons join the graph controls beside it.
+  // The clusters list lives in its own overview card.
+  if ($("card-clusters") && $("clusters")) $("card-clusters").append($("clusters"));
   {
     const zoom = document.querySelector(".graph-controls .zoom");
     for (const id of ["graph-labels", "graph-full"]) if ($(id)) zoom.before($(id));
@@ -260,7 +262,11 @@
     };
     TAB_OF.vault = "more";
   }
-  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", vaults: "vault" };
+  DESTINATIONS.notes = { shown: () => !$("notes").hidden, open: () => $("notes-toggle").click(), close: () => window.closeNotes() };
+  DESTINATIONS.todo = { shown: () => !$("todo").hidden, open: () => $("todo-toggle").click(), close: () => window.closeTodo() };
+  TAB_OF.notes = "more";
+  TAB_OF.todo = "more";
+  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", notes: "notes", todo: "todo", vaults: "vault" };
   function openView(name) {
     closeMenus();
     const destination = VIEW_DESTINATION[name] || "graph";
@@ -275,6 +281,8 @@
     const shown = (name) => DESTINATIONS[name] && DESTINATIONS[name].shown();
     if (shown("board")) return "board";
     if (shown("files")) return "files";
+    if (shown("notes")) return "notes";
+    if (shown("todo")) return "todo";
     if (shown("vault")) return "vaults";
     if (shown("memories")) return "memories";
     if (shown("graphview")) return "graph";
@@ -297,14 +305,15 @@
   $("graph-full").addEventListener("click", () => openView(currentView() === "graph" ? "overview" : "graph"));
   {
     const watch = new MutationObserver(syncNav);
-    for (const node of [$("side"), $("board"), $("files"), $("vault"), memoriesView].filter(Boolean)) {
+    for (const node of [$("side"), $("board"), $("files"), $("notes"), $("todo"), $("vault"), memoriesView].filter(Boolean)) {
       watch.observe(node, { attributes: true, attributeFilter: ["hidden", "class"] });
     }
   }
-  // The Vaults tab only when the vault is offered to this user.
-  {
-    const pill = document.querySelector('#nav [data-view="vaults"]');
-    const toggle = $("vault-toggle");
+  // Notes, To-do and Vaults tabs only when their section is offered to
+  // this user (the Settings menu's own toggles decide).
+  for (const [view, id] of [["vaults", "vault-toggle"], ["notes", "notes-toggle"], ["todo", "todo-toggle"]]) {
+    const pill = document.querySelector(`#nav [data-view="${view}"]`);
+    const toggle = $(id);
     const sync = () => { pill.hidden = !toggle || toggle.hidden; };
     if (toggle) new MutationObserver(sync).observe(toggle, { attributes: true, attributeFilter: ["hidden"] });
     sync();
@@ -319,7 +328,7 @@
   scrim.hidden = true;
   app.append(scrim);
   // Files and the file vault are pages, like Memories: no scrim, no ×.
-  for (const id of ["files", "vault"]) if ($(id)) $(id).classList.add("as-page");
+  for (const id of ["files", "notes", "todo", "vault"]) if ($(id)) $(id).classList.add("as-page");
   const POPUPS = "#app > .board:not(.as-page), #app > .profile, #app > .backup";
   function syncScrim() {
     const hide = isPhone() || ![...document.querySelectorAll(POPUPS)].some((node) => !node.hidden);

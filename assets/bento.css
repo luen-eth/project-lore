@@ -227,8 +227,8 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 #card-graph, .bento > #feed:not(.open) { contain: size; }
 #card-agents { grid-column: 1 / 8; grid-row: 2; }
 #card-board { grid-column: 8 / 18; grid-row: 2; }
-#card-files { grid-column: 18 / 25; grid-row: 2; }
-#card-agents, #card-board, #card-files { height: 340px; }
+#card-files, #card-clusters { grid-column: 18 / 25; grid-row: 2; }
+#card-agents, #card-board, #card-files, #card-clusters { height: 340px; }
 
 /* ---------- System stats ---------- */
 
@@ -457,7 +457,8 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   background: rgba(18, 25, 42, 0.8); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); grid-template-rows: auto auto minmax(0, 1fr);
 }
 #app[data-view="projects"] .bento, #app[data-view="memories"] .bento,
-#app[data-view="files"] .bento, #app[data-view="vaults"] .bento { visibility: hidden; }
+#app[data-view="files"] .bento, #app[data-view="vaults"] .bento,
+#app[data-view="notes"] .bento, #app[data-view="todo"] .bento { visibility: hidden; }
 #memories-search { flex: 1; min-width: 180px; padding: 7px 12px; }
 #memories-project, #memories-kind { padding: 6px 9px; font-size: 13px; max-width: 240px; }
 .memories-list { overflow-y: auto; min-height: 0; align-content: start; }
@@ -530,7 +531,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   .bento > #feed { grid-column: 1; grid-row: 3; height: 440px; }
   #card-agents { grid-column: 2; grid-row: 3; height: 440px; }
   #card-board { grid-column: 1 / -1; grid-row: 4; }
-  #card-files { grid-column: 1 / -1; grid-row: 5; }
+  #card-files, #card-clusters { grid-column: 1 / -1; grid-row: 5; }
   .bento > .feed:not(.open) { display: flex; }
   #side.open { grid-template-columns: minmax(0, 1fr); }
   #side.open > .panel:nth-child(3) { grid-row: auto; order: -1; }
@@ -562,7 +563,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   .bento > #feed { order: 2; height: 420px; }
   #card-agents { order: 3; }
   #card-board { order: 4; }
-  #card-files { order: 5; }
+  #card-files, #card-clusters { order: 5; }
   #card-server { order: 6; }
   .card { padding: 12px 12px 14px; backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--panel-solid); }
   .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -714,8 +715,8 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   .bento > #feed { grid-column: 160 / 201; grid-row: 1; }
   #card-agents { grid-column: 1 / 59; grid-row: 2; }
   #card-board { grid-column: 59 / 150; grid-row: 2; }
-  #card-files { grid-column: 150 / 201; grid-row: 2; }
-  #card-agents, #card-board, #card-files { height: auto; min-height: 0; contain: size; }
+  #card-files, #card-clusters { grid-column: 150 / 201; grid-row: 2; }
+  #card-agents, #card-board, #card-files, #card-clusters { height: auto; min-height: 0; contain: size; }
   .bento-agents, .recent-files, .kanban { min-height: 0; }
 }
 
@@ -951,12 +952,36 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 #card-graph .graph-body { grid-template-columns: minmax(0, 1fr) 236px; }
 #card-graph .graph-side {
   align-self: start; max-height: 100%; overflow-y: auto;
-  padding: 14px 14px 16px; border: 1px solid var(--card-edge); border-radius: var(--radius);
-  background: var(--card); backdrop-filter: blur(20px) saturate(1.25); -webkit-backdrop-filter: blur(20px) saturate(1.25);
+  padding: 6px 4px 8px 14px; border: 0; background: transparent;
+  text-shadow: 0 1px 6px rgba(4, 7, 14, 0.8);
 }
 #card-graph .graph-controls { flex-wrap: wrap; }
 #card-graph .graph-controls .zoom { margin-left: 0; }
 @media (max-width: 760px) {
   #card-graph .graph-body { grid-template-columns: minmax(0, 1fr); }
-  #card-graph .graph-side { align-self: stretch; padding: 10px 12px; }
+  #card-graph .graph-side { align-self: stretch; padding: 10px 0 0; }
+}
+
+/* Overview: Files and notes leave the grid (Files is a page of its own);
+   the clusters take their place. The graph controls sit in the graph's
+   bottom-right corner, over it, without a frame. */
+#card-files { display: none !important; }
+#card-clusters .clusters { flex: 1; min-height: 0; overflow-y: auto; }
+#card-clusters .card-count { font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+#card-graph .graph-body { grid-template-columns: minmax(0, 1fr); }
+#card-graph .graph-side {
+  position: absolute; right: 8px; bottom: 6px; z-index: 2; max-height: none; overflow: visible;
+  padding: 0; align-self: auto;
+}
+#card-graph .graph-side .card-sub { display: none; }
+#card-graph .graph-controls { flex-wrap: nowrap; }
+@media (max-width: 760px) {
+  #card-graph .graph-side { position: absolute; right: 4px; bottom: 4px; padding: 0; border: 0; }
+}
+
+/* With Notes and To-do the top bar holds eight views; they
+   show their icons only below 1420px (the title names them). */
+@media (max-width: 1420px) and (min-width: 761px) {
+  .nav-pill > span:not(.nav-badge) { display: none; }
+  .nav-pill { padding: 0 11px; }
 }
