@@ -1045,3 +1045,47 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 
 /* Active now (Agents menu): the state dot stays a dot at the row's end. */
 .menu-item .state-dot { flex: 0 0 8px; width: 8px; height: 8px; margin-left: auto; }
+
+/* ---------- The agent browser's window (browser.js) ----------
+   A browser-like frame: the holder as a chip with its avatar, a status pill,
+   an address bar with a lock and the page below it. The state words are
+   shown in the pill (the terminal's window shows a bare dot). */
+.browser-win { border-radius: 18px; box-shadow: 0 30px 90px rgba(0, 0, 0, 0.7); }
+.browser-win .term-bar { padding: 10px 12px 9px 14px; gap: 12px; border-bottom: 0; }
+.browser-win .term-title { flex-direction: row; align-items: center; gap: 10px; }
+.bw-agent {
+  display: inline-flex; align-items: center; gap: 8px; max-width: 60%; padding: 3px 12px 3px 4px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line);
+}
+.bw-agent:empty { display: none; }
+.bw-agent img { width: 22px; height: 22px; border-radius: 50%; display: block; flex: none; }
+.bw-agent strong { font-size: 13px; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bw-size { font-size: 11px; letter-spacing: 0.06em; font-family: var(--mono, ui-monospace, monospace); }
+.browser-win .bw-status {
+  width: auto; height: auto; max-width: none; flex: none; display: inline-flex; align-items: center; gap: 7px;
+  padding: 3px 10px 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em;
+  text-transform: uppercase; white-space: nowrap; background: rgba(255, 255, 255, 0.05); border: 1px solid currentColor;
+  color: var(--muted);
+}
+.browser-win .bw-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.browser-win .bw-status.connecting { color: #a8d3ff; background: rgba(111, 182, 255, 0.1); border-color: rgba(111, 182, 255, 0.32); }
+.browser-win .bw-status.connecting::before { animation: bw-ping 1.8s infinite; }
+.browser-win .bw-status.open { color: var(--ok); background: rgba(95, 224, 160, 0.1); border-color: rgba(95, 224, 160, 0.32); }
+.browser-win .bw-status.ended { color: var(--muted); }
+@keyframes bw-ping { 0% { box-shadow: 0 0 0 0 rgba(111, 182, 255, 0.6); } 70% { box-shadow: 0 0 0 7px rgba(111, 182, 255, 0); } 100% { box-shadow: 0 0 0 0 rgba(111, 182, 255, 0); } }
+@media (prefers-reduced-motion: reduce) { .browser-win .bw-status.connecting::before { animation: none; } }
+.browser-win .term-buttons { gap: 6px; }
+.browser-nav {
+  align-items: center; gap: 9px; padding: 8px 12px; background: rgba(255, 255, 255, 0.05);
+  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.browser-nav input {
+  height: 32px; padding: 0 14px; border-radius: 999px; background: rgba(3, 6, 14, 0.6);
+  border: 1px solid var(--line); font-size: 13px; text-overflow: ellipsis;
+}
+.browser-nav input[readonly] { color: var(--text); cursor: default; }
+.bw-lock { width: 14px; height: 14px; flex: none; opacity: 0.55; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1.5a3.5 3.5 0 0 0-3.5 3.5v2H4a1 1 0 0 0-1 1v5.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-.5V5A3.5 3.5 0 0 0 8 1.5zm-2 3.5a2 2 0 1 1 4 0v2H6z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1.5a3.5 3.5 0 0 0-3.5 3.5v2H4a1 1 0 0 0-1 1v5.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-.5V5A3.5 3.5 0 0 0 8 1.5zm-2 3.5a2 2 0 1 1 4 0v2H6z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.bw-lock.secure { color: var(--ok); opacity: 0.9; }
+.browser-body { background: #0b0f17; }
