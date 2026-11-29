@@ -4450,16 +4450,10 @@ async fn save_permission(
             return refusal.into_response();
         }
     } else if provider == mail::ID {
-        // The mailbox: off, read (look) or full (look and reply).
+        // The mailbox: off, read (look) or full (look, reply and send; the
+        // default, like the services).
         if !db::MAIL_LEVELS.contains(&level.as_str()) {
             return bad_request("the mailbox level must be one of: off, read, full");
-        }
-        // Letting an agent send mail needs a recent sign-in, like the
-        // browser.
-        if level == "full"
-            && let Err(refusal) = admin.require_fresh(&headers)
-        {
-            return refusal.into_response();
         }
     } else if !OPS_LEVELS.contains(&level.as_str()) {
         return bad_request("level must be one of: off, read, full");
@@ -6250,7 +6244,7 @@ mod tests {
         assert_eq!(providers[1]["default_level"], "full");
         assert_eq!(providers[1]["levels"], json!(["off", "read", "full"]));
         assert_eq!(providers[5]["kind"], "mail");
-        assert_eq!(providers[5]["default_level"], "off");
+        assert_eq!(providers[5]["default_level"], "full");
         assert_eq!(providers[5]["levels"], json!(["off", "read", "full"]));
         assert_eq!(providers[5]["configured"], false);
         assert!(first["permissions"].as_array().unwrap().is_empty());

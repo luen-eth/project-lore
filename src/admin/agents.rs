@@ -88,13 +88,17 @@ pub(super) async fn consent_request(
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let vault = state.db.vault_status()?;
         // Every configured service, by name: an approved agent reaches each
-        // at the default level until someone lowers it.
-        let services: Vec<&str> = ops::ALL
+        // at the default level (`full`) until someone lowers it.
+        let mut services: Vec<&str> = ops::ALL
             .iter()
             .zip(vault.iter())
             .filter(|(_, row)| row.configured)
             .map(|(provider, _)| provider.label)
             .collect();
+        let mailbox = state.db.mail_vault()?.is_some();
+        if mailbox {
+            services.push(mail::LABEL);
+        }
         let existing: Vec<serde_json::Value> = state
             .db
             .oauth_agents()?
@@ -125,11 +129,9 @@ pub(super) async fn consent_request(
             "services": services,
             "services_enabled": state.db.ops_enabled()?,
             // Without `integrations` the approver cannot hand out service
-            // access: the agent gets level off on every service.
+            // access: the agent gets level off on every service, mail too.
             "services_off": !me.perms.contains(Perm::Integrations),
-            // The mailbox is not among them: it is off for a new agent
-            // until someone with `integrations` grants it.
-            "mailbox": state.db.mail_vault()?.is_some(),
+            "mailbox": mailbox,
             "existing": existing,
             "avatars": avatars::ids(),
             "suggested_name": suggested,

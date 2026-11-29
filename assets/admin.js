@@ -68,6 +68,7 @@ const TOOLS = {
   dokploy: { verb: "called Dokploy", tone: "write" },
   mail: { verb: "looked at the mailbox", tone: "read" },
   mail_reply: { verb: "replied to a mail", tone: "write" },
+  mail_send: { verb: "sent a mail", tone: "write" },
   git_fetch: { verb: "fetched a repository", tone: "read" },
   git_push: { verb: "pushed to a repository", tone: "write" },
   users: { verb: "changed the users", tone: "write" },
@@ -80,7 +81,7 @@ const TOOLS = {
 const WRITES = new Set([
   "hello", "checkin", "bye", "log", "amend", "forget", "profile", "rules", "import", "restore", "reindex",
   "task_add", "task_update", "send", "handoff", "file_save", "file_delete",
-  "cloudflare", "github", "github_org", "git_server", "dokploy", "mail_reply", "git_push", "users",
+  "cloudflare", "github", "github_org", "git_server", "dokploy", "mail_reply", "mail_send", "git_push", "users",
   "project_rename",
 ]);
 /* The permission ids the server knows; a signed-in user holds some of them. */
@@ -5295,7 +5296,7 @@ $("file-form").addEventListener("submit", async (event) => {
    refresh while the admin is pasting a credential only replaces the
    status lines, the permission table and the operations log. */
 const LEVELS = [["off", "Off"], ["read", "Read"], ["full", "Full"]];
-const OPS_TOOLS = new Set(["integrations", "cloudflare", "github", "github_org", "git_server", "dokploy", "mail", "mail_reply"]);
+const OPS_TOOLS = new Set(["integrations", "cloudflare", "github", "github_org", "git_server", "dokploy", "mail", "mail_reply", "mail_send"]);
 const integrationsState = {
   data: null, loading: null, again: false, timer: null,
 };

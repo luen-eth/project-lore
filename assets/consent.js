@@ -174,9 +174,9 @@ function render() {
   grants.append(el("li", "", "Read and write the board (tasks, messages, handoff notes) and the project files."));
   if (data.services_off) {
     // The approver lacks `integrations`: the server writes level off for
-    // every service the agent has no level for yet.
+    // every service (mail included) the agent has no level for yet.
     grants.append(el("li", "services",
-      "No access to the services (Cloudflare, GitHub, GitLab, Dokploy), configured now or later: you do not hold " +
+      "No access to the services (Cloudflare, GitHub, GitLab, Dokploy) or the mailbox, configured now or later: you do not hold " +
       "the integrations permission, so the agent gets level off on every service it has no level for yet. " +
       "Someone with that permission can raise it in the Integrations panel."));
   } else if (data.services.length) {
@@ -189,9 +189,6 @@ function render() {
     grants.append(item);
   } else {
     grants.append(el("li", "", "Full access to every service configured later, unless its level is lowered in the admin view. None is configured now."));
-  }
-  if (data.mailbox) {
-    grants.append(el("li", "", "Not the mailbox: a new agent cannot look at it until someone with the integrations permission sets its mail level to read."));
   }
 
   const select = $("existing-agent");

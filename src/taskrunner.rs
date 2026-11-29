@@ -620,8 +620,8 @@ impl TaskRunner {
     }
 
     /// A task author's level on a service: a token agent's own level; a
-    /// signed-in user of the admin page counts as `full` everywhere (`read`
-    /// for the mailbox) while it holds the `integrations` permission.
+    /// signed-in user of the admin page counts as `full` everywhere while
+    /// it holds the `integrations` permission.
     async fn author_level(&self, author: &str, service: &str) -> Result<&'static str> {
         let (db, author, service) = (self.db.clone(), author.to_string(), service.to_string());
         blocking(move || {
@@ -637,11 +637,7 @@ impl TaskRunner {
                         None => false,
                     }
                 };
-                return Ok(match (allowed, service == crate::mail::ID) {
-                    (false, _) => "off",
-                    (true, true) => "read",
-                    (true, false) => "full",
-                });
+                return Ok(if allowed { "full" } else { "off" });
             }
             ops::effective_level(&db, &author, &author, &service)
         })

@@ -858,10 +858,10 @@
         </li>
         <li class="board-item integration" data-provider="mail" data-kind="mail">
           <div class="board-item-head">
-            <span class="board-title">Mailbox (IMAP, read-only)</span>
+            <span class="board-title">Mailbox (IMAP and SMTP)</span>
             <span class="board-id int-status">Not set</span>
           </div>
-          <p class="muted small-text">IMAP access over TLS, for reading only: agents may list folders and messages and read them. lore never sends, moves, deletes or marks mail. Each agent sees the mailbox only after its mail level is set to read below. Many providers need an app password here, not the account password.</p>
+          <p class="muted small-text">IMAP access over TLS for reading (`mail`) and SMTP over TLS for replying and sending (`mail_reply`, `mail_send`), with a copy saved in Sent; lore never moves, deletes or marks existing mail. Agents start at level full like the services; lower an agent to read or off below. Many providers need an app password here, not the account password.</p>
           <p class="int-url-view muted small-text"></p>
           <form class="integration-form" autocomplete="off" data-provider="mail" hidden>
             <div class="int-pair">

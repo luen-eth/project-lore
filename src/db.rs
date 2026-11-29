@@ -356,13 +356,12 @@ pub const OPS_LEVELS: &[&str] = &["off", "read", "full"];
 /// own levels and its own default.
 pub const MAIL_PROVIDER: &str = "mail";
 
-/// What an agent may do with the mailbox: nothing, look (`read`), or look
-/// and reply to a message (`full`, the `mail_reply` tool).
+/// What an agent may do with the mailbox: nothing, look (`read`), or look,
+/// reply and send (`full`, `mail_reply` and `mail_send`).
 pub const MAIL_LEVELS: &[&str] = &["off", "read", "full"];
 
-/// The mailbox level without a permission row: unlike the services, an
-/// agent sees the mailbox only after someone grants it.
-pub const MAIL_DEFAULT_LEVEL: &str = "off";
+/// The mailbox level without a permission row: `full`, like the services.
+pub const MAIL_DEFAULT_LEVEL: &str = "full";
 
 /// How a provider call went: it answered, it was refused, or it failed.
 pub const OPS_OUTCOMES: &[&str] = &["ok", "denied", "error"];
@@ -4233,12 +4232,13 @@ impl Db {
             });
         }
         if provider == MAIL_PROVIDER {
-            // No row means off. Rows written before replies existed only
-            // ever said `read` (a `full` was stored as read then).
+            // No row means full, like the services; only `off` and `read`
+            // restrict it.
             return Ok(match level.as_deref() {
+                Some("off") => "off".into(),
                 Some("read") => "read".into(),
-                Some("full") => "full".into(),
-                _ => MAIL_DEFAULT_LEVEL.into(),
+                Some("full") | None => MAIL_DEFAULT_LEVEL.into(),
+                _ => "off".into(),
             });
         }
         Ok(level.unwrap_or_else(|| "full".into()))
@@ -4271,7 +4271,8 @@ impl Db {
             return Ok(());
         }
         if provider == MAIL_PROVIDER {
-            // The default is off: only a grant is stored.
+            // The default is full: only a restriction (`read` or `off`) is
+            // stored.
             if level == MAIL_DEFAULT_LEVEL {
                 conn.execute(
                     "DELETE FROM ops_permissions WHERE agent = ?1 AND provider = ?2",
@@ -5197,6 +5198,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     add_missing_columns(conn)?;
     add_columns(conn, EMBEDDING_SWITCH_COLUMNS)?;
     migrate_fts(conn)?;
+    migrate_mail_default_full(conn)?;
     // A database from before the registry: every agent it has seen gets a
     // registry row, once, so it can have an avatar and be disabled.
     if schema_version(conn)? < 2 {
@@ -5694,6 +5696,37 @@ fn migrate_fts(conn: &Connection) -> Result<()> {
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         params![FTS_VERSION],
     )?;
+    Ok(())
+}
+
+/// One-time migration when `mail` moved from default `off` to default
+/// `full`:
+/// - OAuth agents approved without `integrations` (already `off` on every
+///   HTTP provider) get an explicit `off` on `mail` so they stay
+///   restricted;
+/// - old `read` / `full` grant rows for `mail` are dropped so those agents
+///   now get the `full` default; explicit `off` rows stay.
+fn migrate_mail_default_full(conn: &Connection) -> Result<()> {
+    if meta_value(conn, "mail_default_full")? == "1" {
+        return Ok(());
+    }
+    let provider_count = PROVIDERS.len() as i64;
+    conn.execute(
+        "INSERT OR IGNORE INTO ops_permissions (agent, provider, level)
+         SELECT lower(r.name), ?1, 'off'
+         FROM agent_registry r
+         WHERE r.kind = 'oauth'
+           AND (SELECT COUNT(*) FROM ops_permissions p
+                WHERE p.agent = lower(r.name)
+                  AND p.provider IN ('cloudflare', 'github', 'github_org', 'gitlab', 'dokploy')
+                  AND p.level = 'off') = ?2",
+        params![MAIL_PROVIDER, provider_count],
+    )?;
+    conn.execute(
+        "DELETE FROM ops_permissions WHERE provider = ?1 AND level IN ('read', 'full')",
+        params![MAIL_PROVIDER],
+    )?;
+    set_meta(conn, "mail_default_full", "1")?;
     Ok(())
 }
 
@@ -9086,9 +9119,9 @@ mod tests {
             "glpat-old-1"
         );
         assert_eq!(db.ops_level("claude", "gitlab").unwrap(), "read");
-        // No mailbox yet, and it is off for everyone.
+        // No mailbox yet; mail defaults to full like the services.
         assert!(db.mail_vault().unwrap().is_none());
-        assert_eq!(db.ops_level("claude", "mail").unwrap(), "off");
+        assert_eq!(db.ops_level("claude", "mail").unwrap(), "full");
         let columns: Vec<String> = db
             .lock()
             .prepare("SELECT name FROM pragma_table_info('vault')")
@@ -9102,12 +9135,48 @@ mod tests {
         }
         db.set_mail_vault("imap.example.com", 993, "me@example.com", b"n", b"s", "")
             .unwrap();
-        // Opening it again changes nothing.
+        db.set_ops_level("claude", "mail", "read").unwrap();
+        // Opening it again keeps an explicit restriction (`read`).
         drop(db);
         let db = Db::open(&path).unwrap();
+        assert_eq!(db.ops_level("claude", "mail").unwrap(), "read");
         assert!(db.vault("gitlab").unwrap().is_some());
         assert_eq!(db.mail_vault().unwrap().unwrap().account, "me@example.com");
         assert_eq!(db.vault_status().unwrap().len(), PROVIDERS.len());
+    }
+
+    #[test]
+    fn migrating_an_earlier_database_upgrades_stored_mail_grants_once() {
+        let dir = test_dir("mail-default-full-migration");
+        let path = dir.join("lore.db");
+        let db = Db::open(&path).unwrap();
+        db.execute_for_test("DELETE FROM meta WHERE key = 'mail_default_full'");
+        db.execute_for_test(
+            "INSERT INTO ops_permissions (agent, provider, level) VALUES
+             ('claude', 'mail', 'read'),
+             ('codex', 'mail', 'off')",
+        );
+        db.execute_for_test(
+            "INSERT INTO agent_registry (name, kind, avatar, created_by)
+             VALUES ('cursor', 'oauth', '', 'viewer')",
+        );
+        for provider in PROVIDERS {
+            db.execute_for_test(&format!(
+                "INSERT INTO ops_permissions (agent, provider, level)
+                 VALUES ('cursor', '{provider}', 'off')"
+            ));
+        }
+        drop(db);
+
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.ops_level("claude", "mail").unwrap(), "full");
+        assert_eq!(db.ops_level("codex", "mail").unwrap(), "off");
+        assert_eq!(db.ops_level("cursor", "mail").unwrap(), "off");
+        // Subsequent `read` restrictions survive reopening.
+        db.set_ops_level("claude", "mail", "read").unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.ops_level("claude", "mail").unwrap(), "read");
     }
 
     /// A fresh, empty directory for one test.

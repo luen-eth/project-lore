@@ -657,7 +657,11 @@ impl Db {
             }
         }
         if approval.services_off {
-            for provider in super::PROVIDERS {
+            for provider in super::PROVIDERS
+                .iter()
+                .copied()
+                .chain([super::MAIL_PROVIDER])
+            {
                 tx.execute(
                     "INSERT OR IGNORE INTO ops_permissions (agent, provider, level)
                      VALUES (?1, ?2, 'off')",
@@ -1379,6 +1383,7 @@ mod tests {
         for provider in crate::db::PROVIDERS {
             assert_eq!(db.ops_level("trusted", provider).unwrap(), "full");
         }
+        assert_eq!(db.ops_level("trusted", "mail").unwrap(), "full");
         // Approved with `agents` alone: off on every service, mail too.
         let restricted = Approval {
             services_off: true,

@@ -8,10 +8,12 @@
 //! Mail is written by other people: every answer that carries message
 //! content starts with `UNTRUSTED`.
 //!
-//! The one exception to looking only is `mail_reply` (level `full`): it
-//! answers one message, to the address the message itself names, over
-//! SMTP with the same account (`mailsend`), and puts a copy into the sent
-//! folder with `APPEND`. The original is still only examined and peeked.
+//! Sending (`mail_reply` and `mail_send`, level `full`, the default):
+//! `mail_reply` answers one message to the address the message itself
+//! names, `mail_send` sends a new message to plain e-mail addresses, both
+//! over SMTP with the same account (`mailsend`), and puts a copy into the
+//! sent folder with `APPEND`. Existing messages are still only examined and
+//! peeked.
 
 use std::{
     sync::{Arc, OnceLock},
@@ -35,7 +37,7 @@ use crate::{
 /// The id the mailbox has in the vault, the level table and the log.
 pub const ID: &str = MAIL_PROVIDER;
 /// How the page and `integrations` name it.
-pub const LABEL: &str = "Mailbox (IMAP; replies over SMTP)";
+pub const LABEL: &str = "Mailbox (IMAP and SMTP)";
 /// IMAP over implicit TLS.
 pub const DEFAULT_PORT: u16 = 993;
 /// The only things the `mail` tool does.
@@ -179,9 +181,9 @@ pub fn check_password(password: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// An agent's level on the mailbox: `off`, `read` (look) or `full` (look
-/// and reply). The more restrictive of the token's and the session's
-/// agent, like the services; no row is off.
+/// An agent's level on the mailbox: `off`, `read` (look) or `full` (look,
+/// reply and send). The more restrictive of the token's and the session's
+/// agent, like the services; no row is `full`.
 pub fn level(db: &Db, token_agent: &str, session_agent: &str) -> anyhow::Result<&'static str> {
     ops::effective_level(db, token_agent, session_agent, ID)
 }
@@ -223,17 +225,17 @@ pub struct Granted {
     pub password: Secret,
 }
 
-/// The access check in front of every `mail` and `mail_reply` call, in
-/// the order of the services: the vault, the kill switch, the stored
-/// mailbox, the agent's level (`full` for a reply). Only then is the
-/// password decrypted. The error is the sentence the agent sees; it never
-/// carries a credential.
+/// The access check in front of every `mail`, `mail_reply` and `mail_send`
+/// call, in the order of the services: the vault, the kill switch, the
+/// stored mailbox, the agent's level (`full` when `write` is true). Only
+/// then is the password decrypted. The error is the sentence the agent
+/// sees; it never carries a credential.
 pub fn authorize(
     db: &Db,
     key: Option<&VaultKey>,
     token_agent: &str,
     session_agent: &str,
-    reply: bool,
+    write: bool,
 ) -> Result<Granted, String> {
     let internal = |error: anyhow::Error| format!("internal error: {error}");
     let Some(key) = key else {
@@ -251,14 +253,14 @@ pub fn authorize(
         "off" => {
             return Err(
                 "you have no access to the mailbox: someone with the integrations permission \
-                 must set your level for `mail` to read"
+                 set your level for `mail` to off"
                     .into(),
             );
         }
-        "read" if reply => {
+        "read" if write => {
             return Err(
-                "you may only look at the mailbox: replying needs level full for `mail`, which \
-                 someone with the integrations permission sets"
+                "you may only look at the mailbox: replying and sending need level full for \
+                 `mail`, which someone with the integrations permission sets"
                     .into(),
             );
         }
@@ -377,6 +379,61 @@ pub fn parse_reply(folder: Option<&str>, uid: Option<i64>, body: &str) -> Result
     Ok(Reply {
         folder: check_folder(folder)?,
         uid: check_uid(uid, "a reply")?,
+        body: crate::mailsend::check_body(body)?,
+    })
+}
+
+/// One checked `mail_send` call: plain recipient addresses, the subject
+/// and the plain-text body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outgoing {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub subject: String,
+    pub body: String,
+}
+
+impl Outgoing {
+    /// Every envelope recipient (`To`, then `Cc`), each once.
+    pub fn recipients(&self) -> Vec<String> {
+        let mut all = self.to.clone();
+        all.extend(self.cc.iter().cloned());
+        all
+    }
+
+    /// The path of its log row: how many recipients, never an address, the
+    /// subject or the text.
+    pub fn log_path(&self) -> String {
+        let total = self.to.len() + self.cc.len();
+        if total == 1 {
+            "1 recipient".to_string()
+        } else {
+            format!("{total} recipients")
+        }
+    }
+}
+
+/// Checks a new message's arguments before anything is decrypted or
+/// connected.
+pub fn parse_send(
+    to: &str,
+    cc: Option<&str>,
+    subject: &str,
+    body: &str,
+) -> Result<Outgoing, String> {
+    let to = crate::mailsend::check_addresses(to, "to", false)?;
+    let mut cc = crate::mailsend::check_addresses(cc.unwrap_or(""), "cc", true)?;
+    cc.retain(|address| !to.iter().any(|existing| existing.eq_ignore_ascii_case(address)));
+    if to.len() + cc.len() > crate::mailsend::MAX_RECIPIENTS {
+        return Err(format!(
+            "a message may address at most {} recipients",
+            crate::mailsend::MAX_RECIPIENTS
+        ));
+    }
+    Ok(Outgoing {
+        to,
+        cc,
+        subject: crate::mailsend::check_subject(subject)?,
         body: crate::mailsend::check_body(body)?,
     })
 }
@@ -693,6 +750,69 @@ pub async fn reply_plain(
     }
 }
 
+/// One new message (`mail_send`), end to end: send over SMTP, then put a
+/// copy into the sent folder over IMAP. Every stored secret (the mailbox
+/// password included) is redacted from both the subject and the body
+/// before anything is composed or sent.
+pub async fn send(
+    mailbox: Mailbox,
+    password: Secret,
+    guard: ops::Guard,
+    smtp: Smtp,
+    mut send: Outgoing,
+) -> Result<String, Failure> {
+    send.subject = guard.redact(&send.subject, password.expose());
+    send.body = guard.redact(&send.body, password.expose());
+    let account = mailbox.account.clone();
+    match on_session_thread(
+        Target::Tls(mailbox),
+        account,
+        password,
+        guard,
+        Job::Send {
+            send,
+            smtp: SmtpTarget::Tls(smtp),
+        },
+    )
+    .await
+    {
+        Ok(Done::Text { text, .. }) => Ok(text),
+        Ok(Done::Count(count)) => Ok(count.to_string()),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// The same new message over plain TCP to the tests' scripted IMAP and
+/// SMTP servers.
+#[cfg(test)]
+pub async fn send_plain(
+    imap: std::net::SocketAddr,
+    smtp: std::net::SocketAddr,
+    account: &str,
+    password: Secret,
+    guard: ops::Guard,
+    mut send: Outgoing,
+) -> Result<String, Failure> {
+    send.subject = guard.redact(&send.subject, password.expose());
+    send.body = guard.redact(&send.body, password.expose());
+    match on_session_thread(
+        Target::Plain(imap),
+        account.to_string(),
+        password,
+        guard,
+        Job::Send {
+            send,
+            smtp: SmtpTarget::Plain(smtp),
+        },
+    )
+    .await
+    {
+        Ok(Done::Text { text, .. }) => Ok(text),
+        Ok(Done::Count(count)) => Ok(count.to_string()),
+        Err(failure) => Err(failure),
+    }
+}
+
 /// The same call over plain TCP to any address, for the tests' scripted
 /// server only.
 #[cfg(test)]
@@ -981,6 +1101,7 @@ enum Job {
     Do(Action),
     CountFolders,
     Reply { reply: Reply, smtp: SmtpTarget },
+    Send { send: Outgoing, smtp: SmtpTarget },
 }
 
 enum Done {
@@ -1030,6 +1151,12 @@ where
             .await
             .map(|text| Done::Text {
                 untrusted: true,
+                text,
+            }),
+        Job::Send { send, smtp } => send_new(&mut session, account, password, &send, smtp)
+            .await
+            .map(|text| Done::Text {
+                untrusted: false,
                 text,
             }),
     };
@@ -1315,6 +1442,106 @@ where
         one_line(&original.subject, MAX_LINE_CHARS),
         reply.body.chars().count(),
         reply.uid
+    ))
+}
+
+/// A new message on an open IMAP session: compose, deliver over SMTP to
+/// every recipient, then `APPEND` a read copy to the sent folder. Once the
+/// SMTP server has taken the message the call succeeds, even when the copy
+/// cannot be saved, so nobody sends the message twice.
+async fn send_new<T>(
+    session: &mut Session<T>,
+    account: &str,
+    password: &Secret,
+    send: &Outgoing,
+    smtp: SmtpTarget,
+) -> Result<String, MailError>
+where
+    T: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use crate::mailsend;
+    let from = account.trim();
+    if !mailsend::is_address(from) {
+        return Err(MailError::Refused(
+            "the mailbox's account is not a plain e-mail address, and mail is sent from it"
+                .into(),
+        ));
+    }
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let message = mailsend::compose_new(
+        from,
+        &send.to,
+        &send.cc,
+        &send.subject,
+        &send.body,
+        &mailsend::rfc5322_date(seconds),
+        &mailsend::new_message_id(from),
+    );
+    let recipients = send.recipients();
+    let helo = from.rsplit_once('@').map_or("lore", |(_, domain)| domain);
+    let sent = match smtp {
+        SmtpTarget::Tls(smtp) => {
+            let stream = connect_tls(&smtp.host, smtp.port).await?;
+            mailsend::deliver_to(
+                stream,
+                helo,
+                account,
+                password.expose(),
+                from,
+                &recipients,
+                &message,
+            )
+            .await
+        }
+        #[cfg(test)]
+        SmtpTarget::Plain(address) => {
+            let stream = tokio::net::TcpStream::connect(address)
+                .await
+                .map_err(|_| MailError::Transport("the connection failed".into()))?;
+            mailsend::deliver_to(
+                stream,
+                helo,
+                account,
+                password.expose(),
+                from,
+                &recipients,
+                &message,
+            )
+            .await
+        }
+    };
+    sent.map_err(|error| match error {
+        mailsend::SmtpError::Transport(reason) => {
+            MailError::Transport(format!("SMTP: {reason}; the message was not sent"))
+        }
+        mailsend::SmtpError::Login => MailError::Login,
+        mailsend::SmtpError::Refused(reason) => {
+            MailError::Refused(format!("{reason}; the message was not sent"))
+        }
+    })?;
+    let copy = match folders(session)
+        .await
+        .ok()
+        .and_then(|list| resolve_folder(&list, "sent").ok())
+    {
+        Some(sent) => match session.append(&sent, Some("(\\Seen)"), None, &message).await {
+            Ok(()) => format!("A copy is in {sent}."),
+            Err(_) => format!("The copy could not be saved in {sent}."),
+        },
+        None => "The mailbox has no sent folder, so no copy was saved.".to_string(),
+    };
+    let mut addressed = send.to.join(", ");
+    if !send.cc.is_empty() {
+        addressed.push_str(" (cc: ");
+        addressed.push_str(&send.cc.join(", "));
+        addressed.push(')');
+    }
+    Ok(format!(
+        "Sent the mail to {addressed} ({}), {} characters. {copy}",
+        one_line(&send.subject, MAX_LINE_CHARS),
+        send.body.chars().count()
     ))
 }
 
@@ -1864,44 +2091,37 @@ mod tests {
         )
         .unwrap();
 
-        // Default off, unlike the services.
-        assert_eq!(db.ops_level("claude", "mail").unwrap(), "off");
+        // Default full, like the services: no row is stored.
+        assert_eq!(db.ops_level("claude", "mail").unwrap(), "full");
         assert_eq!(db.ops_level("claude", "github").unwrap(), "full");
-        assert_eq!(level(&db, "claude", "claude").unwrap(), "off");
-        let error = authorize(&db, Some(&key), "claude", "claude", false).unwrap_err();
-        assert!(error.contains("no access to the mailbox"), "{error}");
-
-        // read allows.
-        db.set_ops_level("claude", "mail", "read").unwrap();
-        let granted = authorize(&db, Some(&key), "claude", "claude", false).unwrap();
+        assert_eq!(level(&db, "claude", "claude").unwrap(), "full");
+        let granted = authorize(&db, Some(&key), "claude", "claude", true).unwrap();
         assert_eq!(granted.mailbox, mailbox);
         assert_eq!(granted.password.expose(), "mail-password-1");
         assert!(!format!("{granted:?}").contains("mail-password-1"));
 
-        // read looks but may not reply.
-        let error = authorize(&db, Some(&key), "claude", "claude", true).unwrap_err();
-        assert!(error.contains("replying needs level full"), "{error}");
+        // off denies reading and sending.
+        db.set_ops_level("claude", "mail", "off").unwrap();
+        assert_eq!(db.ops_level("claude", "mail").unwrap(), "off");
+        let error = authorize(&db, Some(&key), "claude", "claude", false).unwrap_err();
+        assert!(error.contains("no access to the mailbox"), "{error}");
 
-        // full is stored as full and allows replies.
+        // read looks, but may not reply or send.
+        db.set_ops_level("claude", "mail", "read").unwrap();
+        assert!(authorize(&db, Some(&key), "claude", "claude", false).is_ok());
+        let error = authorize(&db, Some(&key), "claude", "claude", true).unwrap_err();
+        assert!(error.contains("need level full"), "{error}");
+
+        // Setting full again drops the restriction row; a session naming
+        // another agent gets the stricter of the two.
+        db.set_ops_level("codex", "mail", "off").unwrap();
+        assert_eq!(level(&db, "gemini", "gemini").unwrap(), "full");
+        assert_eq!(level(&db, "gemini", "codex").unwrap(), "off");
+        assert_eq!(level(&db, "gemini", "claude").unwrap(), "read");
+        assert!(authorize(&db, Some(&key), "gemini", "claude", true).is_err());
+
         db.set_ops_level("codex", "mail", "full").unwrap();
         assert_eq!(db.ops_level("codex", "mail").unwrap(), "full");
-        assert!(
-            db.ops_permissions()
-                .unwrap()
-                .iter()
-                .any(|row| row.agent == "codex" && row.provider == "mail" && row.level == "full")
-        );
-        assert_eq!(level(&db, "codex", "codex").unwrap(), "full");
-        assert!(authorize(&db, Some(&key), "codex", "codex", true).is_ok());
-        assert!(authorize(&db, Some(&key), "codex", "codex", false).is_ok());
-        // A session naming another agent gets the stricter of the two.
-        assert_eq!(level(&db, "codex", "gemini").unwrap(), "off");
-        assert_eq!(level(&db, "codex", "claude").unwrap(), "read");
-        assert!(authorize(&db, Some(&key), "codex", "claude", true).is_err());
-
-        // off removes the grant again.
-        db.set_ops_level("codex", "mail", "off").unwrap();
-        assert_eq!(db.ops_level("codex", "mail").unwrap(), "off");
         assert!(
             !db.ops_permissions()
                 .unwrap()
@@ -2268,6 +2488,7 @@ mod tests {
     /// The command verb of a logged line, after the tag (and after `UID`).
     fn verbs(log: &[String]) -> Vec<String> {
         log.iter()
+            .filter(|line| !line.starts_with("literal: "))
             .map(|line| {
                 let words: Vec<&str> = line.split(' ').collect();
                 match words.get(1).map(|w| w.to_ascii_uppercase()) {
@@ -2615,6 +2836,113 @@ mod tests {
         assert!(parse_reply(None, Some(0), "x").is_err());
         assert!(parse_reply(None, Some(1), " ").is_err());
         assert!(parse_reply(Some("a\r\nb"), Some(1), "x").is_err());
+    }
+
+    #[test]
+    fn send_arguments_are_checked() {
+        let send = parse_send(
+            " ana@example.com, bo@example.com ",
+            Some("ANA@example.com, ops@example.com"),
+            "Status\r\nupdate",
+            "Hello!\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            send,
+            Outgoing {
+                to: vec!["ana@example.com".into(), "bo@example.com".into()],
+                cc: vec!["ops@example.com".into()],
+                subject: "Status update".into(),
+                body: "Hello!".into(),
+            }
+        );
+        assert_eq!(send.log_path(), "3 recipients");
+        assert_eq!(
+            parse_send("ana@example.com", None, "Hi", "Body")
+                .unwrap()
+                .log_path(),
+            "1 recipient"
+        );
+        assert!(parse_send("", None, "Hi", "Body").is_err());
+        assert!(parse_send("Ana <ana@example.com>", None, "Hi", "Body").is_err());
+        assert!(parse_send("ana@example.com", None, " ", "Body").is_err());
+        assert!(parse_send("ana@example.com", None, "Hi", " ").is_err());
+        let too_many: String = (0..=crate::mailsend::MAX_RECIPIENTS)
+            .map(|n| format!("u{n}@example.com"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(parse_send(&too_many, None, "Hi", "Body").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_new_mail_is_sent_redacted_and_copied_into_sent() {
+        let imap_log = Arc::new(Mutex::new(Vec::new()));
+        let smtp_log = Arc::new(Mutex::new(Vec::new()));
+        let imap = fake_server(imap_log.clone(), PLAIN).await;
+        let smtp = fake_smtp(smtp_log.clone(), false).await;
+        let guard = ops::Guard::default().with_secrets(&[Secret::new("ghp_stored-token-123")]);
+        let answer = send_plain(
+            imap,
+            smtp,
+            "me@example.com",
+            Secret::new("mail-password-1"),
+            guard,
+            parse_send(
+                "ana@example.com",
+                Some("ops@example.com"),
+                "Key ghp_stored-token-123",
+                "Hello!\nPassword: mail-password-1, token: ghp_stored-token-123.",
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(!answer.starts_with(UNTRUSTED), "{answer}");
+        assert!(
+            answer.contains("Sent the mail to ana@example.com (cc: ops@example.com)"),
+            "{answer}"
+        );
+        assert!(answer.contains("A copy is in Sent."), "{answer}");
+        assert!(!answer.contains("ghp_stored-token-123"), "{answer}");
+        assert!(!answer.contains("mail-password-1"), "{answer}");
+
+        let smtp_log = smtp_log.lock().unwrap().clone();
+        assert!(
+            smtp_log.contains(&"MAIL FROM:<me@example.com>".to_string()),
+            "{smtp_log:?}"
+        );
+        assert!(
+            smtp_log.contains(&"RCPT TO:<ana@example.com>".to_string()),
+            "{smtp_log:?}"
+        );
+        assert!(
+            smtp_log.contains(&"RCPT TO:<ops@example.com>".to_string()),
+            "{smtp_log:?}"
+        );
+        let data = smtp_log.iter().position(|line| line == "DATA").unwrap();
+        let blank = data + smtp_log[data..].iter().position(String::is_empty).unwrap();
+        let end = data + smtp_log[data..].iter().position(|line| line == ".").unwrap();
+        assert!(
+            smtp_log[data..blank]
+                .iter()
+                .any(|line| line == "Subject: Key [redacted]"),
+            "{smtp_log:?}"
+        );
+        let encoded: String = smtp_log[blank + 1..end].concat();
+        let text = String::from_utf8(
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).unwrap(),
+        )
+        .unwrap();
+        assert!(!text.contains("ghp_stored-token-123"), "{text}");
+        assert!(!text.contains("mail-password-1"), "{text}");
+
+        let imap_log = imap_log.lock().unwrap().clone();
+        assert!(
+            imap_log
+                .iter()
+                .any(|line| line.contains("APPEND \"Sent\" (\\Seen)")),
+            "{imap_log:?}"
+        );
     }
 
     #[test]

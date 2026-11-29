@@ -1,8 +1,10 @@
-//! Replying to one message of the stored mailbox: the reply is built from
-//! the original's own headers and sent over SMTP with the mailbox's
-//! account and password. The agent writes the text only: the recipient
-//! is the original's `Reply-To` (or `From`), never an address the agent
-//! chose, so a reply cannot carry anything to a stranger's address.
+//! Building and sending mail from the stored mailbox over SMTP with the
+//! mailbox's account and password:
+//! - `mail_reply` builds a reply from the original message's own headers
+//!   (`Reply-To`, else `From`), so a reply goes only to the address the
+//!   original names;
+//! - `mail_send` builds a new message to plain e-mail addresses (`To` and
+//!   optional `Cc`).
 //!
 //! Everything here is pure (building the message) or generic over the
 //! stream (the SMTP dialogue), so the tests drive it without a network;
@@ -13,10 +15,12 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 
 /// SMTP over implicit TLS (submissions).
 pub const SMTP_DEFAULT_PORT: u16 = 465;
-/// Longest reply text an agent may send.
+/// Longest reply or message text an agent may send.
 pub const MAX_BODY_CHARS: usize = 20_000;
-/// Longest subject kept on the reply (the original's, after `Re: `).
-const MAX_SUBJECT_CHARS: usize = 200;
+/// Longest subject accepted or kept (on a reply, after `Re: `).
+pub const MAX_SUBJECT_CHARS: usize = 200;
+/// Most recipients (`To` and `Cc` together) one message may address.
+pub const MAX_RECIPIENTS: usize = 10;
 /// Longest address accepted (RFC 5321).
 const MAX_ADDRESS_CHARS: usize = 254;
 /// Longest message id kept; longer ones are dropped from the threading
@@ -41,7 +45,7 @@ pub fn check_body(body: &str) -> Result<String, String> {
         .collect();
     let body = body.trim_matches('\n').trim_end().to_string();
     if body.trim().is_empty() {
-        return Err("the reply needs a `body`: the text to send".into());
+        return Err("this call needs a `body`: the text to send".into());
     }
     if body.chars().count() > MAX_BODY_CHARS {
         return Err(format!(
@@ -155,6 +159,57 @@ pub fn original_from_header(header: &[u8]) -> Result<Original, String> {
     })
 }
 
+/// Comma-separated plain e-mail addresses (`local@domain`), deduplicated
+/// case-insensitively while keeping their order.
+pub fn check_addresses(raw: &str, field: &str, allow_empty: bool) -> Result<Vec<String>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return if allow_empty {
+            Ok(Vec::new())
+        } else {
+            Err(format!(
+                "the message needs `{field}`: at least one plain e-mail address"
+            ))
+        };
+    }
+    let mut out: Vec<String> = Vec::new();
+    for part in raw.split(',') {
+        let address = part.trim();
+        if !is_address(address) {
+            return Err(format!(
+                "`{field}` must hold plain e-mail addresses such as name@example.com \
+                 (separated by commas, without display names or angle brackets)"
+            ));
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(address))
+        {
+            out.push(address.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// The subject line an agent wrote for a new message: one line, not empty,
+/// at most `MAX_SUBJECT_CHARS` characters.
+pub fn check_subject(subject: &str) -> Result<String, String> {
+    let flat: String = subject
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return Err("the message needs a `subject`".into());
+    }
+    if flat.chars().count() > MAX_SUBJECT_CHARS {
+        return Err(format!(
+            "the subject may be at most {MAX_SUBJECT_CHARS} characters long"
+        ));
+    }
+    Ok(flat)
+}
+
 /// `Re: ` and the original subject on one line, once: a subject that
 /// already starts with `Re:` keeps its own.
 pub fn reply_subject(subject: &str) -> String {
@@ -176,17 +231,18 @@ pub fn reply_subject(subject: &str) -> String {
     subject.chars().take(MAX_SUBJECT_CHARS).collect()
 }
 
-/// A header value: as it is when it is printable ASCII, otherwise as
+/// A header value: as it is when it is short printable ASCII, otherwise as
 /// RFC 2047 encoded words (UTF-8, base64), folded onto lines of their own.
 fn header_text(text: &str) -> String {
-    if text.chars().all(|c| c == ' ' || c.is_ascii_graphic()) {
+    if text.len() <= 65 && text.chars().all(|c| c == ' ' || c.is_ascii_graphic()) {
         return text.to_string();
     }
     let mut words = Vec::new();
     let mut chunk = String::new();
     for c in text.chars() {
-        // 45 bytes of UTF-8 make 60 of base64: a word stays under 76.
-        if chunk.len() + c.len_utf8() > 45 {
+        // 39 bytes of UTF-8 make 52 of base64: a word is 64, under 78 even
+        // after `Subject: `.
+        if chunk.len() + c.len_utf8() > 39 {
             words.push(std::mem::take(&mut chunk));
         }
         chunk.push(c);
@@ -277,6 +333,55 @@ pub fn compose(
             .collect();
         header("References", &references.join("\r\n "));
     }
+    header("MIME-Version", "1.0");
+    header("Content-Type", "text/plain; charset=utf-8");
+    header("Content-Transfer-Encoding", "base64");
+    header("Auto-Submitted", "auto-generated");
+    out.push_str("\r\n");
+    let text = body.replace('\n', "\r\n");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    for line in encoded.as_bytes().chunks(76) {
+        out.push_str(std::str::from_utf8(line).unwrap_or_default());
+        out.push_str("\r\n");
+    }
+    out.into_bytes()
+}
+
+/// A new message (not a reply) as it goes over the wire: `Date`, `From`,
+/// `To`, optional `Cc`, `Subject`, `Message-ID`, MIME headers and the
+/// base64-encoded plain-text body, every line ended by CRLF. Every address
+/// in `from`, `to` and `cc` is a plain address (`is_address`).
+pub fn compose_new(
+    from: &str,
+    to: &[String],
+    cc: &[String],
+    subject: &str,
+    body: &str,
+    date: &str,
+    message_id: &str,
+) -> Vec<u8> {
+    let mut out = String::new();
+    let mut header = |name: &str, value: &str| {
+        out.push_str(name);
+        out.push_str(": ");
+        out.push_str(value);
+        out.push_str("\r\n");
+    };
+    let list = |addresses: &[String]| -> String {
+        addresses
+            .iter()
+            .map(|address| format!("<{address}>"))
+            .collect::<Vec<_>>()
+            .join(",\r\n ")
+    };
+    header("Date", date);
+    header("From", &format!("<{from}>"));
+    header("To", &list(to));
+    if !cc.is_empty() {
+        header("Cc", &list(cc));
+    }
+    header("Subject", &header_text(subject));
+    header("Message-ID", &format!("<{message_id}>"));
     header("MIME-Version", "1.0");
     header("Content-Type", "text/plain; charset=utf-8");
     header("Content-Transfer-Encoding", "base64");
@@ -403,10 +508,7 @@ fn data_lines(message: &[u8]) -> Vec<u8> {
     out
 }
 
-/// One message over an open connection: the greeting, `EHLO`, `AUTH`
-/// (PLAIN, else LOGIN), `MAIL FROM`, one `RCPT TO`, `DATA` and `QUIT`.
-/// `from` and `to` are plain addresses (`is_address`); the account and
-/// the password are one line each (`mail::check_password`).
+/// One message to one recipient over an open connection.
 pub async fn deliver<S>(
     stream: S,
     helo: &str,
@@ -419,6 +521,30 @@ pub async fn deliver<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    let recipients = [to.to_string()];
+    deliver_to(stream, helo, account, password, from, &recipients, message).await
+}
+
+/// One message over an open connection: the greeting, `EHLO`, `AUTH`
+/// (PLAIN, else LOGIN), `MAIL FROM`, one `RCPT TO` per recipient, `DATA`
+/// and `QUIT`. `from` and every entry of `recipients` are plain addresses
+/// (`is_address`); the account and the password are one line each
+/// (`mail::check_password`).
+pub async fn deliver_to<S>(
+    stream: S,
+    helo: &str,
+    account: &str,
+    password: &str,
+    from: &str,
+    recipients: &[String],
+    message: &[u8],
+) -> Result<(), SmtpError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    if recipients.is_empty() {
+        return Err(SmtpError::Refused("the message has no recipient".into()));
+    }
     let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
     let mut reader = BufReader::new(stream);
     let greeting = read_answer(&mut reader).await?;
@@ -473,9 +599,11 @@ where
     if answer.code != 250 {
         return Err(refused("the sender", &answer));
     }
-    let answer = command(&mut reader, &format!("RCPT TO:<{to}>")).await?;
-    if !matches!(answer.code, 250 | 251) {
-        return Err(refused("the recipient", &answer));
+    for to in recipients {
+        let answer = command(&mut reader, &format!("RCPT TO:<{to}>")).await?;
+        if !matches!(answer.code, 250 | 251) {
+            return Err(refused("the recipient", &answer));
+        }
     }
     let answer = command(&mut reader, "DATA").await?;
     if answer.code != 354 {
@@ -856,5 +984,97 @@ mod tests {
             deliver(client, "lore", "me", "pw-123456", "me@x.com", "a@x.com", b"x").await,
             Err(SmtpError::Transport(_))
         ));
+    }
+
+    #[test]
+    fn addresses_and_subjects_for_new_messages_are_checked() {
+        assert_eq!(
+            check_addresses(" ana@example.com, bo@example.com , ANA@example.com ", "to", false)
+                .unwrap(),
+            vec!["ana@example.com", "bo@example.com"]
+        );
+        assert!(check_addresses("  ", "to", false).is_err());
+        assert!(check_addresses("  ", "cc", true).unwrap().is_empty());
+        assert!(check_addresses("Ana <ana@example.com>", "to", false).is_err());
+        assert!(check_addresses("ana@example.com, ", "to", false).is_err());
+
+        assert!(check_subject(" \r\n ").is_err());
+        assert_eq!(
+            check_subject("Hello\r\nBcc: evil@x.com").unwrap(),
+            "Hello Bcc: evil@x.com"
+        );
+        assert!(check_subject(&"s".repeat(MAX_SUBJECT_CHARS)).is_ok());
+        assert!(check_subject(&"s".repeat(MAX_SUBJECT_CHARS + 1)).is_err());
+    }
+
+    #[tokio::test]
+    async fn new_messages_encode_headers_and_deliver_to_every_recipient() {
+        let to = vec!["ana@example.com".to_string(), "bo@example.com".to_string()];
+        let cc = vec!["ops@example.com".to_string()];
+        let subject = "A very long ASCII subject line that exceeds sixty-five bytes so RFC 2047 folds it";
+        let body = "Merhaba,\n.dot line\nselamlar.";
+        let raw = compose_new(
+            "me@example.com",
+            &to,
+            &cc,
+            subject,
+            body,
+            "Sun, 29 Nov 2026 18:05:09 +0000",
+            "lore.2@example.com",
+        );
+        let text = String::from_utf8(raw.clone()).unwrap();
+        for line in text.split("\r\n") {
+            assert!(line.len() <= 78, "{line}");
+        }
+        assert!(!text.contains("In-Reply-To") && !text.contains("References"));
+        let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(parsed.subject(), Some(subject));
+        assert_eq!(parsed.to().unwrap().mailboxes().count(), 2);
+        assert_eq!(parsed.cc().unwrap().mailboxes().count(), 1);
+        assert_eq!(parsed.body_text(0).unwrap().replace("\r\n", "\n"), body);
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let stream = scripted(
+            vec![
+                "220 mail.example.com ESMTP\r\n",
+                "250-mail.example.com\r\n250 AUTH PLAIN\r\n",
+                "235 ok\r\n",
+                "250 ok\r\n",
+                "250 ok\r\n",
+                "250 ok\r\n",
+                "250 ok\r\n",
+                "354 go\r\n",
+                "250 queued\r\n",
+                "221 bye\r\n",
+            ],
+            log.clone(),
+        )
+        .await;
+        let recipients = vec![
+            "ana@example.com".into(),
+            "bo@example.com".into(),
+            "ops@example.com".into(),
+        ];
+        deliver_to(
+            stream,
+            "example.com",
+            "me@example.com",
+            "mail-password-1",
+            "me@example.com",
+            &recipients,
+            &raw,
+        )
+        .await
+        .unwrap();
+        let sent = log.lock().unwrap().clone();
+        let rcpts: Vec<&String> = sent.iter().filter(|line| line.starts_with("RCPT")).collect();
+        assert_eq!(
+            rcpts,
+            [
+                &"RCPT TO:<ana@example.com>".to_string(),
+                &"RCPT TO:<bo@example.com>".to_string(),
+                &"RCPT TO:<ops@example.com>".to_string(),
+            ]
+        );
     }
 }
