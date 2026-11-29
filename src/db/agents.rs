@@ -660,7 +660,7 @@ impl Db {
             for provider in super::PROVIDERS
                 .iter()
                 .copied()
-                .chain([super::MAIL_PROVIDER])
+                .chain([super::MAIL_PROVIDER, super::WHATSAPP_PROVIDER])
             {
                 tx.execute(
                     "INSERT OR IGNORE INTO ops_permissions (agent, provider, level)

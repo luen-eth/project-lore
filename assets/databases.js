@@ -102,7 +102,7 @@
     ui.adding = false; ui.editing = null;
   }
   function closeOthers() {
-    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeTodo", "closeMore", "closeVaultPanel", "closeServersPanel"]) {
+    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeTodo", "closeMore", "closeVaultPanel", "closeServersPanel", "closeWhatsappPanel"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* a panel that cannot close stays */ }
     }
     for (const id of ["backup", "profile"]) {

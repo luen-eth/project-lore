@@ -32,6 +32,7 @@ mod totp;
 mod users;
 mod vault;
 mod webauthn;
+mod whatsapp;
 
 #[cfg(test)]
 mod testdir;
@@ -165,6 +166,7 @@ async fn run() -> Result<()> {
                     "LORE_VIEWER_PASSWORD",
                     "LORE_RECAPTCHA_SECRET_KEY",
                     "LORE_VAULT_KEY",
+                    "LORE_WHATSAPP_DEEPSEEK_KEY",
                 ]
                 .map(|name| env_or(name, "")),
             )
@@ -545,6 +547,17 @@ async fn run() -> Result<()> {
     };
     let lore = lore.with_browser(browser.clone());
     let admin = admin.map(|admin| admin.with_browser(browser.clone()));
+    let whatsapp_hub = whatsapp::WhatsappHub::new(
+        db.clone(),
+        data_dir.clone(),
+        events.clone(),
+        vault.clone(),
+        guard.clone(),
+        whatsapp::EnvFallbacks::from_env(),
+    );
+    let lore = lore.with_whatsapp(whatsapp_hub.clone());
+    let admin = admin.map(|admin| admin.with_whatsapp(whatsapp_hub.clone()));
+    whatsapp_hub.start_if_enabled();
     let (app, agents) = app_and_agents(auth, lore, vault, events, admin);
     shutdown::watch_signals();
     let internal = match runner_listener {

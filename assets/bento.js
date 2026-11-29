@@ -505,7 +505,7 @@
   scrim.addEventListener("click", closePopups);
   function closePopups() {
     for (const name of ["closeBoard", "closeFiles", "closeIntegrations", "closeUsers", "closeAgentsPanel", "closeNotes", "closeTodo",
-      "closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeSearchModelPanel"]) {
+      "closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeSearchModelPanel"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* the next one */ }
     }
     for (const name of ["backup", "profile"]) {
@@ -695,7 +695,7 @@
     for (const [name, destination] of Object.entries(DESTINATIONS)) {
       if (name !== "searchmodel" && destination.shown()) destination.close();
     }
-    for (const name of ["closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeNotes", "closeTodo"]) {
+    for (const name of ["closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeNotes", "closeTodo"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* the next one */ }
     }
     searchPanel.hidden = false;
@@ -726,7 +726,7 @@
   });
   function placeSearchModel() {
     const items = [...menus.settings.menu.children];
-    const after = ["databases-toggle", "servers-toggle", "vault-toggle", "integrations-toggle"].map($).filter(Boolean)
+    const after = ["whatsapp-toggle", "databases-toggle", "servers-toggle", "vault-toggle", "integrations-toggle"].map($).filter(Boolean)
       .reduce((last, node) => (!last || items.indexOf(node) > items.indexOf(last) ? node : last), null);
     if (after && after.nextSibling !== searchModel) after.after(searchModel);
     searchModel.hidden = $("backup-toggle").hidden;

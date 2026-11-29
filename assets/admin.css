@@ -1298,3 +1298,17 @@ button.link:hover { color: var(--text); }
    (the browser's, say) asks for it, the profile comes in front of that
    panel, which shares its place and its layer. */
 .profile.reauth-front { z-index: 8; }
+
+.wa-qr-box {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin: 10px 0;
+}
+.wa-qr-box img {
+  background: #ffffff;
+  padding: 10px;
+  border-radius: 10px;
+  width: 220px;
+  height: 220px;
+}

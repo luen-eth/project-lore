@@ -105,6 +105,9 @@ Queries take a few tens of milliseconds because everything happens in one proces
 | `mail` | Look at the stored mailbox, read-only: `folders`, `list` (newest first, with filters) and `read` one message |
 | `mail_reply` | Reply to one message of the stored mailbox (level `full`, the default): plain text, only to the address the message names, a copy saved in the sent folder |
 | `mail_send` | Send a new e-mail from the stored mailbox (level `full`, the default): plain-text `subject` and `body` to plain `to` (and optional `cc`) addresses, a copy saved in the sent folder |
+| `whatsapp_messages` | List or search incoming and outgoing WhatsApp messages stored by lore, joined with the WhatsApp address book |
+| `whatsapp_contacts` | Read or manage the WhatsApp phone address book (`list`, `set`, `delete`), shared with the admin page |
+| `whatsapp_send` | Send a WhatsApp text message (level `full`) by `+country` phone number or by saved contact name |
 | `servers`, `ssh` | The servers the owner opened to you, and one command on one of them over SSH (see [Servers](#servers-running-commands-through-lore)) |
 | `server_upload`, `server_download` | Copy a file from the vault to a server, or from a server into the vault |
 | `vault_files`, `vault_file_get` | The files of the file vault you may read, and one of them (inline, or an authenticated download URL; see [The file vault](#the-file-vault)) |

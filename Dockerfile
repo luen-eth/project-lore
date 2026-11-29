@@ -13,6 +13,31 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked && cp target/release/lore /lore
 
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS whatsapp-build
+ARG TARGETARCH=amd64
+ARG GO_VERSION=1.27.4
+ARG GO_SHA256_AMD64=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+ARG GO_SHA256_ARM64=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && case "${TARGETARCH}" in \
+         amd64) sha="${GO_SHA256_AMD64}" ;; \
+         arm64) sha="${GO_SHA256_ARM64}" ;; \
+         *) echo "unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" -o /tmp/go.tgz \
+    && echo "${sha}  /tmp/go.tgz" | sha256sum -c - \
+    && tar -C /usr/local -xzf /tmp/go.tgz \
+    && rm /tmp/go.tgz
+ENV PATH="/usr/local/go/bin:${PATH}"
+WORKDIR /whatsapp
+COPY whatsapp-bridge/go.mod whatsapp-bridge/go.sum ./
+COPY whatsapp-bridge/main.go ./
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /lore-whatsapp .
+
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
@@ -20,6 +45,7 @@ RUN apt-get update \
     && useradd --system --uid 10001 --home-dir /data lore \
     && mkdir /data && chown lore:lore /data
 COPY --from=build /lore /usr/local/bin/lore
+COPY --from=whatsapp-build /lore-whatsapp /usr/local/bin/lore-whatsapp
 USER lore
 ENV LORE_DATA_DIR=/data \
     LORE_BIND=0.0.0.0:8080 \

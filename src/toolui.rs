@@ -292,6 +292,21 @@ pub const STATUS: &[Status] = &[
         en: ("Sending the mail…", "Mail sent"),
     },
     Status {
+        tool: "whatsapp_messages",
+        tr: ("WhatsApp mesajları okunuyor…", "WhatsApp mesajları okundu"),
+        en: ("Reading WhatsApp messages…", "WhatsApp messages read"),
+    },
+    Status {
+        tool: "whatsapp_contacts",
+        tr: ("WhatsApp rehberi açılıyor…", "WhatsApp rehberi güncellendi"),
+        en: ("Checking WhatsApp contacts…", "WhatsApp contacts ready"),
+    },
+    Status {
+        tool: "whatsapp_send",
+        tr: ("WhatsApp mesajı gönderiliyor…", "WhatsApp mesajı gönderildi"),
+        en: ("Sending WhatsApp message…", "WhatsApp message sent"),
+    },
+    Status {
         tool: "servers",
         tr: ("Sunucular listeleniyor…", "Sunucular listelendi"),
         en: ("Listing servers…", "Servers listed"),

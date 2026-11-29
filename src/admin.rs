@@ -28,6 +28,7 @@ mod security;
 mod servers;
 mod stats;
 mod vaultfiles;
+mod whatsapp;
 
 pub use binding::IpBind;
 
@@ -532,6 +533,7 @@ fn needs_fresh(method: &axum::http::Method, pattern: &str) -> bool {
     FRESH_ROUTES
         .iter()
         .chain(databases::FRESH_ROUTES)
+        .chain(whatsapp::FRESH_ROUTES)
         .any(|(m, path)| *m == method && *path == pattern)
 }
 
@@ -553,6 +555,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
         .chain(vaultfiles::ROUTES)
         .chain(browser::ROUTES)
         .chain(databases::ROUTES)
+        .chain(whatsapp::ROUTES)
         .find(|(m, path, _)| *m == method && *path == pattern)
         .map(|(_, _, access)| *access)
 }
@@ -648,6 +651,8 @@ pub struct Admin {
     browser: Option<Arc<crate::browser::Browser>>,
     /// Brokered database access: limits, address rule and slots.
     db_vault: Arc<crate::databases::DatabaseVault>,
+    /// The WhatsApp bridge and DeepSeek v4 Flash command assistant.
+    whatsapp: Option<Arc<crate::whatsapp::WhatsappHub>>,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -726,7 +731,14 @@ impl Admin {
             file_vault: Arc::default(),
             browser: None,
             db_vault: Arc::default(),
+            whatsapp: None,
         }
+    }
+
+    /// Shares the WhatsApp hub with the MCP tools.
+    pub fn with_whatsapp(mut self, whatsapp: Arc<crate::whatsapp::WhatsappHub>) -> Self {
+        self.whatsapp = Some(whatsapp);
+        self
     }
 
     /// Shares the agent browser with the MCP tools.
@@ -1216,6 +1228,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .merge(vaultfiles::routes())
         .merge(browser::routes())
         .merge(databases::routes())
+        .merge(whatsapp::routes())
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(admin.clone(), guard))
         // Before the guard: a cross-site write is refused whoever sent it.
@@ -1252,6 +1265,7 @@ fn build_id() -> String {
         .hash(&mut hasher);
     (browser::SCRIPT, browser::FLOATWIN).hash(&mut hasher);
     databases::SCRIPT.hash(&mut hasher);
+    whatsapp::SCRIPT.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
@@ -9367,7 +9381,12 @@ mod tests {
     async fn every_write_route_refuses_a_cross_site_request() {
         let (base, _admin) = serve().await;
         let http = reqwest::Client::new();
-        for (method, path, _) in ROUTES.iter().chain(builtin::ROUTES).chain(aistatus::ROUTES) {
+        for (method, path, _) in ROUTES
+            .iter()
+            .chain(builtin::ROUTES)
+            .chain(aistatus::ROUTES)
+            .chain(whatsapp::ROUTES)
+        {
             if *method == "GET" {
                 continue;
             }
@@ -9712,6 +9731,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn whatsapp_admin_settings_contacts_and_messages_work_and_seal_deepseek_key() {
+        let (base, admin) = serve().await;
+        sign_in(&admin, "wa-admin", SignedIn::builtin_admin());
+
+        // Save personal phone + DeepSeek API key.
+        let res = send_as(
+            reqwest::Method::PUT,
+            &base,
+            "/admin/api/whatsapp/settings",
+            "wa-admin",
+            json!({
+                "enabled": true,
+                "assistant_enabled": true,
+                "owner_phone": "+90 000 222 3344",
+                "deepseek_model": "deepseek-v4-flash",
+                "deepseek_key": "sk-test-deepseek-wa-key-7890", // lore:allow-secret (fake test value)
+                "system_prompt": "Her zaman Türkçe yanıt ver."
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), 200);
+
+        // Save and list a contact in Rehber.
+        let res = send_as(
+            reqwest::Method::POST,
+            &base,
+            "/admin/api/whatsapp/contacts",
+            "wa-admin",
+            json!({
+                "phone": "+900008889900",
+                "name": "Ayşe Demir",
+                "tags": "ekip",
+                "notes": "Proje yöneticisi"
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), 200);
+
+        // Overview returns normalized owner_phone, normalized `deepseek-flash`,
+        // key hint `7890`, and NEVER exposes the raw API key!
+        let res = get_as(&base, "/admin/api/whatsapp", "wa-admin").await;
+        assert_eq!(res.status(), 200);
+        let raw = res.text().await.unwrap();
+        assert!(!raw.contains("sk-test-deepseek-wa-key-7890"), "{raw}"); // lore:allow-secret (fake test value)
+        let body: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(body["settings"]["owner_phone"], "+900002223344");
+        assert_eq!(body["settings"]["deepseek_model"], "deepseek-flash");
+        assert_eq!(body["settings"]["has_deepseek_key"], true);
+        assert_eq!(body["settings"]["deepseek_hint"], "7890");
+        assert_eq!(body["contacts"][0]["name"], "Ayşe Demir");
+
+        // Delete contact.
+        let res = send_as(
+            reqwest::Method::POST,
+            &base,
+            "/admin/api/whatsapp/contacts/delete",
+            "wa-admin",
+            json!({ "phone": "+900008889900" }),
+        )
+        .await;
+        assert_eq!(res.status(), 200);
+        let del: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(del["deleted"], true);
+    }
+
+    #[tokio::test]
     async fn the_authenticator_app_needs_the_vault() {
         let (base, _admin) = serve_with(None).await;
         let response = send_as(
@@ -9820,7 +9905,11 @@ mod tests {
         let (codes, hashes) = crate::totp::new_recovery_codes(&account).unwrap();
         admin.db.replace_recovery_codes(&account, &hashes).unwrap();
         make_stale(&admin, "luis-token");
-        for (method, path) in FRESH_ROUTES.iter().chain(databases::FRESH_ROUTES) {
+        for (method, path) in FRESH_ROUTES
+            .iter()
+            .chain(databases::FRESH_ROUTES)
+            .chain(whatsapp::FRESH_ROUTES)
+        {
             let path = path.replace("{id}", "1").replace("{name}", "viewer");
             let response = send_as(
                 reqwest::Method::from_bytes(method.as_bytes()).unwrap(),

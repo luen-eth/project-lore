@@ -27,6 +27,8 @@ mod vaults;
 pub use vaults::*;
 mod databases;
 pub use databases::*;
+mod whatsapp;
+pub use whatsapp::*;
 
 pub const KINDS: &[&str] = &["update", "decision", "bug", "note", "todo"];
 
@@ -404,13 +406,14 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// `files.embedding_next`, the vectors of the model a runtime switch moves
 /// to (NULL outside a switch; see `EMBEDDING_SWITCH_SCHEMA_VERSION`); an
 /// older binary ignores them.
-pub const SCHEMA_VERSION: i64 = EMBEDDING_SWITCH_SCHEMA_VERSION;
+pub const SCHEMA_VERSION: i64 = WHATSAPP_SCHEMA_VERSION;
 
 /// The schema version that adds the embedding switch's columns.
 pub const EMBEDDING_SWITCH_SCHEMA_VERSION: i64 = 14;
 
 // The newest schema step is the one `SCHEMA_VERSION` names.
 const _: () = assert!(DATABASES_SCHEMA_VERSION < EMBEDDING_SWITCH_SCHEMA_VERSION);
+const _: () = assert!(EMBEDDING_SWITCH_SCHEMA_VERSION < WHATSAPP_SCHEMA_VERSION);
 
 /// The embedding switch's columns: the next model's vectors while a switch
 /// runs. Added whenever missing, whatever version the database records
@@ -5195,6 +5198,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(vaults::SCHEMA)?;
     conn.execute_batch(browser::SCHEMA)?;
     databases::migrate(conn)?;
+    whatsapp::migrate(conn)?;
     add_missing_columns(conn)?;
     add_columns(conn, EMBEDDING_SWITCH_COLUMNS)?;
     migrate_fts(conn)?;
@@ -5851,12 +5855,12 @@ fn normalize_file_project(project: &str) -> Result<String> {
 /// HTTP path can never pick up the mailbox's row.
 fn normalize_level_provider(provider: &str) -> Result<String> {
     let provider = provider.trim().to_lowercase();
-    if provider == MAIL_PROVIDER || provider == BROWSER_PROVIDER {
+    if provider == MAIL_PROVIDER || provider == BROWSER_PROVIDER || provider == WHATSAPP_PROVIDER {
         Ok(provider)
     } else {
         normalize_provider(&provider).map_err(|_| {
             anyhow::anyhow!(
-                "provider must be one of: {}, {MAIL_PROVIDER}, {BROWSER_PROVIDER}",
+                "provider must be one of: {}, {MAIL_PROVIDER}, {BROWSER_PROVIDER}, {WHATSAPP_PROVIDER}",
                 PROVIDERS.join(", ")
             )
         })
@@ -7366,7 +7370,7 @@ mod tests {
             for _ in 0..2 {
                 let db = Db::open(&path).unwrap();
                 let conn = db.lock();
-                assert_eq!(schema_version(&conn).unwrap(), 14);
+                assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
                 for table in ["entries", "files"] {
                     let has: bool = conn
                         .query_row(
@@ -7383,7 +7387,7 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
-        assert_eq!(SCHEMA_VERSION, EMBEDDING_SWITCH_SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, WHATSAPP_SCHEMA_VERSION);
     }
 
     #[test]
