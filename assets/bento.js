@@ -748,7 +748,8 @@
       if (response.ok) return null;
       const body = await response.json().catch(() => ({}));
       return body.error || `the server answered ${response.status}`;
-    } catch (_) {
+    } catch (error) {
+      if (error && error.message === "signed out") return "your session ended; sign in again";
       return "the server could not be reached";
     }
   }
