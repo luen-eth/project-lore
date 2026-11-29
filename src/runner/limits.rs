@@ -223,11 +223,7 @@ static MEMORY: Mutex<Memory> = Mutex::new(Memory::new());
 /// The account's limits, as `limits` answers them.
 pub async fn read(driver: &Driver) -> AccountLimits {
     let now = Instant::now();
-    if let Some(cached) = MEMORY
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .cached(now)
-    {
+    if let Some(cached) = MEMORY.lock().unwrap_or_else(|e| e.into_inner()).cached(now) {
         return cached;
     }
     let mut outcome = match tokio::time::timeout(TOTAL_WAIT, fetch(driver)).await {
@@ -256,7 +252,10 @@ fn finish(driver: &Driver, limits: &mut AccountLimits) {
         extra.label = clean_label(&driver.redact(&extra.label));
         extra.value = clean_label(&driver.redact(&extra.value));
     }
-    limits.plan = limits.plan.as_deref().map(|plan| clean_label(&driver.redact(plan)));
+    limits.plan = limits
+        .plan
+        .as_deref()
+        .map(|plan| clean_label(&driver.redact(plan)));
     for text in [&mut limits.note, &mut limits.error] {
         *text = text
             .as_deref()
@@ -504,7 +503,10 @@ async fn codex(driver: &Driver) -> Outcome {
         }
     }
     let Some(account_id) = auth.account_id else {
-        return Outcome::error("subscription", "the stored sign-in names no ChatGPT account");
+        return Outcome::error(
+            "subscription",
+            "the stored sign-in names no ChatGPT account",
+        );
     };
     let reply = match get(
         CODEX_USAGE_URL,
@@ -732,7 +734,10 @@ fn credits_text(
 /// first.)
 pub fn wham_usage(value: &Value, limits: &mut AccountLimits) {
     wham_bucket(value.get("rate_limit"), "", limits);
-    if let Some(more) = value.get("additional_rate_limits").and_then(Value::as_array) {
+    if let Some(more) = value
+        .get("additional_rate_limits")
+        .and_then(Value::as_array)
+    {
         for bucket in more {
             let name = bucket
                 .get("limit_name")
@@ -1306,7 +1311,13 @@ pub fn clean_label(text: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    shorten(one.split_whitespace().collect::<Vec<_>>().join(" ").as_str(), LABEL_CHARS)
+    shorten(
+        one.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .as_str(),
+        LABEL_CHARS,
+    )
 }
 
 /// Text to show as it is: escape sequences and control characters (but
@@ -1402,7 +1413,12 @@ mod tests {
         assert_eq!(sign_in.access_token, "fake-access-0001");
         assert_eq!(sign_in.expires_at_ms, Some(1_795_962_600_000));
         assert_eq!(sign_in.plan.as_deref(), Some("max"));
-        assert!(sign_in.scopes.unwrap().contains(&"user:profile".to_string()));
+        assert!(
+            sign_in
+                .scopes
+                .unwrap()
+                .contains(&"user:profile".to_string())
+        );
         assert!(claude_sign_in(br#"{"claudeAiOauth":{}}"#).is_none());
         assert!(claude_sign_in(b"not json").is_none());
     }
@@ -1453,8 +1469,17 @@ mod tests {
         );
         assert_eq!(paid.windows.len(), 2);
         assert_eq!(paid.windows[1].label, "weekly");
-        assert_eq!(paid.extra, vec![LimitExtra { label: "Credits".into(), value: "17.5".into() }]);
-        assert_eq!(paid.note.as_deref(), Some("limit reached (rate limit reached)"));
+        assert_eq!(
+            paid.extra,
+            vec![LimitExtra {
+                label: "Credits".into(),
+                value: "17.5".into()
+            }]
+        );
+        assert_eq!(
+            paid.note.as_deref(),
+            Some("limit reached (rate limit reached)")
+        );
     }
 
     #[test]
@@ -1560,7 +1585,12 @@ mod tests {
         assert_eq!(clean_label(&"x".repeat(100)).chars().count(), LABEL_CHARS);
         let raw = sanitize_text("\u{1b}[31mred\u{1b}[0m\r\nline\u{0}two", 100);
         assert_eq!(raw, "red\nlinetwo");
-        assert_eq!(sanitize_text(&"y".repeat(5000), RAW_TEXT_CHARS).chars().count(), RAW_TEXT_CHARS);
+        assert_eq!(
+            sanitize_text(&"y".repeat(5000), RAW_TEXT_CHARS)
+                .chars()
+                .count(),
+            RAW_TEXT_CHARS
+        );
     }
 
     fn fake(label: &str, kind: Kind, body: &str) -> (std::path::PathBuf, Driver) {
@@ -1609,8 +1639,8 @@ mod tests {
              esac; done\n",
         );
         let exp = unix_now() + 3600;
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(format!(r#"{{"exp":{exp}}}"#));
+        let payload =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{exp}}}"#));
         let auth = json!({
             "OPENAI_API_KEY": null,
             "tokens": { "access_token": format!("h.{payload}.s"), "account_id": "acct", "refresh_token": "r" },
@@ -1634,7 +1664,11 @@ mod tests {
         let outcome = codex(&driver).await;
         assert!(outcome.limits.note.unwrap().contains("expired"));
         // An API key: nothing to read.
-        std::fs::write(dir.join("state/codex-auth.json"), r#"{"OPENAI_API_KEY":"sk-fake"}"#).unwrap(); // lore:allow-secret (fake test value)
+        std::fs::write(
+            dir.join("state/codex-auth.json"),
+            r#"{"OPENAI_API_KEY":"sk-fake"}"#,
+        )
+        .unwrap(); // lore:allow-secret (fake test value)
         let outcome = codex(&driver).await;
         assert_eq!(outcome.limits.account_kind, "api_key");
         assert_eq!(outcome.limits.note.as_deref(), Some(NO_QUOTA_API));
@@ -1655,10 +1689,18 @@ mod tests {
         // Without a sign-in, and with a key only: nothing is started.
         let outcome = gemini(&driver).await;
         assert_eq!(outcome.limits.account_kind, "none");
-        std::fs::write(dir.join("state/secrets.env"), "GEMINI_API_KEY=fake-gemini-key-0001\n").unwrap(); // lore:allow-secret (fake test value)
+        std::fs::write(
+            dir.join("state/secrets.env"),
+            "GEMINI_API_KEY=fake-gemini-key-0001\n",
+        )
+        .unwrap(); // lore:allow-secret (fake test value)
         let outcome = gemini(&driver).await;
         assert_eq!(outcome.limits.note.as_deref(), Some(NO_QUOTA_API));
-        std::fs::write(dir.join("state/gemini-oauth-token"), r#"{"refresh_token":"fake-refresh-0000001"}"#).unwrap(); // lore:allow-secret (fake test value)
+        std::fs::write(
+            dir.join("state/gemini-oauth-token"),
+            r#"{"refresh_token":"fake-refresh-0000001"}"#,
+        )
+        .unwrap(); // lore:allow-secret (fake test value)
         let outcome = gemini(&driver).await;
         assert_eq!(outcome.limits.error, None, "{:?}", outcome.limits);
         assert_eq!(outcome.limits.windows[0].label, "Pro");
@@ -1668,7 +1710,10 @@ mod tests {
         let mut outcome = gemini(&driver).await;
         finish(&driver, &mut outcome.limits);
         assert!(outcome.limits.windows.is_empty());
-        assert_eq!(outcome.limits.raw_text.as_deref(), Some("You used 60% today"));
+        assert_eq!(
+            outcome.limits.raw_text.as_deref(),
+            Some("You used 60% today")
+        );
         // A run holds the container: no process.
         driver.occupancy().start_run().unwrap();
         assert!(gemini(&driver).await.busy);
@@ -1681,7 +1726,11 @@ mod tests {
         // Claude with a setup token.
         let (dir, driver) = fake("claude", Kind::Claude, "#!/bin/sh\nexit 0\n");
         assert_eq!(claude(&driver).await.limits.account_kind, "none");
-        std::fs::write(dir.join("state/secrets.env"), "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-fake\n").unwrap(); // lore:allow-secret (fake test value)
+        std::fs::write(
+            dir.join("state/secrets.env"),
+            "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-fake\n",
+        )
+        .unwrap(); // lore:allow-secret (fake test value)
         let outcome = claude(&driver).await;
         assert!(outcome.limits.note.unwrap().starts_with(UNAVAILABLE));
         std::fs::remove_file(dir.join("state/secrets.env")).unwrap();
@@ -1699,15 +1748,29 @@ mod tests {
             r#"{"claudeAiOauth":{"accessToken":"fake-access","expiresAt":1000,"scopes":["user:profile"]}}"#, // lore:allow-secret (fake test value)
         )
         .unwrap();
-        assert!(claude(&driver).await.limits.note.unwrap().contains("expired"));
+        assert!(
+            claude(&driver)
+                .await
+                .limits
+                .note
+                .unwrap()
+                .contains("expired")
+        );
         let _ = std::fs::remove_dir_all(&dir);
         // opencode with only an Anthropic key.
         let (dir, driver) = fake("opencode", Kind::Opencode, "#!/bin/sh\nexit 0\n");
         assert_eq!(opencode(&driver).await.limits.account_kind, "none");
-        std::fs::write(dir.join("state/secrets.env"), "ANTHROPIC_API_KEY=sk-ant-api-fake\n").unwrap(); // lore:allow-secret (fake test value)
+        std::fs::write(
+            dir.join("state/secrets.env"),
+            "ANTHROPIC_API_KEY=sk-ant-api-fake\n",
+        )
+        .unwrap(); // lore:allow-secret (fake test value)
         let outcome = opencode(&driver).await;
         assert_eq!(outcome.limits.account_kind, "api_key");
-        assert_eq!(outcome.limits.note.as_deref(), Some("Anthropic: API key: no quota API"));
+        assert_eq!(
+            outcome.limits.note.as_deref(),
+            Some("Anthropic: API key: no quota API")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1723,7 +1786,14 @@ mod tests {
             ..LimitWindow::default()
         });
         memory.record(start, first);
-        assert_eq!(memory.cached(start + Duration::from_secs(30)).unwrap().windows.len(), 1);
+        assert_eq!(
+            memory
+                .cached(start + Duration::from_secs(30))
+                .unwrap()
+                .windows
+                .len(),
+            1
+        );
         assert!(memory.cached(start + RUNNER_FLOOR).is_none());
         // Busy: the last reading, said to be the last one.
         let shown = memory.record(start + RUNNER_FLOOR, Outcome::busy("subscription"));

@@ -900,7 +900,10 @@ mod tests {
                 ..AccountLimits::default()
             }),
         });
-        assert!(!shown.contains("raw_text") && !shown.contains("plan"), "{shown}");
+        assert!(
+            !shown.contains("raw_text") && !shown.contains("plan"),
+            "{shown}"
+        );
     }
 
     #[test]

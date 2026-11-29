@@ -210,7 +210,7 @@ pub(super) fn routes() -> Router<Arc<Admin>> {
 /// site submits (even a sibling subdomain, which `SameSite` lets through)
 /// cannot send `Content-Type: application/json` without the browser
 /// asking first, and lore never says yes.
-async fn json_only(request: Request, next: Next) -> Response {
+pub(super) async fn json_only(request: Request, next: Next) -> Response {
     let changes = !matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS

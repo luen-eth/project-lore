@@ -945,6 +945,8 @@ pub struct Hub {
     watching: AtomicBool,
     /// Where the activity feed's notes are published (the admin page's).
     events: OnceLock<crate::events::Events>,
+    /// The latest usage limits of each agent's account (AI Status).
+    pub limits: crate::aistatus::Cache,
 }
 
 impl Hub {
@@ -978,6 +980,7 @@ impl Hub {
             watch_panics: AtomicBool::new(false),
             watching: AtomicBool::new(false),
             events: OnceLock::new(),
+            limits: crate::aistatus::Cache::default(),
         }
     }
 
@@ -2722,6 +2725,55 @@ esac
         })
         .await
         .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[tokio::test]
+    async fn an_agent_s_limits_come_back_over_the_link_into_the_cache() {
+        let pair = listen().await;
+        let secret = format!("{CODEX_SECRET}x");
+        start(config(&pair, "deepseek-builtin", Kind::Opencode, &secret));
+        connected(&pair.hub, "deepseek-builtin").await;
+        assert!(crate::aistatus::spawn_fetch(&pair.hub, "deepseek-builtin"));
+        // One request at a time, and none again within the interval.
+        assert!(!crate::aistatus::spawn_fetch(&pair.hub, "deepseek-builtin"));
+        let deadline = std::time::Instant::now() + WAIT;
+        let view = loop {
+            let view = pair
+                .hub
+                .limits
+                .view("deepseek-builtin", std::time::Instant::now());
+            if !view.fetching {
+                break view;
+            }
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(view.error, None);
+        let limits = view.limits.unwrap();
+        // lore's own name for the agent; no key stored: nothing was asked.
+        assert_eq!(limits.agent, "deepseek-builtin");
+        assert_eq!(limits.account_kind, "none");
+        assert_eq!(limits.note.as_deref(), Some("no API key stored"));
+        assert!(limits.fetched_at > 0);
+        assert!(!crate::aistatus::spawn_fetch(&pair.hub, "deepseek-builtin"));
+        // An agent that is not connected is not asked.
+        assert!(crate::aistatus::spawn_fetch(&pair.hub, "codex-builtin"));
+        let deadline = std::time::Instant::now() + WAIT;
+        while pair
+            .hub
+            .limits
+            .view("codex-builtin", std::time::Instant::now())
+            .fetching
+        {
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let view = pair
+            .hub
+            .limits
+            .view("codex-builtin", std::time::Instant::now());
+        assert!(view.limits.is_none());
+        assert!(view.error.unwrap().contains("not connected"));
     }
 
     #[tokio::test]

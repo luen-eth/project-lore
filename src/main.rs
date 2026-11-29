@@ -1,6 +1,7 @@
 //! project-lore: a shared second brain for coding agents, served over MCP.
 
 mod admin;
+mod aistatus;
 mod auth;
 mod avatars;
 mod browser;

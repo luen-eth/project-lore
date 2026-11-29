@@ -16,6 +16,7 @@ use std::{
 use std::convert::Infallible;
 
 mod agents;
+mod aistatus;
 mod bento;
 mod binding;
 mod browser;
@@ -545,6 +546,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
     ROUTES
         .iter()
         .chain(builtin::ROUTES)
+        .chain(aistatus::ROUTES)
         .chain(bento::ROUTES)
         .chain(stats::ROUTES)
         .chain(servers::ROUTES)
@@ -1207,6 +1209,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
                 .delete(delete_user),
         )
         .merge(builtin::routes())
+        .merge(aistatus::routes())
         .merge(bento::routes())
         .merge(stats::routes())
         .merge(servers::routes())
@@ -5195,6 +5198,58 @@ mod tests {
         assert!(disk["used"].as_u64().unwrap() <= disk["total"].as_u64().unwrap());
         // Figures only: no path of the data directory.
         assert!(!data.contains("lore-admin-test"), "{data}");
+    }
+
+    #[tokio::test]
+    async fn ai_status_is_for_every_signed_in_user_and_takes_json_writes_only() {
+        let (base, _admin) = serve().await;
+        let client = reqwest::Client::new();
+        let status = client
+            .get(format!("{base}/admin/api/ai-status"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, 401);
+        let status = client
+            .post(format!("{base}/admin/api/ai-status/refresh"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, 401);
+        for token in ["viewer-token", "admin-token"] {
+            let response = client
+                .get(format!("{base}/admin/api/ai-status"))
+                .header(header::COOKIE, format!("{COOKIE}={token}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{token}");
+            // No built-in agents in this lore: it says so.
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(body["configured"], false);
+            let response = client
+                .post(format!("{base}/admin/api/ai-status/refresh"))
+                .header(header::COOKIE, format!("{COOKIE}={token}"))
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{token}");
+            // A form post is refused.
+            let status = client
+                .post(format!("{base}/admin/api/ai-status/refresh"))
+                .header(header::COOKIE, format!("{COOKIE}={token}"))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body("a=b")
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(status, 415, "{token}");
+        }
     }
 
     #[tokio::test]
@@ -9314,7 +9369,7 @@ mod tests {
     async fn every_write_route_refuses_a_cross_site_request() {
         let (base, _admin) = serve().await;
         let http = reqwest::Client::new();
-        for (method, path, _) in ROUTES.iter().chain(builtin::ROUTES) {
+        for (method, path, _) in ROUTES.iter().chain(builtin::ROUTES).chain(aistatus::ROUTES) {
             if *method == "GET" {
                 continue;
             }
