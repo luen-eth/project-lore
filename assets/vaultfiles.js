@@ -136,10 +136,40 @@
     }).observe(login, { attributes: true, attributeFilter: ["hidden"] });
   }
 
+  /* The file manager (admin.js): folders on the left, files in the middle,
+     a file's panel on the right. Created once, so its folder and view stay. */
+  const search = input("search", "Search files", ui.query);
+  search.className = "fm-search";
+  search.setAttribute("aria-label", "Search the vault");
+  search.addEventListener("change", () => { ui.query = search.value.trim(); load(); });
+  const pickFiles = input("file");
+  pickFiles.multiple = true;
+  pickFiles.hidden = true;
+  const uploadButton = button("Upload", "fm-add", () => pickFiles.click());
+  pickFiles.addEventListener("change", () => { queue(Array.from(pickFiles.files || []), fmCurrent()); pickFiles.value = ""; });
+  let manager = null;
+  const fmView = createFileManager({
+    storageKey: "lore.fm.vault", rootLabel: "Vault", emptyText: "This folder is empty.",
+    onOpen: async (item) => { ui.open = item.id; ui.newLink = null; await loadDetail(item.id); render(); },
+  });
+  fmView.slot.append(search, uploadButton, pickFiles);
+  manager = { root: fmView.root, items: fmView.setItems, setEmpty: fmView.setEmpty };
+  const fmCurrent = () => fmView.current();
+  fmView.root.addEventListener("dragover", (event) => {
+    if (!may("write") || !(event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files"))) return;
+    event.preventDefault();
+    fmView.root.classList.add("drop");
+  });
+  fmView.root.addEventListener("dragleave", (event) => { if (!fmView.root.contains(event.relatedTarget)) fmView.root.classList.remove("drop"); });
+  fmView.root.addEventListener("drop", (event) => {
+    event.preventDefault();
+    fmView.root.classList.remove("drop");
+    if (may("write") && ui.data && ui.data.vault_enabled) queue(Array.from(event.dataTransfer.files || []), fmCurrent());
+  });
+
   async function load() {
     try {
       const query = new URLSearchParams();
-      if (ui.folder) query.set("folder", ui.folder);
       if (ui.query) query.set("query", ui.query);
       const response = await api("/admin/api/vault/files?" + query.toString());
       if (!response.ok) throw new Error(String(response.status));
@@ -196,23 +226,29 @@
     }
     scroll.append(usage);
 
-    if (may("write") && data.vault_enabled) scroll.append(uploader());
+    const writable = may("write") && data.vault_enabled;
+    uploadButton.hidden = !writable;
+    const progress = el("div", "vault-uploads");
+    for (const upload of ui.uploads) progress.append(upload.node);
+    if (ui.uploads.length) scroll.append(progress);
 
-    const filters = el("div", "board-filters");
-    const folder = input("text", "folder", ui.folder);
-    const search = input("search", "search names, descriptions, tags", ui.query);
-    const apply = () => { ui.folder = folder.value.trim(); ui.query = search.value.trim(); load(); };
-    folder.addEventListener("change", apply);
-    search.addEventListener("change", apply);
-    filters.append(folder, search);
-    scroll.append(filters);
-
-    if (ui.detail) scroll.append(detailPanel(ui.detail));
-
-    const list = el("ul", "board-list");
-    if (!data.files.length) list.append(el("li", "none", "No file yet."));
-    for (const file of data.files) list.append(row(file));
-    scroll.append(list);
+    manager.items(data.files.map((file) => ({
+      id: file.id, name: file.name, folder: file.folder || "", size: file.size, modified: file.updated_at,
+      owner: file.owner, description: file.description || "",
+      title: `${(file.folder ? file.folder + "/" : "") + file.name}\n${file.content_type} · agents: ${file.agent_access}` + (file.description ? "\n" + file.description : ""),
+      badges: [
+        ...(file.agent_written ? [{ text: "agent", tone: "warn" }] : []),
+        ...(file.flagged ? [{ text: "secret flagged", tone: "bad" }] : []),
+        ...(file.active_links ? [{ text: `${file.active_links} link${file.active_links === 1 ? "" : "s"}` }] : []),
+        { text: "v" + file.latest_version },
+      ],
+    })), Boolean(ui.query));
+    manager.setEmpty(ui.query ? "No file matches." : "This folder is empty.",
+      writable ? "Drop files here, or press Upload." : "");
+    const layout = el("div", "vault-manager" + (ui.detail ? " with-detail" : ""));
+    layout.append(manager.root);
+    if (ui.detail) layout.append(detailPanel(ui.detail));
+    scroll.append(layout);
 
     const active = (data.links || []).filter((l) => !l.revoked_at && l.expires_at > data.now && (l.max_downloads === null || l.downloads < l.max_downloads));
     if (active.length) {
@@ -224,44 +260,6 @@
       }
       scroll.append(section);
     }
-  }
-
-  function row(file) {
-    const item = el("li", "board-item vault-file");
-    const top = el("div", "board-item-head");
-    const title = el("button", "link board-title", (file.folder ? file.folder + "/" : "") + file.name);
-    title.type = "button";
-    title.addEventListener("click", async () => { ui.open = file.id; ui.newLink = null; await loadDetail(file.id); render(); });
-    top.append(title);
-    if (file.agent_written) top.append(el("span", "pill agent", "agent"));
-    if (file.flagged) top.append(el("span", "pill bad", "secret flagged"));
-    if (file.active_links) top.append(el("span", "pill", `${file.active_links} public link${file.active_links === 1 ? "" : "s"}`));
-    top.append(el("span", "board-id", `#${file.id} v${file.latest_version}`));
-    item.append(top);
-    item.append(el("p", "board-meta", `${size(file.size)} · ${file.content_type} · owner ${file.owner} (${file.owner_kind}) · agents: ${file.agent_access} · updated ${file.updated_at}`));
-    if (file.description) item.append(el("p", "board-body", file.description.length > 200 ? file.description.slice(0, 200) + "…" : file.description));
-    return item;
-  }
-
-  /* Uploads: drag and drop or a picker; XHR for progress; two at once. */
-  function uploader() {
-    const box = el("div", "vault-section");
-    const drop = el("div", "vault-drop", "Drop files here to upload them, or ");
-    const pick = input("file");
-    pick.multiple = true;
-    const folder = input("text", "folder (optional)", ui.folder);
-    drop.append(pick);
-    drop.addEventListener("dragover", (event) => { event.preventDefault(); drop.classList.add("over"); });
-    drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-    drop.addEventListener("drop", (event) => {
-      event.preventDefault();
-      drop.classList.remove("over");
-      queue(Array.from(event.dataTransfer.files || []), folder.value.trim());
-    });
-    pick.addEventListener("change", () => { queue(Array.from(pick.files || []), folder.value.trim()); pick.value = ""; });
-    box.append(field("Upload into folder", folder), drop);
-    for (const upload of ui.uploads) box.append(upload.node);
-    return box;
   }
 
   function queue(files, folder) {

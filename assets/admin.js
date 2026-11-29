@@ -129,6 +129,338 @@ function avatarNode(name, className, id) {
   return holder;
 }
 
+/* ---------- A file manager's view (the Files page and the vault) ----------
+   One shared widget: a folder tree on the left, breadcrumbs and a list/grid
+   switch on top, folders first and then files, with the owner's avatar.
+   It only shows what the page gives it: items are { id, name, folder, size,
+   modified, owner, ext?, badges?, title?, description? } and `folder` is a
+   path like "project/docs". Plain DOM with textContent only. */
+const FM_TYPES = {
+  doc: ["md", "markdown", "rst", "doc", "docx", "rtf"], text: ["txt", "log", "text"],
+  data: ["json", "yaml", "yml", "toml", "xml", "ini", "env"], sheet: ["csv", "tsv", "xls", "xlsx"],
+  code: ["sql", "js", "ts", "py", "rs", "go", "sh", "html", "css", "c", "cpp", "java"],
+  pdf: ["pdf"], image: ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"], archive: ["zip", "tar", "gz", "tgz", "7z"],
+};
+const FM_COLORS = { doc: "#6ea8fe", text: "#9aa6c0", data: "#e6c15a", sheet: "#5fe0a0", code: "#c79bff", pdf: "#ff7a90", image: "#ff9ecd", archive: "#ffb86b", other: "#8790a6" };
+
+function fmType(name, hint) {
+  const ext = (hint || (String(name).includes(".") ? String(name).split(".").pop() : "")).toLowerCase();
+  for (const [type, list] of Object.entries(FM_TYPES)) if (list.includes(ext)) return type;
+  return "other";
+}
+
+/* A small inline icon: a sheet with a folded corner and a type mark, or a folder. */
+function fmIcon(type, big) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "fm-icon" + (big ? " big" : ""));
+  const add = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    svg.append(node);
+  };
+  if (type === "folder") {
+    add("path", { d: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", fill: "#6ea8fe", "fill-opacity": "0.85" });
+    add("path", { d: "M3 10h18", stroke: "#0b101c", "stroke-opacity": "0.25", "stroke-width": "1" });
+    return svg;
+  }
+  const color = FM_COLORS[type] || FM_COLORS.other;
+  add("path", { d: "M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", fill: color, "fill-opacity": "0.22", stroke: color, "stroke-width": "1.3" });
+  add("path", { d: "M14 3v5h5", fill: "none", stroke: color, "stroke-width": "1.3" });
+  const marks = {
+    doc: "M8 12h8M8 15h8M8 18h5", text: "M8 12h8M8 15h6M8 18h7", data: "M10 12c-1.5 0-1.5 1-1.5 2s0 2-1.5 2M14 12c1.5 0 1.5 1 1.5 2s0 2 1.5 2",
+    sheet: "M8 12h8M8 15h8M8 18h8M12 11v8", code: "M10 13l-2 2 2 2M14 13l2 2-2 2", pdf: "M8 17v-5h2a1.4 1.4 0 0 1 0 2.8H8M13 12v5",
+    image: "M8 18l3-4 2 2 2-3 2 5z", archive: "M12 10v8M10.5 11h3M10.5 14h3",
+  };
+  if (marks[type]) add("path", { d: marks[type], fill: "none", stroke: color, "stroke-width": "1.3", "stroke-linecap": "round", "stroke-linejoin": "round" });
+  return svg;
+}
+
+function fmWhen(iso) {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (isNaN(date)) return String(iso);
+  const now = new Date();
+  const sameDay = date.toDateString() === now.toDateString();
+  return sameDay
+    ? date.toLocaleTimeString(undefined, { timeStyle: "short" })
+    : date.toLocaleDateString(undefined, { year: date.getFullYear() === now.getFullYear() ? undefined : "numeric", month: "short", day: "numeric" });
+}
+
+function createFileManager(options) {
+  const opts = Object.assign({ storageKey: "lore.fm.view", rootLabel: "All files", emptyText: "Nothing here yet.", formatSize: humanSize }, options);
+  const fm = { folder: "", selected: null, view: "list", sort: { key: "name", dir: 1 }, items: [], extra: [], flat: false, expanded: new Set([""]) };
+  try { if (localStorage.getItem(opts.storageKey) === "grid") fm.view = "grid"; } catch (_) { /* default */ }
+
+  const root = el("div", "fm");
+  const tree = el("nav", "fm-tree");
+  tree.setAttribute("aria-label", "Folders");
+  const main = el("div", "fm-main");
+  const bar = el("div", "fm-bar");
+  const crumbs = el("div", "fm-crumbs");
+  crumbs.setAttribute("aria-label", "Current folder");
+  const picker = el("select", "fm-folder-select");
+  picker.setAttribute("aria-label", "Folder");
+  const slot = el("div", "fm-slot");
+  const switcher = el("div", "fm-switch");
+  switcher.setAttribute("role", "group");
+  switcher.setAttribute("aria-label", "View");
+  const listButton = el("button", "ghost small", "List");
+  const gridButton = el("button", "ghost small", "Grid");
+  for (const [node, name] of [[listButton, "list"], [gridButton, "grid"]]) {
+    node.type = "button";
+    node.addEventListener("click", () => setView(name));
+    switcher.append(node);
+  }
+  bar.append(crumbs, picker, slot, switcher);
+  const body = el("div", "fm-body");
+  body.tabIndex = 0;
+  body.setAttribute("role", "listbox");
+  body.setAttribute("aria-label", "Files");
+  main.append(bar, body);
+  root.append(tree, main);
+
+  function setView(name) {
+    fm.view = name;
+    try { localStorage.setItem(opts.storageKey, name); } catch (_) { /* not remembered */ }
+    render();
+  }
+  function setFolder(path, keepSelection) {
+    fm.folder = path || "";
+    if (!keepSelection) fm.selected = null;
+    for (let at = fm.folder; at; at = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : "") fm.expanded.add(at);
+    fm.expanded.add("");
+    render();
+    if (opts.onFolder) opts.onFolder(fm.folder);
+  }
+  picker.addEventListener("change", () => setFolder(picker.value));
+
+  const inFolder = (item) => item.folder === fm.folder;
+  const under = (path, folder) => !path || folder === path || folder.startsWith(path + "/");
+
+  /* The tree: every folder any item (or `extra`) names, with its file count. */
+  function buildTree() {
+    const nodes = new Map([["", { path: "", name: opts.rootLabel, children: [], count: 0 }]]);
+    const touch = (path) => {
+      if (nodes.has(path)) return nodes.get(path);
+      const cut = path.lastIndexOf("/");
+      const parent = touch(cut < 0 ? "" : path.slice(0, cut));
+      const node = { path, name: cut < 0 ? path : path.slice(cut + 1), children: [], count: 0 };
+      parent.children.push(node);
+      nodes.set(path, node);
+      return node;
+    };
+    for (const path of fm.extra) if (path) touch(path);
+    for (const item of fm.items) {
+      if (item.folder) touch(item.folder);
+      for (let at = item.folder; ; at = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : "") {
+        nodes.get(at).count += 1;
+        if (!at) break;
+      }
+    }
+    for (const node of nodes.values()) node.children.sort((a, b) => (b.count > 0) - (a.count > 0) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+    return nodes;
+  }
+
+  function renderTree(nodes) {
+    tree.replaceChildren();
+    const walk = (node, depth, into) => {
+      const row = el("div", "fm-node" + (node.path === fm.folder ? " active" : "") + (node.count === 0 ? " dim" : ""));
+      row.style.setProperty("--depth", String(depth));
+      row.setAttribute("role", "treeitem");
+      row.setAttribute("aria-level", String(depth + 1));
+      row.setAttribute("aria-selected", node.path === fm.folder ? "true" : "false");
+      const open = fm.expanded.has(node.path);
+      const chevron = el("button", "fm-chevron" + (node.children.length ? "" : " empty"), node.children.length ? (open ? "▾" : "▸") : "");
+      chevron.type = "button";
+      chevron.tabIndex = -1;
+      chevron.setAttribute("aria-label", open ? "Collapse" : "Expand");
+      chevron.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (open) fm.expanded.delete(node.path); else fm.expanded.add(node.path);
+        render();
+      });
+      const label = el("button", "fm-node-label");
+      label.type = "button";
+      label.append(fmIcon("folder"), el("span", "fm-node-name", node.name), el("span", "fm-count", String(node.count)));
+      label.addEventListener("click", () => { if (fm.folder !== node.path) setFolder(node.path); });
+      row.append(chevron, label);
+      into.append(row);
+      if (open) for (const child of node.children) walk(child, depth + 1, into);
+    };
+    walk(nodes.get(""), 0, tree);
+    tree.setAttribute("role", "tree");
+  }
+
+  function renderBar(nodes) {
+    crumbs.replaceChildren();
+    const parts = fm.folder ? fm.folder.split("/") : [];
+    const add = (name, path, last) => {
+      const crumb = el("button", "fm-crumb" + (last ? " current" : ""), name);
+      crumb.type = "button";
+      if (last) crumb.setAttribute("aria-current", "true");
+      else crumb.addEventListener("click", () => setFolder(path));
+      crumbs.append(crumb);
+    };
+    add(opts.rootLabel, "", parts.length === 0);
+    parts.forEach((part, index) => {
+      crumbs.append(el("span", "fm-sep", "›"));
+      add(part, parts.slice(0, index + 1).join("/"), index === parts.length - 1);
+    });
+    picker.replaceChildren();
+    for (const node of [...nodes.values()].sort((a, b) => a.path.localeCompare(b.path))) {
+      const option = el("option", "", (node.path ? "  ".repeat(node.path.split("/").length - 1) : "") + node.name + ` (${node.count})`);
+      option.value = node.path;
+      picker.append(option);
+    }
+    picker.value = fm.folder;
+    listButton.classList.toggle("on", fm.view === "list");
+    gridButton.classList.toggle("on", fm.view === "grid");
+    listButton.setAttribute("aria-pressed", String(fm.view === "list"));
+    gridButton.setAttribute("aria-pressed", String(fm.view === "grid"));
+  }
+
+  const sorted = (list) => {
+    const { key, dir } = fm.sort;
+    return list.slice().sort((a, b) => {
+      let cmp;
+      if (key === "size") cmp = (a.size || 0) - (b.size || 0);
+      else if (key === "modified") cmp = String(a.modified || "").localeCompare(String(b.modified || ""));
+      else if (key === "owner") cmp = String(a.owner || "").localeCompare(String(b.owner || ""));
+      else cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+      return cmp * dir || a.name.localeCompare(b.name);
+    });
+  };
+
+  let entries = [];
+  function pick(entry, open) {
+    fm.selected = entry.key;
+    for (const node of body.querySelectorAll(".fm-entry")) {
+      const on = node.dataset.key === entry.key;
+      node.classList.toggle("selected", on);
+      node.setAttribute("aria-selected", String(on));
+    }
+    if (open) activate(entry);
+  }
+  function activate(entry) {
+    if (entry.folder) setFolder(entry.path);
+    else if (opts.onOpen) opts.onOpen(entry.item);
+  }
+  const coarse = window.matchMedia("(hover: none)");
+
+  function renderBody(nodes) {
+    body.replaceChildren();
+    body.className = "fm-body " + fm.view;
+    const folders = fm.flat ? [] : (nodes.get(fm.folder) || { children: [] }).children;
+    const files = fm.flat ? fm.items : fm.items.filter(inFolder);
+    entries = [
+      ...folders.map((node) => ({ key: "d:" + node.path, folder: true, path: node.path, name: node.name, count: node.count })),
+      ...sorted(files).map((item) => ({ key: "f:" + item.id, folder: false, item, name: item.name })),
+    ];
+    if (!entries.length) {
+      const empty = el("div", "fm-empty");
+      empty.append(fmIcon("folder", true), el("p", "", opts.emptyText), opts.emptyHint ? el("p", "muted small-text", opts.emptyHint) : el("span"));
+      body.append(empty);
+      return;
+    }
+    if (fm.view === "list") {
+      const head = el("div", "fm-row fm-head");
+      for (const [key, label] of [["name", "Name"], ["modified", "Modified"], ["size", "Size"], ["owner", "Owner"]]) {
+        const cell = el("button", "fm-cell fm-" + key, label + (fm.sort.key === key ? (fm.sort.dir > 0 ? " ↑" : " ↓") : ""));
+        cell.type = "button";
+        cell.addEventListener("click", () => {
+          fm.sort = { key, dir: fm.sort.key === key ? -fm.sort.dir : 1 };
+          render();
+        });
+        head.append(cell);
+      }
+      body.append(head);
+    }
+    const grid = fm.view === "grid" ? el("div", "fm-grid") : body;
+    for (const entry of entries) grid.append(entryNode(entry));
+    if (grid !== body) body.append(grid);
+  }
+
+  function entryNode(entry) {
+    const type = entry.folder ? "folder" : fmType(entry.name, entry.item.ext);
+    const node = el("div", "fm-entry fm-" + (entry.folder ? "folder-entry" : "file-entry") + (fm.view === "list" ? " fm-row" : " fm-card") + (entry.folder && entry.count === 0 ? " dim" : ""));
+    node.dataset.key = entry.key;
+    node.setAttribute("role", "option");
+    node.setAttribute("aria-selected", String(fm.selected === entry.key));
+    if (fm.selected === entry.key) node.classList.add("selected");
+    const item = entry.item;
+    if (item && (item.title || item.description)) node.title = item.title || item.description;
+    const name = el("span", "fm-name");
+    name.append(fmIcon(type, fm.view === "grid"), el("span", "fm-label", fm.flat && item && item.folder ? item.folder + "/" + entry.name : entry.name));
+    if (item && item.badges) for (const badge of item.badges) name.append(el("span", "fm-badge" + (badge.tone ? " " + badge.tone : ""), badge.text || badge));
+    if (fm.view === "list") {
+      const modified = el("span", "fm-cell fm-modified", entry.folder ? "" : fmWhen(item.modified));
+      const size = el("span", "fm-cell fm-size", entry.folder ? `${entry.count} file${entry.count === 1 ? "" : "s"}` : opts.formatSize(item.size || 0));
+      const owner = el("span", "fm-cell fm-owner");
+      if (!entry.folder && item.owner) owner.append(avatarNode(item.owner, "small"), el("span", "", item.owner));
+      name.classList.add("fm-cell", "fm-name");
+      node.append(name, modified, size, owner);
+    } else {
+      const sub = entry.folder
+        ? `${entry.count} file${entry.count === 1 ? "" : "s"}`
+        : [opts.formatSize(item.size || 0), fmWhen(item.modified)].filter(Boolean).join(" · ");
+      node.append(name, el("span", "fm-sub", sub));
+      if (!entry.folder && item.owner) {
+        const owner = el("span", "fm-owner-line");
+        owner.append(avatarNode(item.owner, "small"), el("span", "", item.owner));
+        node.append(owner);
+      }
+    }
+    node.addEventListener("click", () => pick(entry, coarse.matches));
+    node.addEventListener("dblclick", () => activate(entry));
+    return node;
+  }
+
+  body.addEventListener("keydown", (event) => {
+    if (!entries.length) return;
+    const at = entries.findIndex((entry) => entry.key === fm.selected);
+    const columns = fm.view === "grid" ? Math.max(1, Math.round(body.clientWidth / 170)) : 1;
+    let next = at;
+    if (event.key === "ArrowDown") next = Math.min(entries.length - 1, at < 0 ? 0 : at + columns);
+    else if (event.key === "ArrowUp") next = Math.max(0, at < 0 ? 0 : at - columns);
+    else if (event.key === "ArrowRight" && fm.view === "grid") next = Math.min(entries.length - 1, at < 0 ? 0 : at + 1);
+    else if (event.key === "ArrowLeft" && fm.view === "grid") next = Math.max(0, at < 0 ? 0 : at - 1);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = entries.length - 1;
+    else if (event.key === "Enter" && at >= 0) { event.preventDefault(); activate(entries[at]); return; }
+    else if (event.key === "Backspace" && fm.folder) { event.preventDefault(); setFolder(fm.folder.includes("/") ? fm.folder.slice(0, fm.folder.lastIndexOf("/")) : ""); return; }
+    else return;
+    event.preventDefault();
+    pick(entries[next], false);
+    const node = body.querySelector(`.fm-entry[data-key="${CSS.escape(entries[next].key)}"]`);
+    if (node && node.scrollIntoView) node.scrollIntoView({ block: "nearest", behavior: REDUCED_MOTION ? "auto" : "smooth" });
+  });
+
+  function render() {
+    const nodes = buildTree();
+    // A folder that no longer exists falls back to its nearest parent.
+    while (fm.folder && !nodes.has(fm.folder)) fm.folder = fm.folder.includes("/") ? fm.folder.slice(0, fm.folder.lastIndexOf("/")) : "";
+    renderTree(nodes);
+    renderBar(nodes);
+    renderBody(nodes);
+    root.classList.toggle("flat", fm.flat);
+  }
+
+  return {
+    root, slot, body,
+    setItems(items, extra, flat) {
+      fm.items = items;
+      fm.extra = extra || [];
+      fm.flat = Boolean(flat);
+      render();
+    },
+    setFolder, current: () => fm.folder, setEmpty(text, hint) { opts.emptyText = text; opts.emptyHint = hint; },
+    folders: () => [...buildTree().keys()].filter(Boolean),
+  };
+}
+
 /* ---------- Graph (flat, 2D canvas) ---------- */
 
 /* How far past the default framing the graph may be zoomed out: one press
@@ -4558,7 +4890,7 @@ function closeFiles() {
 
 /* A fresh sign-in starts from the list, with nothing picked or pasted. */
 function resetFiles() {
-  Object.assign(filesState, { data: null, query: "", project: "", openId: null });
+  Object.assign(filesState, { data: null, query: "", project: "", openId: null, formOpen: false });
   filesState.projects = new Set();
   $("files-search").value = "";
   $("file-text").value = "";
@@ -4599,7 +4931,6 @@ function loadFiles() {
         filesState.again = false;
         const params = new URLSearchParams({ limit: "300" });
         if (filesState.query) params.set("q", filesState.query);
-        if (filesState.project) params.set("project", filesState.project);
         const response = await api("/admin/api/files?" + params.toString());
         if (!response.ok) throw new Error("failed");
         filesState.data = await response.json();
@@ -4626,20 +4957,19 @@ function filesActivity(activity) {
   filesState.timer = setTimeout(loadFiles, 250);
 }
 
+let filesFM = null;
+
 function renderFiles() {
   const admin = can("write");
   const detail = filesState.openId !== null;
   $("files-browse").hidden = detail;
   $("file-detail").hidden = !detail;
-  $("file-form").hidden = !admin;
+  $("file-form").hidden = !admin || !filesState.formOpen;
 
   const data = filesState.data;
   if (data) for (const file of data.files) filesState.projects.add(file.project);
   for (const [project] of state.counts) filesState.projects.add(project);
-  if (filesState.project) filesState.projects.add(filesState.project);
   const projects = [...filesState.projects].filter(Boolean).sort();
-  fillSelect($("files-project"), [["", "All projects"], ...projects.map((p) => [p, p])]);
-  filesState.project = $("files-project").value;
   const datalist = $("files-projects");
   datalist.replaceChildren();
   for (const project of projects) {
@@ -4648,37 +4978,49 @@ function renderFiles() {
     datalist.append(option);
   }
 
-  const list = $("file-list");
+  // The file manager: projects are the top folders, then the folders of the paths.
+  if (!filesFM) {
+    filesFM = createFileManager({
+      storageKey: "lore.fm.files", rootLabel: "All projects", emptyText: "No files kept yet.",
+      onOpen: (item) => openFile(item.id),
+    });
+    const add = el("button", "ghost small fm-add", "Add file");
+    add.type = "button";
+    add.addEventListener("click", () => {
+      filesState.formOpen = !filesState.formOpen;
+      const project = filesFM.current().split("/")[0];
+      if (filesState.formOpen && project && !$("file-project").value) $("file-project").value = project;
+      renderFiles();
+      if (filesState.formOpen) $("file-path").focus();
+    });
+    filesFM.slot.append(add);
+    filesFM.addButton = add;
+    $("file-list").replaceWith(filesFM.root);
+  }
+  filesFM.addButton.hidden = !admin;
+  filesFM.addButton.classList.toggle("on", Boolean(filesState.formOpen));
   if (!data) {
     $("files-count").textContent = "";
-    list.replaceChildren(el("li", "none", "Loading…"));
+    filesFM.setEmpty("Loading…");
+    filesFM.setItems([], projects, false);
     return;
   }
   const { counts } = data;
   $("files-count").textContent =
     `${counts.files} files · ${counts.versions} versions · ${humanSize(counts.bytes)}`;
-  list.replaceChildren();
-  if (!data.files.length) {
-    let none = "No files kept yet. Agents keep them with file_save.";
-    if (filesState.query) none = `No files match "${filesState.query}".`;
-    else if (filesState.project) none = `No files kept for ${filesState.project}.`;
-    list.append(el("li", "none", none));
-    return;
-  }
-  for (const file of data.files) list.append(fileItem(file));
-}
-
-function fileItem(file) {
-  const item = el("li", "board-item file-item");
-  const head = el("div", "board-item-head");
-  head.append(kindPill(file.kind), el("span", "board-title file-path", file.path),
-    el("span", "board-id", "v" + file.version));
-  const meta = el("div", "board-meta",
-    [file.project, humanSize(file.size), `by ${file.agent}`, ago(file.created_at)].join(" · "));
-  meta.title = shortDate(file.created_at);
-  item.append(head, meta, el("p", "board-body", file.description));
-  clickable(item, () => openFile(file.id));
-  return item;
+  const items = data.files.map((file) => {
+    const cut = file.path.lastIndexOf("/");
+    const dir = cut < 0 ? "" : file.path.slice(0, cut);
+    return {
+      id: file.id, name: cut < 0 ? file.path : file.path.slice(cut + 1),
+      folder: file.project + (dir ? "/" + dir : ""), size: file.size, modified: file.created_at,
+      owner: file.agent, badges: [{ text: "v" + file.version }],
+      title: `${file.path}\n${file.description}`, description: file.description,
+    };
+  });
+  filesFM.setEmpty(filesState.query ? `No files match "${filesState.query}".` : "This folder is empty.",
+    filesState.query ? "" : "Agents keep files here with file_save.");
+  filesFM.setItems(items, projects, Boolean(filesState.query));
 }
 
 function openFile(id) {
@@ -4937,6 +5279,8 @@ $("file-form").addEventListener("submit", async (event) => {
     $("file-description").value = "";
     $("file-text").value = "";
     clearPicked();
+    filesState.formOpen = false;
+    renderFiles();
     await loadFiles();
   } catch (_) {
     filesStatus("The file could not be saved.", "bad");

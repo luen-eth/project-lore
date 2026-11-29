@@ -40,3 +40,10 @@
 .vault-link-url { font: 12px var(--mono); overflow-wrap: anywhere; }
 .vault-link.dead { opacity: 0.55; }
 #servers > p:empty, #vault > p:empty { display: none; }
+
+/* The vault as a file manager: usage on top, the manager, and a file's panel on its right. */
+.vault-manager { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; flex: 1; min-height: 0; }
+.vault-manager.with-detail { grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); }
+.vault-manager > .vault-detail { overflow: auto; max-height: 100%; }
+.vault-uploads { display: grid; gap: 6px; margin: 4px 0 8px; }
+@media (max-width: 1100px) { .vault-manager.with-detail { grid-template-columns: minmax(0, 1fr); } }
