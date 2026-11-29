@@ -6,6 +6,10 @@ Claude Code, Codex, OpenCode and any other MCP client connect to one server. Bef
 they start work they ask it what was already done; after they finish they write down
 what changed. Whatever one agent learns, every other agent knows in its next session.
 
+[![Watch the 90-second tour of project-lore](docs/promo-poster.jpg)](https://github.com/luen-eth/project-lore/releases/tag/promo-video)
+
+*Watch the 90-second tour: shared memory, the 3D graph, built-in agent terminals, vaults and the agent browser.*
+
 ![The memory graph: entries are neurons coloured by project, agents are diamonds, and the right column shows what each agent is doing live](docs/brain.jpg)
 
 ## Why
@@ -893,6 +897,8 @@ Protected-branch and permission errors from GitHub are passed on as they come.
 
 ## Servers: running commands through lore
 
+![The server vault: servers with their public key, per-agent access and a host check](docs/servers.jpg)
+
 The owner registers servers on the admin page (**Servers**): a name, a host, a port,
 a user and an SSH key. Agents the owner opened a server to can then run commands on it
 through MCP: `servers` lists what is open to them, `ssh` runs one command,
@@ -1027,6 +1033,8 @@ database backup holds the servers (keys encrypted with `LORE_VAULT_KEY`), the ac
 rows and the command log.
 
 ## Databases: querying through lore
+
+![The Databases page: connections with per-agent read access](docs/databases.jpg)
 
 Agents can work with the owner's databases (PostgreSQL, MySQL, MariaDB, MongoDB,
 Redis) without any network access to them, without a client program and without a
@@ -1191,6 +1199,8 @@ private network such as `dokploy-network`. Also not supported: MongoDB `mongodb+
 (lore talks to the one host given), Redis Cluster.
 
 ## The admin view
+
+![The same memory graph in 3D](docs/graph3d.jpg)
 
 `/admin` is a live window into the brain. Every entry is a neuron: colour is the
 project, lines join entries that are about related things. Agents sit around the
@@ -1749,6 +1759,8 @@ not: agents legitimately call from many addresses.
 
 ### Passkeys and two-step sign-in
 
+![Profile security: password, passkeys and an authenticator app](docs/security.jpg)
+
 Every user may add, under **Profile → Security**:
 
 - **Passkeys** (WebAuthn: platform passkeys such as Windows Hello, iCloud Keychain,
@@ -1986,6 +1998,8 @@ meaningful change, decision or bug fix. Every `log` call includes `path`
 ```
 
 ## Built-in coding agents
+
+![A built-in Claude Code terminal inside the admin page](docs/terminal.jpg)
 
 Next to the `lore` service, the compose stack can run one container per built-in
 coding agent: `agent-claude` (Claude Code), `agent-codex` (the Codex CLI) and
