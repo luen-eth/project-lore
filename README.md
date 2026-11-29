@@ -2329,7 +2329,7 @@ same `LORE_AGENT_SUBNET_<AGENT>` the network uses; the hosts can be replaced wit
 | Claude | `api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com` (Claude Code and its sign-in) |
 | Codex | `api.openai.com`, `auth.openai.com`, `chatgpt.com` (an API key or the ChatGPT sign-in) |
 | DeepSeek, OpenCode | `api.deepseek.com`, `opencode.ai`, `api.anthropic.com`, `api.openai.com` (opencode's four providers; no sign-in hosts) |
-| Gemini | `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com`, `generativelanguage.googleapis.com` (the Antigravity CLI's backend, Google's token refresh, the Gemini API for an API key) |
+| Gemini | `daily-cloudcode-pa.googleapis.com`, `aicode.googleapis.com`, `www.googleapis.com`, `play.googleapis.com`, `www.gstatic.com`, `oauth2.googleapis.com`, `generativelanguage.googleapis.com` (the Antigravity CLI's backend, the hosts its account checks use, its telemetry and static files, Google's token refresh, the Gemini API for an API key) |
 
 A tunnel from an address in none of these subnets is refused, and every refusal is
 logged with the host and the network's name (`network=claude`, or `none`). With no
@@ -2356,10 +2356,17 @@ own authentication error, and the proxy opened tunnels to `api.deepseek.com`,
 own log, to use only `daily-cloudcode-pa.googleapis.com` for its sign-in, runs and
 model list; `oauth2.googleapis.com` is Google's token endpoint, where an expired
 access token is refreshed; `generativelanguage.googleapis.com` is the Gemini API,
-for a Gemini API key (seen: a run with a key reached it). Nothing else is allowed:
-not `www.googleapis.com` (the front door to Drive, Cloud Storage and other APIs, a
-place to send data to), not `cloudcode-pa.googleapis.com` or `antigravity.google`,
-for which there is no evidence of need, and not `accounts.google.com`: only the
+for a Gemini API key (seen: a run with a key reached it). The first real sign-in in
+production was refused at two more hosts, now allowed: `aicode.googleapis.com` and
+`www.googleapis.com`, where the CLI's eligibility check reads
+`/oauth2/v2/userinfo` ("Eligibility check failed … Forbidden" without it). The
+latter is also the front door to Drive, Cloud Storage and other APIs, a place a
+hostile run could send data to with credentials of its own; that is the price of
+the agent working at all. The CLI's telemetry (`play.googleapis.com`) and static
+files (`www.gstatic.com`) are allowed too, on the owner's choice. Nothing else is
+allowed: not `cloudcode-pa.googleapis.com` or
+`antigravity.google`, for which there is no evidence of need, and not
+`accounts.google.com`: only the
 owner's browser opens the sign-in link and the `antigravity.google` page with the
 code. If the first real sign-in or run fails to connect, the proxy's log names the
 host it refused (`LORE_PROXY_HOSTS_GEMINI` replaces the list). Its auto-updater's host

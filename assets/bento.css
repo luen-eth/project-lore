@@ -791,7 +791,6 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .card-head h2 > span { min-width: 0; }
 .card-head h2 small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .feed-head h2 { flex: 0 1 auto; }
-.feed-head .pill-live { margin-left: auto; }
 .feed-list li { grid-template-columns: 50px 30px minmax(0, 1fr) !important; gap: 0 9px; }
 .feed-list li .avatar.small { width: 28px; height: 28px; }
 .feed-list .line { display: block; font-size: 13.5px; line-height: 1.35; }

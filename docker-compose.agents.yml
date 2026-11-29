@@ -129,7 +129,7 @@ services:
       # The Antigravity CLI's backend, Google's token refresh and the
       # Gemini API (for an API key); not its auto-updater, not
       # www.googleapis.com (Drive, Cloud Storage: a place to send data to).
-      LORE_PROXY_ALLOW_GEMINI: ${LORE_AGENT_SUBNET_GEMINI:-172.31.250.80/28} ${LORE_PROXY_HOSTS_GEMINI:-daily-cloudcode-pa.googleapis.com,oauth2.googleapis.com,generativelanguage.googleapis.com}
+      LORE_PROXY_ALLOW_GEMINI: ${LORE_AGENT_SUBNET_GEMINI:-172.31.250.80/28} ${LORE_PROXY_HOSTS_GEMINI:-daily-cloudcode-pa.googleapis.com,aicode.googleapis.com,www.googleapis.com,play.googleapis.com,www.gstatic.com,oauth2.googleapis.com,generativelanguage.googleapis.com}
     healthcheck:
       disable: true
     read_only: true

@@ -48,12 +48,16 @@ use tokio::{
 /// `models.dev`, which 2.x no longer uses). The Antigravity CLI (`agy`
 /// 1.5.20): its backend (`daily-cloudcode-pa.googleapis.com`), Google's
 /// token endpoint for the access token's refresh (`oauth2.googleapis.com`)
-/// and the Gemini API for an API key (`generativelanguage.googleapis.com`);
-/// never its auto-updater's host, nor `www.googleapis.com` (Drive and
-/// Cloud Storage behind it would take data out).
+/// the Gemini API for an API key (`generativelanguage.googleapis.com`), and
+/// two hosts its first real sign-in was refused at: `aicode.googleapis.com`
+/// and `www.googleapis.com` (its eligibility check reads
+/// `/oauth2/v2/userinfo` there; the same host fronts Drive and Cloud
+/// Storage, accepted as the price of the agent working), plus
+/// `play.googleapis.com` (its telemetry) and `www.gstatic.com` (static
+/// files), opened on the owner's word. Never its auto-updater's host.
 pub const DEFAULT_ALLOW: &str = "api.anthropic.com,claude.ai,console.anthropic.com,\
 platform.claude.com,api.openai.com,auth.openai.com,chatgpt.com,api.deepseek.com,opencode.ai,\
-daily-cloudcode-pa.googleapis.com,oauth2.googleapis.com,generativelanguage.googleapis.com";
+daily-cloudcode-pa.googleapis.com,aicode.googleapis.com,www.googleapis.com,play.googleapis.com,www.gstatic.com,oauth2.googleapis.com,generativelanguage.googleapis.com";
 
 /// Largest request head read.
 pub(crate) const HEAD_BYTES: usize = 8 * 1024;

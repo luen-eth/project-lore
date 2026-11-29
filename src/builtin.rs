@@ -5038,6 +5038,10 @@ esac
             .unwrap();
         for host in [
             "daily-cloudcode-pa.googleapis.com",
+            "aicode.googleapis.com",
+            "www.googleapis.com",
+            "play.googleapis.com",
+            "www.gstatic.com",
             "oauth2.googleapis.com",
             "generativelanguage.googleapis.com",
         ] {
@@ -5055,6 +5059,10 @@ esac
             list,
             [
                 "daily-cloudcode-pa.googleapis.com",
+                "aicode.googleapis.com",
+                "www.googleapis.com",
+                "play.googleapis.com",
+                "www.gstatic.com",
                 "oauth2.googleapis.com",
                 "generativelanguage.googleapis.com"
             ]
