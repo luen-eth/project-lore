@@ -30,10 +30,9 @@ const LINK_VISIBILITY = {
   over2d: false, // the 2D view draws links under the nodes' glow
   lengthFade: false,
 };
-/* The default framing of the 3D network graph, and what the fit button
-   returns to: this much closer than the whole cloud, so the web fills the
-   card and runs past its edges (the owner's choice). The 2D view frames
-   the whole cloud, as on the 11/25 page. */
+/* The default framing of the network graph (2D and 3D), and what the fit
+   button returns to: this much closer than the whole cloud, so the web
+   fills the card and runs past its edges (the owner's choice). */
 const FIT_CLOSER = 1.9;
 const TOOLS = {
   hello: { verb: "opened a session", tone: "write" },
@@ -310,7 +309,7 @@ class FlatGraph {
     const padTop = this.chrome ? 84 : 40, padBottom = this.chrome ? 84 : 48;
     const w = Math.max(this.width - padLeft - padRight, 100);
     const h = Math.max(this.height - padTop - padBottom, 100);
-    const k = Math.min(w / Math.max(maxX - minX, 200), h / Math.max(maxY - minY, 200), 1.7);
+    const k = Math.min(w / Math.max(maxX - minX, 200), h / Math.max(maxY - minY, 200), 1.7) * FIT_CLOSER;
     this.view.k = k;
     this.view.x = padLeft + w / 2 - ((minX + maxX) / 2) * k;
     this.view.y = padTop + h / 2 - ((minY + maxY) / 2) * k;
@@ -794,9 +793,13 @@ void main() {
   // However far the camera is, a node keeps a readable size, larger for
   // the larger (better connected, project) ones.
   float least = uMinPx * sqrt(aInfo.x / 10.0) * aInfo.w * breath;
-  gl_PointSize = clamp(max(size * (1.0 - 0.3 * fog), least * (1.0 - 0.25 * fog)), 1.5, uMaxSize);
+  float want = max(size * (1.0 - 0.3 * fog), least * (1.0 - 0.25 * fog));
+  gl_PointSize = clamp(want, 1.5, uMaxSize);
   vColor = aColor;
-  vAlpha = view.z > -1.0 ? 0.0 : aInfo.z * (1.0 - 0.6 * fog) * uFade;
+  // A node the camera passes close by would want a glow far larger than
+  // the cap: it fades out instead of covering the view with a blot.
+  float near = clamp(1.6 - want / (uMaxSize * 1.4), 0.0, 1.0);
+  vAlpha = view.z > -1.0 ? 0.0 : aInfo.z * (1.0 - 0.6 * fog) * uFade * near;
 }`;
 
 const NODE_FS = `
@@ -1702,7 +1705,8 @@ class Graph3D {
     if (u.uFog) gl.uniform2f(u.uFog, this.fog[0], this.fog[1]);
     if (u.uFade) gl.uniform1f(u.uFade, fade);
     if (u.uPx) gl.uniform1f(u.uPx, this.pixelsPerUnit() * this.ratio);
-    if (u.uMaxSize) gl.uniform1f(u.uMaxSize, this.maxPoint);
+    // Glows stay under 110 CSS pixels however close the camera comes.
+    if (u.uMaxSize) gl.uniform1f(u.uMaxSize, Math.min(this.maxPoint, 110 * (window.devicePixelRatio || 1)));
     if (u.uRatio) gl.uniform1f(u.uRatio, this.ratio);
   }
 

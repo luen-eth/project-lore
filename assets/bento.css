@@ -1042,3 +1042,6 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 #settings-menu.menu {
   background: #141b2b; backdrop-filter: none; -webkit-backdrop-filter: none;
 }
+
+/* Active now (Agents menu): the state dot stays a dot at the row's end. */
+.menu-item .state-dot { flex: 0 0 8px; width: 8px; height: 8px; margin-left: auto; }
