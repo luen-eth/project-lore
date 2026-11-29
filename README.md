@@ -6,9 +6,9 @@ Claude Code, Codex, OpenCode and any other MCP client connect to one server. Bef
 they start work they ask it what was already done; after they finish they write down
 what changed. Whatever one agent learns, every other agent knows in its next session.
 
-[![Watch the 90-second tour of project-lore](docs/promo-poster.jpg)](https://github.com/luen-eth/project-lore/releases/tag/promo-video)
+<video src="https://github.com/luen-eth/project-lore/raw/main/docs/lore-tour.mp4" poster="docs/promo-poster.jpg" controls muted playsinline width="100%"></video>
 
-*Watch the 90-second tour: shared memory, the 3D graph, built-in agent terminals, vaults and the agent browser.*
+*A 90-second tour: shared memory, the 3D graph, built-in agent terminals, vaults and the agent browser. ([Open the video](docs/lore-tour.mp4) if it does not play here.)*
 
 ![The memory graph: entries are neurons coloured by project, agents are diamonds, and the right column shows what each agent is doing live](docs/brain.jpg)
 
