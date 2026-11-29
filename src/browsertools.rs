@@ -551,6 +551,7 @@ mod tests {
                 extra_deny: Vec::new(),
                 log_days: 0,
                 open_internet_forbidden: false,
+                home: None,
                 watch_every: Duration::from_secs(60),
             },
             Events::new(),

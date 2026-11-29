@@ -92,6 +92,11 @@ pub struct BrowserConfig {
     /// `LORE_BROWSER_OPEN_INTERNET=never`: the server operator forbids
     /// open-internet mode; the stored switch is then ignored.
     pub open_internet_forbidden: bool,
+    /// `LORE_BROWSER_HOME`: the page a new session opens on, instead of a
+    /// blank one. Empty means the default (Google); `none` keeps it blank. It
+    /// goes through the same allowlist as any address: when its host is not
+    /// allowed, the session stays blank.
+    pub home: Option<String>,
     /// How often the holder's limits are checked.
     pub watch_every: Duration,
 }
@@ -160,6 +165,11 @@ impl BrowserConfig {
                 "" | "allow" => false,
                 "never" => true,
                 _ => anyhow::bail!("LORE_BROWSER_OPEN_INTERNET must be empty, `allow` or `never`"),
+            },
+            home: match var("LORE_BROWSER_HOME").trim() {
+                "" => Some("https://www.google.com/".to_string()),
+                "none" | "off" | "about:blank" => None,
+                url => Some(url.to_string()),
             },
             watch_every: Duration::from_secs(5),
         })
@@ -1322,6 +1332,24 @@ impl Browser {
             .is_empty();
         if watching {
             start_screencast(&page);
+        }
+        // A new session opens on the home page (Google unless configured
+        // otherwise) rather than a blank one, when the policy lets its host
+        // through; an agent's own first address replaces it.
+        if let Some(home) = self.config.home.as_deref() {
+            match self.check_url(home) {
+                Ok(url) => {
+                    let opened = tokio::time::timeout(
+                        Duration::from_secs(10),
+                        navigate(&page, url.as_str()),
+                    )
+                    .await;
+                    if !matches!(opened, Ok(Ok(_))) {
+                        tracing::info!("the browser's home page did not finish opening");
+                    }
+                }
+                Err(why) => tracing::info!(%why, "the browser stays blank: its home page is not allowed"),
+            }
         }
         tracing::info!(holder = %label, "the agent browser was taken");
         self.events.publish_browser(json!({

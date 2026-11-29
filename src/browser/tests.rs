@@ -32,6 +32,7 @@ fn config(url: &str) -> BrowserConfig {
         extra_deny: vec!["admin.owner.example".into()],
         log_days: 0,
         open_internet_forbidden: false,
+        home: None,
         watch_every: Duration::from_millis(100),
     }
 }

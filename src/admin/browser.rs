@@ -627,6 +627,7 @@ mod tests {
                 extra_deny: Vec::new(),
                 log_days: 0,
                 open_internet_forbidden: forbid,
+                home: None,
                 watch_every: Duration::from_secs(60),
             },
             crate::events::Events::new(),

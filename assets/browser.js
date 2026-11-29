@@ -347,7 +347,27 @@
   canvas.width = 1280;
   canvas.height = 800;
   canvas.tabIndex = 0;
-  const empty = el("p", "browser-empty muted", "Waiting for the page…");
+  // What the window shows when there is no page: "closed" (nobody holds the
+  // browser) or "waiting" (a session just started and no frame arrived yet).
+  const empty = el("div", "browser-empty");
+  const emptyGlyph = el("span", "bw-glyph", "");
+  emptyGlyph.setAttribute("aria-hidden", "true");
+  const emptyTitle = el("h3", "", "");
+  const emptyText = el("p", "muted", "");
+  const emptyAction = button("Open the browser", "", () => owner("open"));
+  empty.append(emptyGlyph, emptyTitle, emptyText, emptyAction);
+  function showEmpty(kind) {
+    const closed = kind === "closed";
+    empty.hidden = false;
+    empty.classList.toggle("waiting", !closed);
+    canvas.style.visibility = "hidden";
+    emptyTitle.textContent = closed ? "The browser is resting" : "Opening the page…";
+    emptyText.textContent = closed
+      ? "No agent has it right now. When one takes the browser, its page appears here live, and you can take control or release it."
+      : "The first picture arrives in a moment.";
+    emptyAction.hidden = !(closed && mayManage() && ui.state && ui.state.configured !== false);
+  }
+  showEmpty("waiting");
   body.append(canvas, empty, el("div", "term-shield"));
   // Why the last address or action was refused, in words under the address
   // bar (the state dot above has no room for a sentence).
@@ -414,7 +434,7 @@
     const mine = controlledByMe(state);
     const view = state.viewport;
     const size = view ? ` · ${view.w}×${view.h}${view.mobile ? (view.w < 600 ? " phone" : " tablet") : ""}` : "";
-    where.textContent = held ? size.replace(/^ · /, "") : "Closed";
+    where.textContent = held ? size.replace(/^ · /, "") : "";
     // Read-only address of the page the agent is on; the owner types into it after taking control.
     if (!held) navInput.value = "";
     else if (!mine || document.activeElement !== navInput) navInput.value = state.url || "";
@@ -433,12 +453,13 @@
     navHint();
     win.classList.toggle("controlling", mine);
     if (!held) {
-      empty.hidden = false;
-      empty.textContent = "Closed";
+      showEmpty("closed");
       if (previous && previous.holder && float.shown) {
         clearTimeout(ui.closedTimer);
         ui.closedTimer = setTimeout(() => { if (!(ui.state && ui.state.holder)) hideWindow(); }, 5000);
       }
+    } else if (empty.classList.contains("waiting") === false && !empty.hidden) {
+      showEmpty("waiting");
     }
     syncChip(state);
     if (ui.data && !panel.hidden) { ui.data.state = state; render(); }
@@ -468,6 +489,7 @@
         context.drawImage(bitmap, 0, 0);
         bitmap.close();
         empty.hidden = true;
+        canvas.style.visibility = "";
       } catch { /* a damaged frame: the next one comes */ }
     });
     socket.addEventListener("close", () => {
