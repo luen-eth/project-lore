@@ -14,6 +14,8 @@
        a resize (edge null for a move).
      options.onApply(expanded): after every layout (the Expand label).
      options.defaultSize: {w, h} for the first place.
+     options.offset: pixels the first place moves up and left, so windows
+       opened one after another do not cover each other exactly.
    show(), hide(), toggleExpand(), reset(), apply(), shown. */
 (() => {
   "use strict";
@@ -117,7 +119,8 @@
       const size = this.options.defaultSize || { w: 720, h: 440 };
       const w = Math.max(MIN_W, Math.min(size.w, right - left));
       const h = Math.max(MIN_H, Math.min(size.h, Math.round((b.bottom - b.top) * 0.55)));
-      return { x: right - w, y: b.bottom - 16 - h, w, h };
+      const shift = Math.max(0, Number(this.options.offset) || 0);
+      return clampGeo({ x: right - w - shift, y: b.bottom - 16 - h - shift, w, h }, b);
     }
 
     /* The rectangle the window has now, whatever its mode. */

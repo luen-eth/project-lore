@@ -10,8 +10,9 @@
 
    With the agents permission, a connected agent also opens a terminal: the
    CLI's own interface, or (behind "More") a shell, from its card or from
-   the terminal icon in Live activity's head. It is shown in a floating
-   window holding /admin/terminal in a frame, a document with its own
+   the terminal icon in Live activity's head. Each agent's terminal (and
+   its shell) is shown in a floating window of its own, several at once,
+   holding /admin/terminal in a frame, a document with its own
    policy because xterm.js writes inline styles. The window is moved by its
    bar and resized by its edges and corner grip; its size and place are
    remembered per browser, Expand fills the page and a double-click on the
@@ -748,32 +749,44 @@
     return row;
   }
 
-  /* The window: a bar to drag it by, the frame, a grip and edges to resize
-     it. Its place and size (floating), its height on narrow screens and
-     whether it is maximised are remembered per browser under one key. */
+  /* The windows: one per agent and mode (its CLI, its shell), several open
+     at once. Each has a bar to drag it by, the frame, a grip and edges to
+     resize it. Its place and size (floating), its height on narrow screens
+     and whether it is maximised are remembered per browser, per agent and
+     mode. A click or the keys bring a window to the front. */
   const WINDOW_KEY = "lore.terminal.window";
+  /* Each further window opens this much up and to the left of the last. */
+  const CASCADE_PX = 28;
 
-  const term = {
-    win: null, frame: null, bar: null, state: null, expand: null, action: null, end: null,
-    confirm: null, closing: null, float: null,
-  };
+  /* The open windows, by `${agent}\n${mode}`. */
+  const terms = new Map();
+  const termKey = (name, mode) => `${name}\n${mode}`;
   try { localStorage.removeItem("lore.terminal.mode"); } catch { /* private mode */ }
 
-  function tellFrame(message) {
-    if (term.frame && term.frame.contentWindow) term.frame.contentWindow.postMessage(message, location.origin);
+  function tellFrame(term, message) {
+    if (term && term.frame && term.frame.contentWindow) term.frame.contentWindow.postMessage(message, location.origin);
   }
 
-  function focusTerminal() {
-    if (!term.frame) return;
+  /* The window in front: drawn above the others. */
+  function raise(term) {
+    if (!term || !term.win) return;
+    for (const other of terms.values()) {
+      if (other.win) other.win.classList.toggle("front", other === term);
+    }
+  }
+
+  function focusTerminal(term) {
+    if (!term || !term.frame) return;
+    raise(term);
     term.frame.focus();
-    tellFrame({ type: "lore-terminal-command", command: "focus" });
+    tellFrame(term, { type: "lore-terminal-command", command: "focus" });
   }
 
   /* The frame's state: connecting, open, ended (the session is over),
      taken (another window shows it) or detached (this window lost it);
      `action` is the one button that state offers (Reconnect, Take it
      back, New session). */
-  function setTerminalState(name, text, action) {
+  function setTerminalState(term, name, text, action) {
     if (!term.state || !["connecting", "open", "ended", "taken", "detached"].includes(name)) return;
     const previous = term.state.dataset.state;
     term.state.dataset.state = name;
@@ -783,7 +796,7 @@
     term.action.hidden = !action;
     if (action) term.action.textContent = action;
     term.end.hidden = name !== "open";
-    if (name !== "open") { closeConfirm(); showNotice(""); }
+    if (name !== "open") { closeConfirm(term); showNotice(term, ""); }
     // A session started or ended: the cards and the menu say so.
     if (previous !== name && (name === "open" || name === "ended")) {
       if (!panel.hidden) load();
@@ -793,7 +806,7 @@
 
   /* What the session says ahead of its end (its maximum age), under the
      bar; an empty text removes it. */
-  function showNotice(text) {
+  function showNotice(term, text) {
     if (!term.win) return;
     const old = term.win.querySelector(".term-notice");
     if (old) old.remove();
@@ -804,26 +817,26 @@
   }
 
   /* End session asks first, in the window's own bar. */
-  function askEnd() {
+  function askEnd(term) {
     if (!term.win || term.confirm) return;
     const strip = el("div", "term-confirm");
     strip.setAttribute("role", "alertdialog");
     strip.setAttribute("aria-label", "End the session?");
     const yes = button("End session", "danger", () => {
-      closeConfirm();
-      tellFrame({ type: "lore-terminal-command", command: "end" });
+      closeConfirm(term);
+      tellFrame(term, { type: "lore-terminal-command", command: "end" });
     });
-    const no = button("Keep it running", "", () => { closeConfirm(); focusTerminal(); });
+    const no = button("Keep it running", "", () => { closeConfirm(term); focusTerminal(term); });
     strip.append(el("span", "", "End this session? The program and everything started in it stop."), yes, no);
     strip.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") { event.preventDefault(); closeConfirm(); focusTerminal(); }
+      if (event.key === "Escape") { event.preventDefault(); closeConfirm(term); focusTerminal(term); }
     });
     term.bar.after(strip);
     term.confirm = strip;
     no.focus();
   }
 
-  function closeConfirm() {
+  function closeConfirm(term) {
     if (!term.confirm) return;
     term.confirm.remove();
     term.confirm = null;
@@ -835,13 +848,26 @@
      frame) and is told when a resize ends, which sends the new size to
      the server. */
 
+  /* Opens the agent's window for the mode, or, when it is open already,
+     brings it to the front and gives it the keys. Other windows stay. */
   function openTerminal(agent, mode) {
-    closeTerminal(true);
+    const key = termKey(agent.name, mode);
+    const existing = terms.get(key);
+    if (existing && existing.win) {
+      if (existing.float) existing.float.apply();
+      focusTerminal(existing);
+      return;
+    }
+    const term = {
+      key, win: null, frame: null, bar: null, state: null, expand: null, action: null, end: null,
+      confirm: null, closing: null, float: null,
+    };
     const label = `${mode === "shell" ? "Shell" : "Terminal"} of ${shown(agent)}`;
     const win = el("section", "term-win");
     win.setAttribute("role", "dialog");
     win.setAttribute("aria-label", label);
     win.dataset.agent = agent.name;
+    win.dataset.mode = mode;
 
     const bar = el("div", "term-bar");
     bar.title = "Drag to move · double-click to reset its size and place";
@@ -859,15 +885,15 @@
     stateNode.setAttribute("role", "status");
     stateNode.setAttribute("aria-live", "polite");
     const buttons = el("div", "term-buttons");
-    const action = button("Reconnect", "", () => tellFrame({ type: "lore-terminal-command", command: "action" }));
+    const action = button("Reconnect", "", () => tellFrame(term, { type: "lore-terminal-command", command: "action" }));
     action.hidden = true;
     const expand = button("Expand", "", () => {
       if (term.float) term.float.toggleExpand();
-      focusTerminal();
+      focusTerminal(term);
     });
-    const hide = button("Hide", "", () => closeTerminal());
+    const hide = button("Hide", "", () => closeTerminal(term));
     hide.title = "Close the window; the session goes on and Resume brings it back";
-    const end = button("End session", "danger", askEnd);
+    const end = button("End session", "danger", () => askEnd(term));
     end.title = "Stop the program and everything started in it";
     end.hidden = true;
     buttons.append(action, expand, hide, end);
@@ -878,15 +904,20 @@
     frame.title = label;
     const query = new URLSearchParams({ agent: agent.name, mode, avatar: agent.avatar || "" });
     frame.src = "/admin/terminal?" + query.toString();
-    frame.addEventListener("load", focusTerminal);
+    frame.addEventListener("load", () => focusTerminal(term));
     body.append(frame, el("div", "term-shield"));
     win.append(bar, body);
-    const float = new window.FloatWindow(win, WINDOW_KEY, {
+    // A click on the bar or an edge, or the keys going into the frame,
+    // bring this window to the front.
+    win.addEventListener("pointerdown", () => raise(term), true);
+    win.addEventListener("focusin", () => raise(term));
+    const float = new window.FloatWindow(win, `${WINDOW_KEY}.${agent.name}.${mode}`, {
       bar,
-      onDragStart: (edge) => { if (edge) tellFrame({ type: "lore-terminal-resizing", active: true }); },
+      offset: CASCADE_PX * terms.size,
+      onDragStart: (edge) => { if (edge) tellFrame(term, { type: "lore-terminal-resizing", active: true }); },
       onDragEnd: (edge) => {
-        if (edge) tellFrame({ type: "lore-terminal-resizing", active: false });
-        focusTerminal();
+        if (edge) tellFrame(term, { type: "lore-terminal-resizing", active: false });
+        focusTerminal(term);
       },
       onApply: (max) => {
         expand.textContent = max ? "Restore" : "Expand";
@@ -895,20 +926,22 @@
       },
     });
 
-    Object.assign(term, { win, frame, bar, state: stateNode, expand, action, end, confirm: null, closing: null, float });
+    Object.assign(term, { win, frame, bar, state: stateNode, expand, action, end, float });
+    terms.set(key, term);
     float.show();
+    raise(term);
     launcherSync();
   }
 
   /* Hide asks the frame to let go of the session (it tells the server,
      then answers); removing the frame closes its socket in any case, which
      also only detaches, so the window goes after a moment even without an
-     answer. The session goes on either way. */
-  function closeTerminal(now) {
-    if (!term.win) return;
+     answer. The session goes on either way. Only this window closes. */
+  function closeTerminal(term, now) {
+    if (!term || !term.win) return;
     if (!now && term.frame && term.frame.contentWindow && !term.closing) {
-      tellFrame({ type: "lore-terminal-command", command: "hide" });
-      term.closing = setTimeout(() => closeTerminal(true), 600);
+      tellFrame(term, { type: "lore-terminal-command", command: "hide" });
+      term.closing = setTimeout(() => closeTerminal(term, true), 600);
       return;
     }
     clearTimeout(term.closing);
@@ -917,18 +950,28 @@
       win: null, frame: null, bar: null, state: null, expand: null, action: null, end: null,
       confirm: null, closing: null, float: null,
     });
+    if (terms.get(term.key) === term) terms.delete(term.key);
     launcherSync();
     if (!panel.hidden) load();
     launcherLoad();
   }
 
+  /* The window whose frame sent a message. */
+  function termOfSource(source) {
+    for (const term of terms.values()) {
+      if (term.frame && term.frame.contentWindow === source) return term;
+    }
+    return null;
+  }
 
   window.addEventListener("message", (event) => {
-    if (!term.frame || event.origin !== location.origin || event.source !== term.frame.contentWindow) return;
+    if (event.origin !== location.origin) return;
+    const term = termOfSource(event.source);
+    if (!term) return;
     const data = event.data || {};
-    if (data.type === "lore-terminal-close") closeTerminal(true);
-    else if (data.type === "lore-terminal-state" || data.type === "lore-terminal-ready") setTerminalState(data.state, data.text, data.action);
-    else if (data.type === "lore-terminal-notice") showNotice(data.text);
+    if (data.type === "lore-terminal-close") closeTerminal(term, true);
+    else if (data.type === "lore-terminal-state" || data.type === "lore-terminal-ready") setTerminalState(term, data.state, data.text, data.action);
+    else if (data.type === "lore-terminal-notice") showNotice(term, data.text);
   });
 
   /* ---------- Terminal launcher ---------- */
@@ -952,7 +995,7 @@
     const show = launcherVisible();
     for (const node of launchers) {
       node.hidden = !show;
-      node.classList.toggle("active", Boolean(term.win));
+      node.classList.toggle("active", terms.size > 0);
     }
     if (!show) closeMenu();
   }
@@ -987,14 +1030,11 @@
   async function onLauncher(event) {
     const from = event.currentTarget;
     if (launch.menu) { closeMenu(true); return; }
-    if (term.win) {
-      if (term.float) term.float.apply();
-      focusTerminal();
-      return;
-    }
     await launcherLoad();
     if (!launcherVisible()) return;
     const connected = launch.agents.filter((agent) => agent.connected);
+    // One agent: its terminal opens (or comes to the front). Several: the
+    // menu, so another agent's window can open beside the ones shown.
     if (launch.agents.length === 1 && connected.length === 1) pickAgent(connected[0]);
     else openMenu(from);
   }
@@ -1025,7 +1065,8 @@
       }
       item.append(image, text);
       if (agent.display_name) item.title = agent.name;
-      if (running) item.append(el("span", "term-menu-resume", "Resume"));
+      if (terms.has(termKey(agent.name, "cli"))) item.append(el("span", "term-menu-resume", "Shown"));
+      else if (running) item.append(el("span", "term-menu-resume", "Resume"));
       else if (agent.name === last) item.append(el("span", "muted small-text", "last"));
       item.addEventListener("click", () => pickAgent(agent));
       menu.append(item);
@@ -1094,16 +1135,11 @@
     available: () => launcherVisible(),
     agents: () => launch.agents.slice(),
     running: (agent, mode) => sessionOf(agent, mode || "cli"),
-    isOpen: () => Boolean(term.win),
+    isOpen: (name) => (name ? terms.has(termKey(name, "cli")) : terms.size > 0),
     open(name) {
       const agent = launch.agents.find((one) => one.name === name);
       if (!agent || !launcherVisible()) return false;
-      if (term.win && term.win.dataset.agent === name) {
-        // Shown already: bring it back into place and give it the keys.
-        window.dispatchEvent(new Event("resize"));
-        focusTerminal();
-        return true;
-      }
+      // Shown already: openTerminal brings it to the front with the keys.
       pickAgent(agent);
       return true;
     },

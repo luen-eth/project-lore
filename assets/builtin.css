@@ -108,6 +108,8 @@
   padding: 7px 8px 7px 12px; border-bottom: 1px solid var(--line);
   cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
 }
+/* Several windows can be open: the one last clicked or typed in is on top. */
+.term-win.front { z-index: 8; }
 .term-win.moving .term-bar { cursor: grabbing; }
 .term-win.maximised .term-bar, .term-win.narrow .term-bar { cursor: default; }
 .term-avatar { width: 24px; height: 24px; flex: none; }
