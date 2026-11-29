@@ -985,3 +985,49 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   .nav-pill > span:not(.nav-badge) { display: none; }
   .nav-pill { padding: 0 11px; }
 }
+
+/* System stats: each total its own colour; a tinted icon chip, the number
+   large beside it and the label under the number. */
+#card-stats .stats { gap: 9px; }
+#card-stats .stat {
+  --tint: 110, 168, 254;
+  position: relative; overflow: hidden;
+  display: grid; grid-template-columns: 32px minmax(0, 1fr); grid-template-rows: auto auto;
+  align-items: center; column-gap: 10px; row-gap: 1px;
+  padding: 10px 12px; border-radius: 14px;
+  border: 1px solid rgba(var(--tint), 0.22);
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(var(--tint), 0.16), transparent 60%),
+    rgba(255, 255, 255, 0.025);
+  transition: border-color 0.2s, transform 0.2s;
+}
+#card-stats .stat::after {
+  content: ""; position: absolute; left: 12px; right: 12px; top: 0; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(var(--tint), 0.65), transparent);
+}
+#card-stats .stat:hover { border-color: rgba(var(--tint), 0.42); transform: translateY(-1px); }
+#card-stats .stat > svg {
+  grid-column: 1; grid-row: 1 / 3; width: 32px; height: 32px; padding: 7px; margin: 0; box-sizing: border-box;
+  border-radius: 10px; color: rgb(var(--tint));
+  background: rgba(var(--tint), 0.14); box-shadow: inset 0 0 0 1px rgba(var(--tint), 0.28);
+}
+#card-stats .stat b {
+  grid-column: 2; grid-row: 1; font-size: 22px; line-height: 1.05; font-weight: 650; letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums; color: var(--text);
+}
+#card-stats .stat span {
+  grid-column: 2; grid-row: 2; font-size: 9.5px; line-height: 1.2; letter-spacing: 0.1em;
+  text-transform: uppercase; color: #9aa5bd; white-space: normal; overflow: visible;
+}
+#card-stats .stat:nth-child(1) { --tint: 110, 168, 254; }
+#card-stats .stat:nth-child(2) { --tint: 166, 140, 245; }
+#card-stats .stat:nth-child(3) { --tint: 92, 208, 196; }
+#card-stats .stat:nth-child(4) { --tint: 95, 211, 154; }
+#card-stats .stat:nth-child(5) { --tint: 227, 178, 94; }
+#card-stats .stat:nth-child(6) { --tint: 240, 138, 210; }
+@media (max-width: 1440px) and (min-width: 761px) {
+  #card-stats .stat { grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; padding: 9px 10px; }
+  #card-stats .stat > svg { width: 28px; height: 28px; padding: 6px; border-radius: 9px; }
+  #card-stats .stat b { font-size: 20px; }
+  #card-stats .stat span { font-size: 9px; letter-spacing: 0.06em; }
+}
