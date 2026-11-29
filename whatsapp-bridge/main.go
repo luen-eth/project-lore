@@ -10,6 +10,7 @@
 //	{"id":"5","cmd":"send","to":"+900001234567","text":"Merhaba","reply_to":""}
 //	{"id":"6","cmd":"disconnect"}
 //	{"id":"7","cmd":"logout"}
+//	{"id":"9","cmd":"send_file","to":"+900001234567","path":"/data/...","file_name":"a.pdf","mime":"application/pdf","text":"caption"}
 //	{"id":"8","cmd":"resolve_lid","phone":"+900001234567"} // the number's hidden @lid address ("" if unknown)
 //
 // Events on stdout:
@@ -51,6 +52,10 @@ type Command struct {
 	To      string `json:"to,omitempty"`
 	Text    string `json:"text,omitempty"`
 	ReplyTo string `json:"reply_to,omitempty"`
+	// send_file: a file lore wrote for the bridge, its name and type.
+	Path     string `json:"path,omitempty"`
+	FileName string `json:"file_name,omitempty"`
+	Mime     string `json:"mime,omitempty"`
 }
 
 type Reply struct {
@@ -386,6 +391,9 @@ func (b *Bridge) handle(ctx context.Context, cmd Command) Reply {
 			Timestamp: ts,
 		}
 
+	case "send_file":
+		return b.sendFile(ctx, cmd)
+
 	case "resolve_lid":
 		// The hidden @lid address WhatsApp uses for a phone number, so lore can
 		// recognise a sender whose number the message did not carry.
@@ -554,6 +562,103 @@ func resolvePhone(ctx context.Context, cli *whatsmeow.Client, primary, alt types
 		}
 	}
 	return ""
+}
+
+// maxFileBytes caps what lore may send as one WhatsApp file.
+const maxFileBytes = 64 << 20
+
+// sendFile uploads the file at cmd.Path and sends it to cmd.To: as a photo
+// for JPEG, PNG and WebP, as a document otherwise. cmd.Text is the caption.
+func (b *Bridge) sendFile(ctx context.Context, cmd Command) Reply {
+	targetJID, normPhone, err := parseTargetJID(cmd.To)
+	if err != nil {
+		return Reply{ID: cmd.ID, OK: false, Error: err.Error()}
+	}
+	info, err := os.Stat(cmd.Path)
+	if err != nil || !info.Mode().IsRegular() {
+		return Reply{ID: cmd.ID, OK: false, Error: "the file to send is missing"}
+	}
+	if info.Size() == 0 || info.Size() > maxFileBytes {
+		return Reply{ID: cmd.ID, OK: false, Error: fmt.Sprintf("a WhatsApp file must be 1 byte to %d MB", maxFileBytes>>20)}
+	}
+	data, err := os.ReadFile(cmd.Path)
+	if err != nil {
+		return Reply{ID: cmd.ID, OK: false, Error: "reading the file to send failed"}
+	}
+	b.mu.Lock()
+	cli := b.cli
+	b.mu.Unlock()
+	if cli == nil || !cli.IsConnected() || cli.Store == nil || cli.Store.ID == nil {
+		return Reply{ID: cmd.ID, OK: false, Error: "WhatsApp is not connected"}
+	}
+	mime := strings.TrimSpace(cmd.Mime)
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	name := strings.TrimSpace(cmd.FileName)
+	if name == "" {
+		name = "file"
+	}
+	caption := strings.TrimSpace(cmd.Text)
+	asPhoto := mime == "image/jpeg" || mime == "image/png" || mime == "image/webp"
+	uploadCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	mediaType := whatsmeow.MediaDocument
+	if asPhoto {
+		mediaType = whatsmeow.MediaImage
+	}
+	up, err := cli.Upload(uploadCtx, data, mediaType)
+	if err != nil {
+		return Reply{ID: cmd.ID, OK: false, Error: fmt.Sprintf("upload failed: %v", err)}
+	}
+	var waMsg *waE2E.Message
+	if asPhoto {
+		img := &waE2E.ImageMessage{
+			URL:           proto.String(up.URL),
+			DirectPath:    proto.String(up.DirectPath),
+			MediaKey:      up.MediaKey,
+			Mimetype:      proto.String(mime),
+			FileEncSHA256: up.FileEncSHA256,
+			FileSHA256:    up.FileSHA256,
+			FileLength:    proto.Uint64(up.FileLength),
+		}
+		if caption != "" {
+			img.Caption = proto.String(caption)
+		}
+		waMsg = &waE2E.Message{ImageMessage: img}
+	} else {
+		doc := &waE2E.DocumentMessage{
+			URL:           proto.String(up.URL),
+			DirectPath:    proto.String(up.DirectPath),
+			MediaKey:      up.MediaKey,
+			Mimetype:      proto.String(mime),
+			FileEncSHA256: up.FileEncSHA256,
+			FileSHA256:    up.FileSHA256,
+			FileLength:    proto.Uint64(up.FileLength),
+			FileName:      proto.String(name),
+			Title:         proto.String(name),
+		}
+		if caption != "" {
+			doc.Caption = proto.String(caption)
+		}
+		waMsg = &waE2E.Message{DocumentMessage: doc}
+	}
+	msgID := cli.GenerateMessageID()
+	b.markSent(string(msgID))
+	sendCtx, cancelSend := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelSend()
+	resp, err := cli.SendMessage(sendCtx, targetJID, waMsg, whatsmeow.SendRequestExtra{ID: msgID})
+	if err != nil {
+		return Reply{ID: cmd.ID, OK: false, Error: fmt.Sprintf("send failed: %v", err)}
+	}
+	return Reply{
+		ID:        cmd.ID,
+		OK:        true,
+		MsgID:     string(msgID),
+		ChatJID:   targetJID.ToNonAD().String(),
+		Phone:     normPhone,
+		Timestamp: resp.Timestamp.UTC().Format(time.RFC3339),
+	}
 }
 
 // firstLID is the first of the given addresses on WhatsApp's hidden @lid

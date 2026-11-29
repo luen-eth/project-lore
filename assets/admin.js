@@ -72,6 +72,7 @@ const TOOLS = {
   whatsapp_messages: { verb: "read WhatsApp messages", tone: "read" },
   whatsapp_contacts: { verb: "updated WhatsApp contacts", tone: "write" },
   whatsapp_send: { verb: "sent a WhatsApp message", tone: "write" },
+  whatsapp_send_file: { verb: "sent a file on WhatsApp", tone: "write" },
   whatsapp: { verb: "updated WhatsApp", tone: "write" },
   whatsapp_assistant: { verb: "replied on WhatsApp", tone: "write" },
   git_fetch: { verb: "fetched a repository", tone: "read" },
@@ -87,7 +88,7 @@ const WRITES = new Set([
   "hello", "checkin", "bye", "log", "amend", "forget", "profile", "rules", "import", "restore", "reindex",
   "task_add", "task_update", "send", "handoff", "file_save", "file_delete",
   "cloudflare", "github", "github_org", "git_server", "dokploy", "mail_reply", "mail_send",
-  "whatsapp_contacts", "whatsapp_send", "whatsapp", "whatsapp_assistant", "git_push", "users",
+  "whatsapp_contacts", "whatsapp_send", "whatsapp_send_file", "whatsapp", "whatsapp_assistant", "git_push", "users",
   "project_rename",
 ]);
 /* The permission ids the server knows; a signed-in user holds some of them. */
@@ -5305,7 +5306,7 @@ $("file-form").addEventListener("submit", async (event) => {
    refresh while the admin is pasting a credential only replaces the
    status lines, the permission table and the operations log. */
 const LEVELS = [["off", "Off"], ["read", "Read"], ["full", "Full"]];
-const OPS_TOOLS = new Set(["integrations", "cloudflare", "github", "github_org", "git_server", "dokploy", "mail", "mail_reply", "mail_send", "whatsapp_messages", "whatsapp_contacts", "whatsapp_send", "whatsapp", "whatsapp_assistant"]);
+const OPS_TOOLS = new Set(["integrations", "cloudflare", "github", "github_org", "git_server", "dokploy", "mail", "mail_reply", "mail_send", "whatsapp_messages", "whatsapp_contacts", "whatsapp_send", "whatsapp_send_file", "whatsapp", "whatsapp_assistant"]);
 const integrationsState = {
   data: null, loading: null, again: false, timer: null,
 };

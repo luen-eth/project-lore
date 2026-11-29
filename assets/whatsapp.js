@@ -551,9 +551,96 @@
       field("DeepSeek model", modelSelect),
       field("DeepSeek API key", keyInput),
       field("Extra assistant instructions (optional)", promptInput),
-      actionsRow
+      actionsRow,
+      renderPasswordBox(s),
+      renderReportsBox(s)
     );
     return card;
+  }
+
+  /* The password WhatsApp asks for before a change or a vault read. lore
+     checks it itself: it never reaches DeepSeek or the message log. */
+  function renderPasswordBox(s) {
+    const box = el("section", "board-item wa-box");
+    box.append(
+      el("h4", "", "Confirmation password"),
+      el(
+        "p",
+        "muted small-text",
+        s.has_password
+          ? "Set. Changes, vault and database reads, ssh and mail sending from WhatsApp wait until you send this password as a message on its own; it then stays open for 10 minutes."
+          : "Not set: the assistant can change things without asking. Set one to be asked for it on WhatsApp first."
+      )
+    );
+    const passInput = input("password", s.has_password ? "New password (one word, 6+ characters)" : "One word, 6+ characters", "");
+    passInput.autocomplete = "new-password";
+    const row = el("div", "board-actions");
+    const save = async (password, done) => {
+      try {
+        await requestJson("/admin/api/whatsapp/password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password }),
+        });
+        passInput.value = "";
+        say(done, "ok");
+        load();
+      } catch (err) {
+        say(err.message, "bad");
+      }
+    };
+    row.append(
+      button(s.has_password ? "Change password" : "Set password", "", () => {
+        if (!passInput.value.trim()) {
+          say("Type the password first.", "bad");
+          return;
+        }
+        save(passInput.value.trim(), "Saved the WhatsApp confirmation password.");
+      })
+    );
+    if (s.has_password) {
+      row.append(button("Remove password", "danger", () => save("", "Removed the WhatsApp confirmation password.")));
+    }
+    box.append(field("Password", passInput), row);
+    return box;
+  }
+
+  /* Which lore events are reported to the personal number on WhatsApp. */
+  function renderReportsBox(s) {
+    const box = el("section", "board-item wa-box");
+    box.append(
+      el("h4", "", "Reports on WhatsApp"),
+      el("p", "muted small-text", "lore sends you a WhatsApp message when one of these happens (at most 20 every 10 minutes).")
+    );
+    const chosen = new Set(s.notify || []);
+    const boxes = [];
+    for (const kind of s.notify_kinds || []) {
+      const check = input("checkbox", "", "");
+      check.checked = chosen.has(kind.id);
+      check.dataset.kind = kind.id;
+      boxes.push(check);
+      const label = el("label", "small-text wa-check");
+      label.append(check, el("span", "", " " + kind.label));
+      box.append(label);
+    }
+    const row = el("div", "board-actions");
+    row.append(
+      button("Save reports", "", async () => {
+        try {
+          await requestJson("/admin/api/whatsapp/settings", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ notify: boxes.filter((b) => b.checked).map((b) => b.dataset.kind) }),
+          });
+          say("Saved which reports go to WhatsApp.", "ok");
+          load();
+        } catch (err) {
+          say(err.message, "bad");
+        }
+      })
+    );
+    box.append(row);
+    return box;
   }
 
   function renderContactsSection() {

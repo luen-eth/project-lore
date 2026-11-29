@@ -1310,6 +1310,9 @@ button.link:hover { color: var(--text); }
 .wa-messages > * { margin: 0; }
 .wa-filters { padding-top: 4px; }
 .wa-note { margin: 0; }
+.wa-box { display: grid; gap: 8px; margin-top: 14px; }
+.wa-box h4 { margin: 0; }
+.wa-check { display: flex; align-items: center; gap: 6px; }
 .wa-qr-box img {
   background: #ffffff;
   padding: 10px;

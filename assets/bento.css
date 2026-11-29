@@ -1185,6 +1185,9 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .fm-switch .ghost { border: 0; border-radius: 0; }
 .fm-switch .ghost.on { background: rgba(110, 168, 254, 0.18); color: var(--text); }
 .fm-body { flex: 1; min-height: 0; overflow: auto; outline: none; padding: 6px; }
+/* The view name is also a class ("list"), and admin.css's generic .list is a
+   grid whose rows would stretch to the panel's height: keep the body a block. */
+.fm-body.list, .fm-body.grid { display: block; }
 .fm-body:focus-visible { box-shadow: inset 0 0 0 2px rgba(110, 168, 254, 0.45); }
 .fm-row { display: grid; grid-template-columns: minmax(0, 1fr) 110px 90px 160px; align-items: center; gap: 10px; padding: 0 10px; min-height: 36px; border-radius: 9px; }
 .fm-head { position: sticky; top: 0; z-index: 1; min-height: 28px; background: rgba(18, 25, 42, 0.92); border-bottom: 1px solid var(--line); border-radius: 0; }

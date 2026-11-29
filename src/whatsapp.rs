@@ -274,6 +274,163 @@ struct Inner {
     host: Option<Arc<dyn AssistantHost>>,
     /// The owner's phone and the @lid address WhatsApp uses for it.
     owner_lid: Option<(String, String)>,
+    /// The password gate: open until this instant after the right password.
+    unlocked_until: Option<std::time::Instant>,
+    /// The owner's request that a locked tool stopped, run again once the
+    /// right password arrives.
+    pin_pending: Option<String>,
+    /// Wrong passwords in a row, and the block they earned.
+    pin_failures: u32,
+    pin_blocked_until: Option<std::time::Instant>,
+    /// Set when a tool was refused for want of the password in this turn.
+    lock_hit: bool,
+}
+
+/// How long the right WhatsApp password keeps changes open.
+const UNLOCK_FOR: Duration = Duration::from_secs(10 * 60);
+/// Wrong passwords in a row before the gate stops listening for a while.
+const PIN_TRIES: u32 = 5;
+const PIN_BLOCK_FOR: Duration = Duration::from_secs(15 * 60);
+
+/// What the assistant is told when a tool needs the password.
+const LOCKED_RESULT: &str = "error: LOCKED. This action needs the owner's WhatsApp password. \
+Ask the owner to send the password as one message on its own; lore checks it itself and then \
+runs this request again. Do not ask for the password in any other way and never repeat it.";
+
+/// Whether a tool called from WhatsApp needs the password: every change,
+/// and reading the vault, databases or servers. Reading lore's memory,
+/// board, code and mail, and the service APIs with GET, do not.
+pub fn needs_password(name: &str, args: &serde_json::Map<String, Value>) -> bool {
+    match name {
+        "recall" | "recent" | "get" | "projects" | "notes" | "todos" | "tasks" | "inbox"
+        | "files" | "file_get" | "integrations" | "repo_tree" | "repo_read" | "repo_search"
+        | "mail" | "servers" | "db_list" | "db_schema" | "assistants" | "ask"
+        | "whatsapp_messages" => false,
+        "whatsapp_contacts" => !matches!(
+            args.get("action")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or(""),
+            "" | "list"
+        ),
+        "cloudflare" | "github" | "github_org" | "git_server" | "dokploy" => !args
+            .get("method")
+            .and_then(Value::as_str)
+            .is_some_and(|method| method.trim().eq_ignore_ascii_case("GET")),
+        _ => true,
+    }
+}
+
+/// A message that could be a password: one word of 4 to 64 characters.
+fn password_shaped(text: &str) -> bool {
+    let text = text.trim();
+    (4..=64).contains(&text.chars().count()) && !text.chars().any(char::is_whitespace)
+}
+
+/// The largest file lore sends on WhatsApp (the bridge allows up to 64 MB).
+pub const MAX_FILE_BYTES: usize = 32 << 20;
+
+/// A file name safe to show: its last path part, without control
+/// characters, at most 120 characters; "file" when nothing is left.
+fn clean_file_name(raw: &str) -> String {
+    let last = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let name: String = last
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if name.is_empty() || name == "." || name == ".." {
+        "file".into()
+    } else {
+        name
+    }
+}
+
+/// The media type WhatsApp is told, from the file's extension.
+fn mime_for(name: &str) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "gz" | "tgz" => "application/gzip",
+        "tar" => "application/x-tar",
+        "7z" => "application/x-7z-compressed",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "md" => "text/markdown",
+        "txt" | "log" => "text/plain",
+        "xml" => "application/xml",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+/// At most this many reports go out in `REPORT_WINDOW`.
+const REPORTS_PER_WINDOW: usize = 20;
+const REPORT_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// Which report kind (see `crate::db::NOTIFY_KINDS`) an activity is, if
+/// any. The WhatsApp assistant's own actions are not reported back.
+fn report_kind(activity: &crate::db::Activity) -> Option<&'static str> {
+    if activity.agent == "whatsapp" {
+        return None;
+    }
+    Some(match activity.tool.as_str() {
+        "bye" => "session",
+        "note_add" => "note",
+        "todo_add" | "todo_done" => "todo",
+        "task_add" | "task_update" => "task",
+        "mail_send" | "mail_reply" => "mail_sent",
+        "log" => "log",
+        "handoff" => "handoff",
+        "dokploy" if activity.summary.to_lowercase().contains("deploy") => "deploy",
+        _ => return None,
+    })
+}
+
+/// The WhatsApp text of one report.
+fn report_text(activity: &crate::db::Activity) -> String {
+    let project = if activity.project.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", activity.project)
+    };
+    format!(
+        "🔔 {}{project}\n{}: {}",
+        activity.agent,
+        activity.tool,
+        truncate_chars(&activity.summary, 1_500)
+    )
+}
+
+/// What the owner's message did at the password gate.
+enum Gate {
+    /// Not a password attempt: an ordinary message.
+    Message,
+    Right,
+    Wrong,
+    /// Too many wrong tries; attempts are not checked for a while.
+    Blocked,
 }
 
 struct RunningBridge {
@@ -358,6 +515,11 @@ impl WhatsappHub {
                 sent_ids: HashSet::new(),
                 host: None,
                 owner_lid: None,
+                unlocked_until: None,
+                pin_pending: None,
+                pin_failures: 0,
+                pin_blocked_until: None,
+                lock_hit: false,
             }),
             proc: AsyncMutex::new(None),
             assistant_turn: AsyncMutex::new(()),
@@ -372,6 +534,58 @@ impl WhatsappHub {
 
     /// Starts the bridge in the background at server boot if WhatsApp is enabled
     /// and a device database already exists (or `enabled` is on).
+    /// Sends the owner, on WhatsApp, the kinds of lore activity they ticked
+    /// in the panel. Runs for the life of the process; does nothing while
+    /// WhatsApp is not linked or no kind is ticked.
+    pub fn start_reports(self: &Arc<Self>) {
+        let hub = self.clone();
+        let mut feed = self.events.subscribe();
+        tokio::spawn(async move {
+            let mut sent: std::collections::VecDeque<std::time::Instant> = Default::default();
+            loop {
+                let activity = match feed.recv().await {
+                    Ok(activity) => activity,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                let Some(kind) = report_kind(&activity) else {
+                    continue;
+                };
+                let Ok(settings) = hub.db.whatsapp_settings() else {
+                    continue;
+                };
+                if settings.owner_phone.is_empty() || !settings.notify.iter().any(|k| k == kind) {
+                    continue;
+                }
+                {
+                    let status = &hub.inner.lock().unwrap().status;
+                    if !(status.connected && status.logged_in) {
+                        continue;
+                    }
+                }
+                // A busy agent must not flood the phone.
+                let now = std::time::Instant::now();
+                while sent
+                    .front()
+                    .is_some_and(|at| now.duration_since(*at) > REPORT_WINDOW)
+                {
+                    sent.pop_front();
+                }
+                if sent.len() >= REPORTS_PER_WINDOW {
+                    continue;
+                }
+                sent.push_back(now);
+                let text = report_text(&activity);
+                if let Err(error) = hub
+                    .send_text(&settings.owner_phone, &text, None, "report")
+                    .await
+                {
+                    tracing::warn!(%error, "sending a WhatsApp report failed");
+                }
+            }
+        });
+    }
+
     pub fn start_if_enabled(self: &Arc<Self>) {
         let enabled = self
             .db
@@ -709,6 +923,105 @@ impl WhatsappHub {
         Ok((label, reply.msg_id))
     }
 
+    /// Sends a file (a photo for JPEG, PNG and WebP, a document otherwise)
+    /// to `target`, a `+phone` or a saved contact name, with an optional
+    /// caption. The bytes go to the bridge through a file in lore's data
+    /// folder that is removed afterwards. Returns (recipient, msg_id).
+    pub async fn send_file(
+        self: &Arc<Self>,
+        target: &str,
+        file_name: &str,
+        content: &[u8],
+        caption: &str,
+        source: &str,
+    ) -> Result<(String, String), String> {
+        if content.is_empty() {
+            return Err("the file is empty".into());
+        }
+        if content.len() > MAX_FILE_BYTES {
+            return Err(format!(
+                "a WhatsApp file may be at most {} MB",
+                MAX_FILE_BYTES >> 20
+            ));
+        }
+        let file_name = clean_file_name(file_name);
+        let mime = mime_for(&file_name);
+        let caption = self.effective_guard().redact(caption.trim(), "");
+        let (phone, contact) = self.db.resolve_whatsapp_recipient(target)?;
+
+        let outbox = self.data_dir.join("whatsapp").join("outbox");
+        std::fs::create_dir_all(&outbox).map_err(|e| format!("preparing the file failed: {e}"))?;
+        let mut random = [0u8; 12];
+        getrandom::fill(&mut random).map_err(|e| format!("no randomness: {e}"))?;
+        let path = outbox.join(
+            random
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+        );
+        std::fs::write(&path, content).map_err(|e| format!("preparing the file failed: {e}"))?;
+        let reply = self
+            .send_command(json!({
+                "cmd": "send_file",
+                "to": phone,
+                "path": path.to_string_lossy(),
+                "file_name": file_name,
+                "mime": mime,
+                "text": caption,
+            }))
+            .await;
+        let _ = std::fs::remove_file(&path);
+        let reply = reply?;
+
+        if !reply.msg_id.is_empty() {
+            self.inner
+                .lock()
+                .unwrap()
+                .sent_ids
+                .insert(reply.msg_id.clone());
+        }
+        let self_phone = self.inner.lock().unwrap().status.phone.clone();
+        let chat_jid = if reply.chat_jid.is_empty() {
+            format!("{}@s.whatsapp.net", phone.trim_start_matches('+'))
+        } else {
+            reply.chat_jid
+        };
+        let body = if caption.is_empty() {
+            format!("[file: {file_name}]")
+        } else {
+            format!("[file: {file_name}] {caption}")
+        };
+        let _ = self.db.record_whatsapp_message(&NewWhatsappMessage {
+            sender_lid: String::new(),
+            msg_id: if reply.msg_id.is_empty() {
+                format!("local-{}", crate::db::unix_now())
+            } else {
+                reply.msg_id.clone()
+            },
+            chat_jid,
+            phone: phone.clone(),
+            direction: "out".into(),
+            sender_phone: self_phone,
+            push_name: String::new(),
+            is_group: false,
+            body,
+            media_kind: if mime.starts_with("image/") {
+                "image"
+            } else {
+                "document"
+            }
+            .into(),
+            reply_to_id: String::new(),
+            source: source.to_string(),
+            timestamp: reply.timestamp,
+        });
+        let label = match contact {
+            Some(c) if !c.name.is_empty() => format!("{} ({})", c.name, phone),
+            _ => phone,
+        };
+        Ok((label, reply.msg_id))
+    }
+
     fn apply_reply_status(&self, reply: &BridgeReply) {
         let mut inner = self.inner.lock().unwrap();
         if !reply.state.is_empty() {
@@ -860,6 +1173,78 @@ impl WhatsappHub {
         evt.chat_jid = format!("{}@s.whatsapp.net", owner.trim_start_matches('+'));
     }
 
+    /// Whether a live 1:1 message is the owner's: from their number, or
+    /// typed in their own "Message yourself" chat on the linked phone.
+    fn is_owner_message(&self, evt: &IncomingEvent, owner_phone: &str) -> bool {
+        if owner_phone.is_empty() || evt.is_group {
+            return false;
+        }
+        let self_phone = self.inner.lock().unwrap().status.phone.clone();
+        (!evt.is_from_me && evt.sender_phone == owner_phone)
+            || (evt.is_from_me && evt.phone == owner_phone && self_phone == owner_phone)
+    }
+
+    /// Checks the owner's message against the WhatsApp password, before it
+    /// is stored or shown to DeepSeek. A one-word message that matches is
+    /// the password; while a request waits for it, a wrong one counts.
+    async fn check_password(&self, evt: &IncomingEvent, already_tracked: bool) -> Gate {
+        if evt.is_group || evt.is_history || already_tracked || !password_shaped(&evt.text) {
+            return Gate::Message;
+        }
+        let Ok(settings) = self.db.whatsapp_settings() else {
+            return Gate::Message;
+        };
+        if settings.pin_hash.is_empty() || !self.is_owner_message(evt, &settings.owner_phone) {
+            return Gate::Message;
+        }
+        let waiting = {
+            let mut inner = self.inner.lock().unwrap();
+            if let Some(until) = inner.pin_blocked_until {
+                if std::time::Instant::now() < until {
+                    return if inner.pin_pending.is_some() {
+                        Gate::Blocked
+                    } else {
+                        Gate::Message
+                    };
+                }
+                inner.pin_blocked_until = None;
+                inner.pin_failures = 0;
+            }
+            inner.pin_pending.is_some()
+        };
+        let text = evt.text.trim().to_string();
+        let hash = settings.pin_hash;
+        let right =
+            tokio::task::spawn_blocking(move || crate::users::verify_password(&text, &hash))
+                .await
+                .unwrap_or(false);
+        if right {
+            Gate::Right
+        } else if waiting {
+            Gate::Wrong
+        } else {
+            Gate::Message
+        }
+    }
+
+    /// Whether the password gate is open now.
+    fn unlocked(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .unlocked_until
+            .is_some_and(|until| std::time::Instant::now() < until)
+    }
+
+    /// Closes the gate, as after the password was changed.
+    pub fn relock(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.unlocked_until = None;
+        inner.pin_pending = None;
+        inner.pin_failures = 0;
+        inner.pin_blocked_until = None;
+    }
+
     fn note_assistant(&self, note: impl Into<String>) {
         self.inner.lock().unwrap().status.assistant_note = Some(note.into());
     }
@@ -868,6 +1253,7 @@ impl WhatsappHub {
         self.attribute_owner(&mut evt).await;
         let already_tracked =
             evt.from_bridge || self.inner.lock().unwrap().sent_ids.contains(&evt.msg_id);
+        let gate = self.check_password(&evt, already_tracked).await;
         let direction = if evt.is_from_me { "out" } else { "in" };
         let source = if already_tracked { "lore" } else { "whatsapp" };
         let db = self.db.clone();
@@ -884,7 +1270,12 @@ impl WhatsappHub {
             },
             push_name: evt.push_name.clone(),
             is_group: evt.is_group,
-            body: evt.text.clone(),
+            // A password never reaches the log, the panel or DeepSeek.
+            body: match gate {
+                Gate::Message => evt.text.clone(),
+                Gate::Right => "[password]".into(),
+                Gate::Wrong | Gate::Blocked => "[password attempt]".into(),
+            },
             media_kind: evt.media_kind.clone(),
             reply_to_id: evt.reply_to_id.clone(),
             source: source.into(),
@@ -901,6 +1292,65 @@ impl WhatsappHub {
         }
         if evt.text.trim().is_empty() {
             return;
+        }
+        let owner = self
+            .db
+            .whatsapp_settings()
+            .map(|s| s.owner_phone)
+            .unwrap_or_default();
+        match gate {
+            Gate::Message => {}
+            Gate::Right => {
+                let pending = {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.unlocked_until = Some(std::time::Instant::now() + UNLOCK_FOR);
+                    inner.pin_failures = 0;
+                    inner.pin_pending.take()
+                };
+                let _ = self
+                    .send_text(
+                        &owner,
+                        "🔓 Şifre doğru. Değişiklikler ve kasa işlemleri 10 dakika açık.",
+                        Some(&evt.msg_id),
+                        "assistant",
+                    )
+                    .await;
+                self.note_assistant("Unlocked with the WhatsApp password for 10 minutes.");
+                match pending {
+                    // Run the request the lock stopped.
+                    Some(text) => evt.text = text,
+                    None => return,
+                }
+            }
+            Gate::Wrong => {
+                let reply = {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.pin_failures += 1;
+                    if inner.pin_failures >= PIN_TRIES {
+                        inner.pin_blocked_until = Some(std::time::Instant::now() + PIN_BLOCK_FOR);
+                        inner.pin_pending = None;
+                        "Şifre yanlış. Çok fazla yanlış deneme: 15 dakika boyunca şifre kabul edilmeyecek.".to_string()
+                    } else {
+                        format!("Şifre yanlış ({}/{PIN_TRIES}).", inner.pin_failures)
+                    }
+                };
+                let _ = self
+                    .send_text(&owner, &reply, Some(&evt.msg_id), "assistant")
+                    .await;
+                self.note_assistant("A wrong WhatsApp password was sent.");
+                return;
+            }
+            Gate::Blocked => {
+                let _ = self
+                    .send_text(
+                        &owner,
+                        "Çok fazla yanlış deneme: şifre şu an kabul edilmiyor, biraz sonra tekrar deneyin.",
+                        Some(&evt.msg_id),
+                        "assistant",
+                    )
+                    .await;
+                return;
+            }
         }
 
         // Check whether this live 1:1 message came from the owner's configured
@@ -919,9 +1369,7 @@ impl WhatsappHub {
             return;
         }
         let owner_phone = settings.owner_phone.clone();
-        let self_phone = self.inner.lock().unwrap().status.phone.clone();
-        let from_owner = (!evt.is_from_me && evt.sender_phone == owner_phone)
-            || (evt.is_from_me && evt.phone == owner_phone && self_phone == owner_phone);
+        let from_owner = self.is_owner_message(&evt, &owner_phone);
         if !from_owner {
             if !evt.is_from_me {
                 let who = if evt.sender_phone.is_empty() {
@@ -945,7 +1393,8 @@ impl WhatsappHub {
         };
 
         let _turn = self.assistant_turn.lock().await;
-        match self
+        self.inner.lock().unwrap().lock_hit = false;
+        let outcome = self
             .run_deepseek_assistant(
                 &host,
                 &settings.deepseek_model,
@@ -954,8 +1403,15 @@ impl WhatsappHub {
                 &owner_phone,
                 &evt.text,
             )
-            .await
+            .await;
         {
+            // A request the password gate stopped waits for the password.
+            let mut inner = self.inner.lock().unwrap();
+            if std::mem::take(&mut inner.lock_hit) {
+                inner.pin_pending = Some(evt.text.clone());
+            }
+        }
+        match outcome {
             Ok(answer) if !answer.trim().is_empty() => {
                 if let Err(error) = self
                     .send_text(&owner_phone, &answer, Some(&evt.msg_id), "assistant")
@@ -1002,6 +1458,10 @@ impl WhatsappHub {
         let model = normalize_deepseek_model(configured_model)
             .unwrap_or_else(|_| DEFAULT_DEEPSEEK_MODEL.into());
         let session_id = host.ensure_assistant_session()?;
+        let password_set = self
+            .db
+            .whatsapp_settings()
+            .is_ok_and(|settings| !settings.pin_hash.is_empty());
 
         let (profile, rules, thread) = {
             let db = self.db.clone();
@@ -1148,9 +1608,16 @@ impl WhatsappHub {
                 let parsed_args: serde_json::Map<String, Value> =
                     serde_json::from_str(raw_args).unwrap_or_default();
 
-                let tool_result = match host.invoke_tool(&session_id, &fn_name, parsed_args).await {
-                    Ok(output) => output,
-                    Err(err) => format!("error: {err}"),
+                let locked =
+                    password_set && needs_password(&fn_name, &parsed_args) && !self.unlocked();
+                let tool_result = if locked {
+                    self.inner.lock().unwrap().lock_hit = true;
+                    LOCKED_RESULT.to_string()
+                } else {
+                    match host.invoke_tool(&session_id, &fn_name, parsed_args).await {
+                        Ok(output) => output,
+                        Err(err) => format!("error: {err}"),
+                    }
                 };
                 let safe_result = self.effective_guard().redact(
                     &truncate_chars(&tool_result, MAX_TOOL_OUTPUT_CHARS),
@@ -1352,6 +1819,8 @@ for line in sys.stdin:
             enabled: Some(true),
             owner_phone: Some("+900000001111".into()),
             owner_lid: None,
+            pin_hash: None,
+            notify: None,
             assistant_enabled: Some(true),
             deepseek_model: Some("deepseek-v4-flash".into()),
             secret: Some(Some(sealed)),
@@ -1508,6 +1977,314 @@ for line in sys.stdin:
         assert_eq!(
             hub.status().assistant_note.as_deref(),
             Some("Answered your last message.")
+        );
+    }
+
+    #[test]
+    fn what_needs_the_password_and_what_is_reported() {
+        let none = serde_json::Map::new();
+        let with = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), Value::String((*v).to_string())))
+                .collect::<serde_json::Map<_, _>>()
+        };
+        for read in [
+            "recall",
+            "tasks",
+            "repo_read",
+            "mail",
+            "whatsapp_messages",
+            "ask",
+        ] {
+            assert!(!needs_password(read, &none), "{read}");
+        }
+        for write in [
+            "log",
+            "todo_add",
+            "vault_file_get",
+            "vault_files",
+            "ssh",
+            "db_query",
+            "mail_send",
+            "delegate",
+            "whatsapp_send_file",
+        ] {
+            assert!(needs_password(write, &none), "{write}");
+        }
+        assert!(!needs_password(
+            "whatsapp_contacts",
+            &with(&[("action", "list")])
+        ));
+        assert!(needs_password(
+            "whatsapp_contacts",
+            &with(&[("action", "set")])
+        ));
+        assert!(!needs_password("github", &with(&[("method", "get")])));
+        assert!(needs_password("dokploy", &with(&[("method", "POST")])));
+
+        assert!(password_shaped("gizli-sifre"));
+        assert!(!password_shaped("iki kelime"));
+        assert!(!password_shaped("abc"));
+
+        let activity = |agent: &str, tool: &str| crate::db::Activity {
+            id: 1,
+            at: String::new(),
+            agent: agent.into(),
+            tool: tool.into(),
+            project: "shop".into(),
+            entry_id: None,
+            targets: Vec::new(),
+            summary: "did a thing".into(),
+            session_id: None,
+        };
+        assert_eq!(report_kind(&activity("claude", "bye")), Some("session"));
+        assert_eq!(
+            report_kind(&activity("claude", "task_update")),
+            Some("task")
+        );
+        assert_eq!(report_kind(&activity("claude", "recall")), None);
+        assert_eq!(report_kind(&activity("whatsapp", "note_add")), None);
+        assert!(report_text(&activity("claude", "note_add")).starts_with("🔔 claude · shop"));
+
+        assert_eq!(mime_for("Rapor.PDF"), "application/pdf");
+        assert_eq!(mime_for("site.html"), "text/html");
+        assert_eq!(mime_for("x"), "application/octet-stream");
+        assert_eq!(clean_file_name("../../etc/passwd"), "passwd");
+        assert_eq!(clean_file_name("a\\b\\c.zip"), "c.zip");
+        assert_eq!(clean_file_name(".."), "file");
+    }
+
+    #[tokio::test]
+    async fn the_password_gate_files_and_reports_work_end_to_end() {
+        // DeepSeek: a fresh request asks to change a contact; after a tool
+        // result it answers.
+        let deepseek_reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let reqs_clone = deepseek_reqs.clone();
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |axum::Json(body): axum::Json<Value>| {
+                let reqs = reqs_clone.clone();
+                async move {
+                    reqs.lock().unwrap().push(body.clone());
+                    let after_tool = body["messages"]
+                        .as_array()
+                        .and_then(|m| m.last())
+                        .is_some_and(|m| m["role"] == "tool");
+                    if after_tool {
+                        axum::Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "Tamam efendim." } }] }))
+                    } else {
+                        axum::Json(json!({ "choices": [{ "message": {
+                            "role": "assistant", "content": null,
+                            "tool_calls": [{ "id": "c1", "type": "function", "function": {
+                                "name": "whatsapp_contacts",
+                                "arguments": "{\"action\":\"set\",\"phone\":\"+900009998877\",\"name\":\"Ali\"}"
+                            } }]
+                        } }] }))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ds_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = crate::testdir::temp(format!("lore-wa-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sent_log = dir.join("sent.log");
+        let script = dir.join("fake-wa.py");
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/usr/bin/env python3
+import sys, json, os
+n = 0
+for line in sys.stdin:
+    cmd = json.loads(line)
+    cid = cmd.get("id", "")
+    kind = cmd.get("cmd", "")
+    n += 1
+    if kind in ("send", "send_file"):
+        if kind == "send_file":
+            size = os.path.getsize(cmd["path"])
+            with open({sent_log:?}, "a") as f:
+                f.write(cmd["file_name"] + " " + cmd["mime"] + " " + str(size) + " " + cmd["text"] + "\n")
+        print(json.dumps({{"id": cid, "ok": True, "msg_id": "OUT-%d" % n, "phone": cmd["to"], "timestamp": "2026-11-29T22:00:00Z"}}), flush=True)
+    else:
+        print(json.dumps({{"id": cid, "ok": True, "state": "connected", "connected": True, "logged_in": True}}), flush=True)
+"#
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let db = Db::open(&dir.join("lore.db")).unwrap();
+        let vault_key = VaultKey::from_env_value(&"cd".repeat(32)).unwrap().unwrap();
+        let sealed = seal_deepseek_key(&vault_key, "sk-fake-deepseek-gate-5678").unwrap(); // lore:allow-secret (fake test value)
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            enabled: Some(true),
+            owner_phone: Some("+900000001111".into()),
+            assistant_enabled: Some(true),
+            secret: Some(Some(sealed)),
+            pin_hash: Some(crate::users::hash_password("gizli-sifre").unwrap()),
+            notify: Some(vec!["note".into(), "nonsense".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            db.whatsapp_settings().unwrap().notify,
+            vec!["note".to_string()]
+        );
+
+        let hub = WhatsappHub::new(
+            db.clone(),
+            dir.clone(),
+            Events::new(),
+            Some(vault_key),
+            ops::Guard::default(),
+            EnvFallbacks {
+                api_base: format!("http://{ds_addr}"),
+                bin_path: script,
+                ..Default::default()
+            },
+        );
+        let host = Arc::new(FakeHost {
+            calls: Mutex::new(Vec::new()),
+        });
+        hub.set_host(host.clone());
+        hub.handle_bridge_line(
+            r#"{"event":"state","state":"connected","connected":true,"logged_in":true,"jid":"900000002222@s.whatsapp.net","phone":"+900000002222"}"#,
+        );
+        let owner_says = |id: &str, text: &str| IncomingEvent {
+            event: "message".into(),
+            msg_id: id.into(),
+            chat_jid: "900000001111@s.whatsapp.net".into(),
+            phone: "+900000001111".into(),
+            sender_phone: "+900000001111".into(),
+            text: text.into(),
+            timestamp: "2026-11-29T22:00:00Z".into(),
+            ..Default::default()
+        };
+
+        // 1. A change is stopped at the gate and waits.
+        hub.on_message_event(owner_says("M1", "Ali'yi rehbere kaydet"))
+            .await;
+        assert!(host.calls.lock().unwrap().is_empty());
+        let reqs = deepseek_reqs.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[1].to_string().contains("LOCKED"));
+        assert!(hub.inner.lock().unwrap().pin_pending.is_some());
+
+        // 2. A wrong password counts and is never stored or shown.
+        hub.on_message_event(owner_says("M2", "yanlis-sifre")).await;
+        assert!(host.calls.lock().unwrap().is_empty());
+        assert_eq!(hub.inner.lock().unwrap().pin_failures, 1);
+
+        // 3. The right one opens the gate and runs the waiting request.
+        hub.on_message_event(owner_says("M3", "gizli-sifre")).await;
+        assert_eq!(host.calls.lock().unwrap().len(), 1);
+        assert!(hub.unlocked());
+        assert!(hub.inner.lock().unwrap().pin_pending.is_none());
+        let all = deepseek_reqs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(Value::to_string)
+            .collect::<String>();
+        assert!(!all.contains("gizli-sifre") && !all.contains("yanlis-sifre"));
+        let log = db
+            .whatsapp_messages(&crate::db::WhatsappMessageFilter {
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        let body_of = |id: &str| log.iter().find(|m| m.msg_id == id).unwrap().body.clone();
+        assert_eq!(body_of("M2"), "[password attempt]");
+        assert_eq!(body_of("M3"), "[password]");
+        assert!(log.iter().all(|m| !m.body.contains("sifre")));
+
+        // 4. Files go through a temporary file that is removed afterwards.
+        let (to, _) = hub
+            .send_file(
+                "+900000001111",
+                "out/rapor.zip",
+                b"PK\x03\x04zip",
+                "al bakalim",
+                "agent:test",
+            )
+            .await
+            .unwrap();
+        assert_eq!(to, "+900000001111");
+        let sent = std::fs::read_to_string(&sent_log).unwrap();
+        assert!(
+            sent.contains("rapor.zip application/zip 7 al bakalim"),
+            "{sent}"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.join("whatsapp").join("outbox"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert!(
+            hub.send_file("+900000001111", "bos.txt", b"", "", "agent:test")
+                .await
+                .is_err()
+        );
+
+        // 5. A ticked kind of activity is reported; others are not.
+        hub.start_reports();
+        tokio::task::yield_now().await;
+        let activity = |agent: &str, tool: &str| crate::db::Activity {
+            id: 9,
+            at: String::new(),
+            agent: agent.into(),
+            tool: tool.into(),
+            project: "shop".into(),
+            entry_id: None,
+            targets: Vec::new(),
+            summary: "remember the invoices".into(),
+            session_id: None,
+        };
+        hub.events.publish(activity("claude", "note_add"));
+        hub.events.publish(activity("claude", "todo_add"));
+        hub.events.publish(activity("whatsapp", "note_add"));
+        let reported = || {
+            db.whatsapp_messages(&crate::db::WhatsappMessageFilter {
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .any(|m| m.source == "report")
+        };
+        for _ in 0..100 {
+            if reported() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Long enough for a wrongly sent second report to arrive too.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let reports: Vec<_> = db
+            .whatsapp_messages(&crate::db::WhatsappMessageFilter {
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.source == "report")
+            .collect();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert!(
+            reports[0].body.contains("🔔 claude · shop") && reports[0].body.contains("invoices")
         );
     }
 }

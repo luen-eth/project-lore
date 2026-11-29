@@ -558,6 +558,7 @@ async fn run() -> Result<()> {
     let lore = lore.with_whatsapp(whatsapp_hub.clone());
     let admin = admin.map(|admin| admin.with_whatsapp(whatsapp_hub.clone()));
     whatsapp_hub.start_if_enabled();
+    whatsapp_hub.start_reports();
     let (app, agents) = app_and_agents(auth, lore, vault, events, admin);
     shutdown::watch_signals();
     let internal = match runner_listener {
@@ -1894,7 +1895,7 @@ mod tests {
         assert_eq!(request["client_name"], "Claude Code");
         assert_eq!(request["redirect_uri"], REDIRECT);
         assert_eq!(request["suggested_name"], "claude-code");
-        assert_eq!(request["avatars"].as_array().unwrap().len(), 10);
+        assert_eq!(request["avatars"].as_array().unwrap().len(), crate::avatars::AVATARS.len());
         let csrf = request["csrf"].as_str().unwrap().to_string();
         for bad in [json!(""), json!("wrong"), json!(null)] {
             let (status, _) = approve(

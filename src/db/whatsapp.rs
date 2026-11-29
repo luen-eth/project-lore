@@ -104,7 +104,33 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
         "sender_lid",
         "TEXT NOT NULL DEFAULT ''",
     ),
+    // Argon2 hash of the password that unlocks changes from WhatsApp.
+    ("whatsapp_settings", "pin_hash", "TEXT NOT NULL DEFAULT ''"),
+    // Comma-separated report kinds the owner is told about on WhatsApp.
+    ("whatsapp_settings", "notify", "TEXT NOT NULL DEFAULT ''"),
 ];
+
+/// What lore can report to the owner on WhatsApp, as (id, label). The
+/// owner ticks the ones they want in the WhatsApp panel.
+pub const NOTIFY_KINDS: &[(&str, &str)] = &[
+    ("session", "An agent's session ends (bye) and what it did"),
+    ("note", "A note is added"),
+    ("todo", "A to-do is added or done"),
+    ("task", "A board task is added, claimed, done or released"),
+    ("mail_sent", "An agent sends or answers a mail"),
+    ("log", "An agent logs an update, decision or bug"),
+    ("handoff", "An agent leaves a handoff"),
+    ("deploy", "A Dokploy deploy is started through lore"),
+];
+
+/// The known report kinds among `raw`, in `NOTIFY_KINDS` order.
+pub fn normalize_notify(raw: &[String]) -> Vec<String> {
+    NOTIFY_KINDS
+        .iter()
+        .filter(|(id, _)| raw.iter().any(|r| r.trim() == *id))
+        .map(|(id, _)| (*id).to_string())
+        .collect()
+}
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
@@ -211,6 +237,10 @@ pub struct StoredWhatsappSettings {
     pub owner_phone: String,
     /// The owner's fixed @lid address ("" when not set with "This is me").
     pub owner_lid: String,
+    /// Argon2 hash of the WhatsApp confirmation password ("" = none set).
+    pub pin_hash: String,
+    /// Report kinds the owner wants on WhatsApp (see `NOTIFY_KINDS`).
+    pub notify: Vec<String>,
     pub assistant_enabled: bool,
     pub deepseek_model: String,
     pub secret_nonce: Vec<u8>,
@@ -226,6 +256,8 @@ impl Default for StoredWhatsappSettings {
             enabled: false,
             owner_phone: String::new(),
             owner_lid: String::new(),
+            pin_hash: String::new(),
+            notify: Vec::new(),
             assistant_enabled: true,
             deepseek_model: DEFAULT_DEEPSEEK_MODEL.into(),
             secret_nonce: Vec::new(),
@@ -251,6 +283,9 @@ pub struct WhatsappSettingsPatch {
     pub owner_phone: Option<String>,
     /// `Some("")` clears the owner's @lid address.
     pub owner_lid: Option<String>,
+    /// An Argon2 hash to store; `Some("")` removes the password.
+    pub pin_hash: Option<String>,
+    pub notify: Option<Vec<String>>,
     pub assistant_enabled: Option<bool>,
     pub deepseek_model: Option<String>,
     /// `Some(Some((nonce, ciphertext, hint)))` replaces the stored key;
@@ -331,7 +366,7 @@ impl Db {
             .query_row(
                 "SELECT enabled, owner_phone, assistant_enabled, deepseek_model,
                         secret_nonce, secret, secret_hint, system_prompt, updated_at,
-                        owner_lid
+                        owner_lid, pin_hash, notify
                  FROM whatsapp_settings WHERE id = 1",
                 [],
                 |row| {
@@ -346,6 +381,13 @@ impl Db {
                         system_prompt: row.get(7)?,
                         updated_at: row.get(8)?,
                         owner_lid: row.get(9)?,
+                        pin_hash: row.get(10)?,
+                        notify: normalize_notify(
+                            &row.get::<_, String>(11)?
+                                .split(',')
+                                .map(str::to_string)
+                                .collect::<Vec<_>>(),
+                        ),
                     })
                 },
             )
@@ -377,6 +419,12 @@ impl Db {
                 current.owner_lid = normalize_lid(raw_lid).map_err(|why| anyhow::anyhow!(why))?;
             }
         }
+        if let Some(ref kinds) = patch.notify {
+            current.notify = normalize_notify(kinds);
+        }
+        if let Some(ref hash) = patch.pin_hash {
+            current.pin_hash = hash.trim().to_string();
+        }
         if let Some(assistant_enabled) = patch.assistant_enabled {
             current.assistant_enabled = assistant_enabled;
         }
@@ -407,8 +455,9 @@ impl Db {
             &format!(
                 "INSERT INTO whatsapp_settings (
                     id, enabled, owner_phone, assistant_enabled, deepseek_model,
-                    secret_nonce, secret, secret_hint, system_prompt, owner_lid, updated_at
-                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW})
+                    secret_nonce, secret, secret_hint, system_prompt, owner_lid, pin_hash,
+                    notify, updated_at
+                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, {NOW})
                  ON CONFLICT (id) DO UPDATE SET
                     enabled = excluded.enabled,
                     owner_phone = excluded.owner_phone,
@@ -419,6 +468,8 @@ impl Db {
                     secret_hint = excluded.secret_hint,
                     system_prompt = excluded.system_prompt,
                     owner_lid = excluded.owner_lid,
+                    pin_hash = excluded.pin_hash,
+                    notify = excluded.notify,
                     updated_at = excluded.updated_at"
             ),
             params![
@@ -431,6 +482,8 @@ impl Db {
                 current.secret_hint,
                 current.system_prompt,
                 current.owner_lid,
+                current.pin_hash,
+                current.notify.join(","),
             ],
         )?;
         Ok(())
@@ -1117,6 +1170,8 @@ mod tests {
             enabled: Some(true),
             owner_phone: Some("+90 000 000 0000".into()),
             owner_lid: None,
+            pin_hash: None,
+            notify: None,
             assistant_enabled: Some(true),
             deepseek_model: Some("deepseek-v4-flash".into()),
             secret: Some(Some((vec![1, 2], vec![3, 4], "ab12".into()))),

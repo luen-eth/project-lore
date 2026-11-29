@@ -78,6 +78,30 @@ pub struct WhatsappSendArgs {
     pub reply_to: Option<String>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct WhatsappSendFileArgs {
+    /// Session id returned by `hello` for this chat.
+    pub session_id: String,
+    /// Recipient phone number (`+905...`) or exact saved contact name. Omit
+    /// to send to the owner's personal number.
+    pub to: Option<String>,
+    /// Give exactly one source. A lore file by its id, as `files` shows it.
+    pub file_id: Option<i64>,
+    /// A lore file by `project` and `path` (its latest version).
+    pub project: Option<String>,
+    pub path: Option<String>,
+    /// A vault file: its id (`12` or `#12`) or `folder/name`.
+    pub vault_file: Option<String>,
+    /// Or the bytes themselves, base64-encoded (a zip, a picture, an HTML
+    /// page you made…), with `name`.
+    pub content_base64: Option<String>,
+    /// The file name shown on WhatsApp, with its extension (`report.pdf`).
+    /// Required with `content_base64`; otherwise the stored name is used.
+    pub name: Option<String>,
+    /// Optional text sent with the file.
+    pub caption: Option<String>,
+}
+
 pub fn contacts_wants_write(args: Option<&serde_json::Map<String, Value>>) -> bool {
     let action = args
         .and_then(|m| m.get("action"))
@@ -146,7 +170,10 @@ impl Lore {
             }
             if let Some(ref dir) = args.direction
                 && !dir.trim().is_empty()
-                && !matches!(dir.trim().to_ascii_lowercase().as_str(), "in" | "out" | "all")
+                && !matches!(
+                    dir.trim().to_ascii_lowercase().as_str(),
+                    "in" | "out" | "all"
+                )
             {
                 return Err("direction must be `in`, `out` or `all`".into());
             }
@@ -205,7 +232,11 @@ impl Lore {
             }
             let mut body = format!("{} WhatsApp message(s), newest first:\n", rows.len());
             for row in rows {
-                let arrow = if row.direction == "in" { "← in" } else { "→ out" };
+                let arrow = if row.direction == "in" {
+                    "← in"
+                } else {
+                    "→ out"
+                };
                 let who = if !row.contact_name.is_empty() {
                     format!("{} ({})", row.contact_name, row.phone)
                 } else if !row.push_name.is_empty() {
@@ -499,6 +530,141 @@ impl Lore {
     }
 }
 
+impl Lore {
+    pub(super) async fn whatsapp_send_file_tool(
+        &self,
+        parts: &Parts,
+        args: WhatsappSendFileArgs,
+    ) -> Result<String, String> {
+        let agent = agent_of(parts);
+        let shared = agent == SHARED_AGENT;
+        let in_run = parts.extensions.get::<RunScope>().is_some();
+        let session_id = args.session_id.trim().to_string();
+        let this = self.clone();
+        let parts_owned = parts.clone();
+        let to = args.to.clone();
+        let (session_id, label, actor, hub, target, name, content) = blocking(move || {
+            let session = this.require_session(&session_id, &agent, shared)?;
+            let actor = session_agent(&agent, &session).to_string();
+            let label = ops::acting_as(&agent, &actor);
+            let deny = |reason: String| -> String {
+                this.log_call(
+                    &label, &actor, Some(&session.id), whatsapp::ID, "whatsapp_send_file", "send",
+                    "file", "denied", &reason, 0, 0,
+                );
+                reason
+            };
+            if in_run {
+                return Err(deny("a built-in agent's run may not send WhatsApp messages".into()));
+            }
+            if let Err(reason) = check_whatsapp_access(&this.db, &agent, &actor, true) {
+                return Err(deny(reason));
+            }
+            let Some(hub) = this.whatsapp.clone() else {
+                return Err("WhatsApp is not enabled on this server".into());
+            };
+            let sources = [
+                args.file_id.is_some(),
+                args.project.is_some() || args.path.is_some(),
+                args.vault_file.is_some(),
+                args.content_base64.is_some(),
+            ]
+            .into_iter()
+            .filter(|given| *given)
+            .count();
+            if sources != 1 {
+                return Err("give exactly one source: `file_id`, `project` with `path`, `vault_file`, or `content_base64` with `name`".into());
+            }
+            let max = whatsapp::MAX_FILE_BYTES;
+            let (stored_name, content) = if let Some(id) = args.file_id {
+                let file = this.db.file(id).map_err(internal)?.ok_or(format!("no lore file #{id}"))?;
+                (file.info.path, file.content)
+            } else if let Some(vault_file) = args.vault_file.as_deref() {
+                this.vault_file_bytes(&parts_owned, &session.id, vault_file, max)?
+            } else if let Some(encoded) = args.content_base64.as_deref() {
+                use base64::Engine as _;
+                let content = base64::engine::general_purpose::STANDARD
+                    .decode(encoded.trim())
+                    .map_err(|_| "`content_base64` is not valid base64".to_string())?;
+                let name = args.name.clone().unwrap_or_default();
+                if name.trim().is_empty() {
+                    return Err("`content_base64` needs `name`, with the file's extension".into());
+                }
+                (name, content)
+            } else {
+                let (Some(project), Some(path)) = (args.project.as_deref(), args.path.as_deref()) else {
+                    return Err("a lore file needs both `project` and `path`".into());
+                };
+                let file = this
+                    .db
+                    .file_at(project, path, None)
+                    .map_err(|error| error.to_string())?
+                    .ok_or(format!("no lore file {path} in {project}"))?;
+                (file.info.path, file.content)
+            };
+            if content.len() > max {
+                return Err(format!("the file is {} bytes; a WhatsApp file may be at most {max}", content.len()));
+            }
+            let name = args
+                .name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(stored_name);
+            let target = match to.filter(|to| !to.trim().is_empty()) {
+                Some(to) => to,
+                None => {
+                    let owner = this.db.whatsapp_settings().map_err(internal)?.owner_phone;
+                    if owner.is_empty() {
+                        return Err("no recipient: give `to`, or set the personal number in the WhatsApp panel".into());
+                    }
+                    owner
+                }
+            };
+            Ok((session.id, label, actor, hub, target, name, content))
+        })
+        .await?;
+
+        let started = Instant::now();
+        let source = format!("agent:{actor}");
+        let result = hub
+            .send_file(
+                &target,
+                &name,
+                &content,
+                args.caption.as_deref().unwrap_or(""),
+                &source,
+            )
+            .await;
+        let (outcome, detail) = match &result {
+            Ok(_) => ("ok", String::new()),
+            Err(err) => ("error", err.clone()),
+        };
+        let this = self.clone();
+        let size = content.len() as i64;
+        let _ = blocking(move || {
+            this.log_call(
+                &label,
+                &actor,
+                Some(&session_id),
+                whatsapp::ID,
+                "whatsapp_send_file",
+                "send",
+                "file",
+                outcome,
+                &detail,
+                0,
+                started.elapsed().as_millis() as i64,
+            );
+            Ok(())
+        })
+        .await;
+        let (recipient, msg_id) = result?;
+        Ok(format!(
+            "Sent {name} ({size} bytes) on WhatsApp to {recipient} (id: {msg_id})."
+        ))
+    }
+}
+
 /// Tools exposed to the owner's WhatsApp DeepSeek assistant.
 const ASSISTANT_TOOLS: &[&str] = &[
     "recall",
@@ -552,9 +718,12 @@ const ASSISTANT_TOOLS: &[&str] = &[
     "whatsapp_messages",
     "whatsapp_contacts",
     "whatsapp_send",
+    "whatsapp_send_file",
 ];
 
-fn parse_args<T: DeserializeOwned>(map: serde_json::Map<String, Value>) -> Result<Parameters<T>, String> {
+fn parse_args<T: DeserializeOwned>(
+    map: serde_json::Map<String, Value>,
+) -> Result<Parameters<T>, String> {
     serde_json::from_value::<T>(Value::Object(map))
         .map(Parameters)
         .map_err(|e| format!("invalid tool arguments: {e}"))
@@ -583,10 +752,7 @@ impl AssistantHost for Lore {
             let mut schema = Value::Object(tool.input_schema.as_ref().clone());
             // Strip `session_id` so the model never needs to pass it; we inject
             // the assistant's live session id before every call.
-            if let Some(props) = schema
-                .get_mut("properties")
-                .and_then(Value::as_object_mut)
-            {
+            if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
                 props.remove("session_id");
             }
             if let Some(req) = schema.get_mut("required").and_then(Value::as_array_mut) {
@@ -645,51 +811,144 @@ impl AssistantHost for Lore {
             arguments.insert("session_id".into(), Value::String(session_id.to_string()));
             let ext = || Extension(whatsapp_parts());
             match name {
-                "recall" => self.recall(parse_args::<RecallArgs>(arguments)?, ext()).await,
-                "recent" => self.recent(parse_args::<RecentArgs>(arguments)?, ext()).await,
+                "recall" => {
+                    self.recall(parse_args::<RecallArgs>(arguments)?, ext())
+                        .await
+                }
+                "recent" => {
+                    self.recent(parse_args::<RecentArgs>(arguments)?, ext())
+                        .await
+                }
                 "get" => self.get(parse_args::<IdArgs>(arguments)?, ext()).await,
                 "log" => self.log(parse_args::<LogArgs>(arguments)?, ext()).await,
                 "amend" => self.amend(parse_args::<AmendArgs>(arguments)?, ext()).await,
                 "forget" => self.forget(parse_args::<IdArgs>(arguments)?, ext()).await,
-                "projects" => self.projects(parse_args::<ProjectsArgs>(arguments)?, ext()).await,
+                "projects" => {
+                    self.projects(parse_args::<ProjectsArgs>(arguments)?, ext())
+                        .await
+                }
                 "notes" => self.notes(parse_args::<NotesArgs>(arguments)?, ext()).await,
-                "note_add" => self.note_add(parse_args::<NoteAddArgs>(arguments)?, ext()).await,
-                "note_edit" => self.note_edit(parse_args::<NoteEditArgs>(arguments)?, ext()).await,
-                "note_delete" => self.note_delete(parse_args::<NoteDeleteArgs>(arguments)?, ext()).await,
+                "note_add" => {
+                    self.note_add(parse_args::<NoteAddArgs>(arguments)?, ext())
+                        .await
+                }
+                "note_edit" => {
+                    self.note_edit(parse_args::<NoteEditArgs>(arguments)?, ext())
+                        .await
+                }
+                "note_delete" => {
+                    self.note_delete(parse_args::<NoteDeleteArgs>(arguments)?, ext())
+                        .await
+                }
                 "todos" => self.todos(parse_args::<TodosArgs>(arguments)?, ext()).await,
-                "todo_add" => self.todo_add(parse_args::<TodoAddArgs>(arguments)?, ext()).await,
-                "todo_done" => self.todo_done(parse_args::<TodoDoneArgs>(arguments)?, ext()).await,
+                "todo_add" => {
+                    self.todo_add(parse_args::<TodoAddArgs>(arguments)?, ext())
+                        .await
+                }
+                "todo_done" => {
+                    self.todo_done(parse_args::<TodoDoneArgs>(arguments)?, ext())
+                        .await
+                }
                 "tasks" => self.tasks(parse_args::<TasksArgs>(arguments)?, ext()).await,
-                "task_add" => self.task_add(parse_args::<TaskAddArgs>(arguments)?, ext()).await,
-                "task_update" => self.task_update(parse_args::<TaskUpdateArgs>(arguments)?, ext()).await,
+                "task_add" => {
+                    self.task_add(parse_args::<TaskAddArgs>(arguments)?, ext())
+                        .await
+                }
+                "task_update" => {
+                    self.task_update(parse_args::<TaskUpdateArgs>(arguments)?, ext())
+                        .await
+                }
                 "send" => self.send(parse_args::<SendArgs>(arguments)?, ext()).await,
                 "inbox" => self.inbox(parse_args::<InboxArgs>(arguments)?, ext()).await,
-                "handoff" => self.handoff(parse_args::<HandoffArgs>(arguments)?, ext()).await,
+                "handoff" => {
+                    self.handoff(parse_args::<HandoffArgs>(arguments)?, ext())
+                        .await
+                }
                 "files" => self.files(parse_args::<FilesArgs>(arguments)?, ext()).await,
-                "file_get" => self.file_get(parse_args::<FileGetArgs>(arguments)?, ext()).await,
-                "file_save" => self.file_save(parse_args::<FileSaveArgs>(arguments)?, ext()).await,
-                "file_delete" => self.file_delete(parse_args::<FileDeleteArgs>(arguments)?, ext()).await,
-                "integrations" => self.integrations(parse_args::<IntegrationsArgs>(arguments)?, ext()).await,
-                "cloudflare" => self.cloudflare(parse_args::<OpsArgs>(arguments)?, ext()).await,
+                "file_get" => {
+                    self.file_get(parse_args::<FileGetArgs>(arguments)?, ext())
+                        .await
+                }
+                "file_save" => {
+                    self.file_save(parse_args::<FileSaveArgs>(arguments)?, ext())
+                        .await
+                }
+                "file_delete" => {
+                    self.file_delete(parse_args::<FileDeleteArgs>(arguments)?, ext())
+                        .await
+                }
+                "integrations" => {
+                    self.integrations(parse_args::<IntegrationsArgs>(arguments)?, ext())
+                        .await
+                }
+                "cloudflare" => {
+                    self.cloudflare(parse_args::<OpsArgs>(arguments)?, ext())
+                        .await
+                }
                 "github" => self.github(parse_args::<OpsArgs>(arguments)?, ext()).await,
-                "github_org" => self.github_org(parse_args::<OpsArgs>(arguments)?, ext()).await,
-                "git_server" => self.git_server(parse_args::<OpsArgs>(arguments)?, ext()).await,
+                "github_org" => {
+                    self.github_org(parse_args::<OpsArgs>(arguments)?, ext())
+                        .await
+                }
+                "git_server" => {
+                    self.git_server(parse_args::<OpsArgs>(arguments)?, ext())
+                        .await
+                }
                 "dokploy" => self.dokploy(parse_args::<OpsArgs>(arguments)?, ext()).await,
-                "repo_tree" => self.repo_tree(parse_args::<repotools::RepoTreeArgs>(arguments)?, ext()).await,
-                "repo_read" => self.repo_read(parse_args::<repotools::RepoReadArgs>(arguments)?, ext()).await,
-                "repo_search" => self.repo_search(parse_args::<repotools::RepoSearchArgs>(arguments)?, ext()).await,
-                "repo_commit" => self.repo_commit(parse_args::<repotools::RepoCommitArgs>(arguments)?, ext()).await,
+                "repo_tree" => {
+                    self.repo_tree(parse_args::<repotools::RepoTreeArgs>(arguments)?, ext())
+                        .await
+                }
+                "repo_read" => {
+                    self.repo_read(parse_args::<repotools::RepoReadArgs>(arguments)?, ext())
+                        .await
+                }
+                "repo_search" => {
+                    self.repo_search(parse_args::<repotools::RepoSearchArgs>(arguments)?, ext())
+                        .await
+                }
+                "repo_commit" => {
+                    self.repo_commit(parse_args::<repotools::RepoCommitArgs>(arguments)?, ext())
+                        .await
+                }
                 "mail" => self.mail(parse_args::<MailArgs>(arguments)?, ext()).await,
-                "mail_reply" => self.mail_reply(parse_args::<MailReplyArgs>(arguments)?, ext()).await,
-                "mail_send" => self.mail_send(parse_args::<MailSendArgs>(arguments)?, ext()).await,
-                "servers" => self.servers(parse_args::<servertools::ServersArgs>(arguments)?, ext()).await,
-                "ssh" => self.ssh(parse_args::<servertools::SshArgs>(arguments)?, ext()).await,
-                "db_list" => self.db_list(parse_args::<dbtools::DbListArgs>(arguments)?, ext()).await,
-                "db_schema" => self.db_schema(parse_args::<dbtools::DbSchemaArgs>(arguments)?, ext()).await,
-                "db_query" => self.db_query(parse_args::<dbtools::DbQueryArgs>(arguments)?, ext()).await,
-                "vault_files" => self.vault_files(parse_args::<vaulttools::VaultFilesArgs>(arguments)?, ext()).await,
+                "mail_reply" => {
+                    self.mail_reply(parse_args::<MailReplyArgs>(arguments)?, ext())
+                        .await
+                }
+                "mail_send" => {
+                    self.mail_send(parse_args::<MailSendArgs>(arguments)?, ext())
+                        .await
+                }
+                "servers" => {
+                    self.servers(parse_args::<servertools::ServersArgs>(arguments)?, ext())
+                        .await
+                }
+                "ssh" => {
+                    self.ssh(parse_args::<servertools::SshArgs>(arguments)?, ext())
+                        .await
+                }
+                "db_list" => {
+                    self.db_list(parse_args::<dbtools::DbListArgs>(arguments)?, ext())
+                        .await
+                }
+                "db_schema" => {
+                    self.db_schema(parse_args::<dbtools::DbSchemaArgs>(arguments)?, ext())
+                        .await
+                }
+                "db_query" => {
+                    self.db_query(parse_args::<dbtools::DbQueryArgs>(arguments)?, ext())
+                        .await
+                }
+                "vault_files" => {
+                    self.vault_files(parse_args::<vaulttools::VaultFilesArgs>(arguments)?, ext())
+                        .await
+                }
                 "vault_file_get" => self
-                    .vault_file_get(parse_args::<vaulttools::VaultFileGetArgs>(arguments)?, ext())
+                    .vault_file_get(
+                        parse_args::<vaulttools::VaultFileGetArgs>(arguments)?,
+                        ext(),
+                    )
                     .await
                     .map(|res| {
                         res.content
@@ -698,13 +957,38 @@ impl AssistantHost for Lore {
                             .collect::<Vec<_>>()
                             .join("\n")
                     }),
-                "vault_file_save" => self.vault_file_save(parse_args::<vaulttools::VaultFileSaveArgs>(arguments)?, ext()).await,
-                "assistants" => self.assistants(parse_args::<AssistantsArgs>(arguments)?, ext()).await,
-                "delegate" => self.delegate(parse_args::<DelegateArgs>(arguments)?, ext()).await,
+                "vault_file_save" => {
+                    self.vault_file_save(
+                        parse_args::<vaulttools::VaultFileSaveArgs>(arguments)?,
+                        ext(),
+                    )
+                    .await
+                }
+                "assistants" => {
+                    self.assistants(parse_args::<AssistantsArgs>(arguments)?, ext())
+                        .await
+                }
+                "delegate" => {
+                    self.delegate(parse_args::<DelegateArgs>(arguments)?, ext())
+                        .await
+                }
                 "ask" => self.ask(parse_args::<AskArgs>(arguments)?, ext()).await,
-                "whatsapp_messages" => self.whatsapp_messages(parse_args::<WhatsappMessagesArgs>(arguments)?, ext()).await,
-                "whatsapp_contacts" => self.whatsapp_contacts(parse_args::<WhatsappContactsArgs>(arguments)?, ext()).await,
-                "whatsapp_send" => self.whatsapp_send(parse_args::<WhatsappSendArgs>(arguments)?, ext()).await,
+                "whatsapp_messages" => {
+                    self.whatsapp_messages(parse_args::<WhatsappMessagesArgs>(arguments)?, ext())
+                        .await
+                }
+                "whatsapp_contacts" => {
+                    self.whatsapp_contacts(parse_args::<WhatsappContactsArgs>(arguments)?, ext())
+                        .await
+                }
+                "whatsapp_send" => {
+                    self.whatsapp_send(parse_args::<WhatsappSendArgs>(arguments)?, ext())
+                        .await
+                }
+                "whatsapp_send_file" => {
+                    self.whatsapp_send_file(parse_args::<WhatsappSendFileArgs>(arguments)?, ext())
+                        .await
+                }
                 other => Err(format!("tool `{other}` is not available through WhatsApp")),
             }
         })
@@ -860,7 +1144,10 @@ mod tests {
         assert!(!lore.db.session(&wa_sess).unwrap().unwrap().implicit);
         assert_eq!(lore.ensure_assistant_session().unwrap(), wa_sess);
         let mut add_args = serde_json::Map::new();
-        add_args.insert("title".into(), Value::String("WhatsApp komutu ile eklendi".into()));
+        add_args.insert(
+            "title".into(),
+            Value::String("WhatsApp komutu ile eklendi".into()),
+        );
         let added = lore
             .invoke_tool(&wa_sess, "todo_add", add_args)
             .await

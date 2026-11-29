@@ -108,11 +108,25 @@ Queries take a few tens of milliseconds because everything happens in one proces
 | `whatsapp_messages` | List or search incoming and outgoing WhatsApp messages stored by lore, joined with the WhatsApp address book |
 | `whatsapp_contacts` | Read or manage the WhatsApp phone address book (`list`, `set`, `delete`), shared with the admin page |
 | `whatsapp_send` | Send a WhatsApp text message (level `full`) by `+country` phone number or by saved contact name |
+| `whatsapp_send_file` | Send a file on WhatsApp (level `full`, at most 32 MB): a lore file, a vault file or base64 bytes; pictures arrive as photos, anything else as a document; to the owner by default |
 | `servers`, `ssh` | The servers the owner opened to you, and one command on one of them over SSH (see [Servers](#servers-running-commands-through-lore)) |
 | `server_upload`, `server_download` | Copy a file from the vault to a server, or from a server into the vault |
 | `vault_files`, `vault_file_get` | The files of the file vault you may read, and one of them (inline, or an authenticated download URL; see [The file vault](#the-file-vault)) |
 | `vault_file_save`, `vault_file_upload_url` | Save a file to the vault permanently: small content directly, larger files through a one-time upload URL |
 | `assistants`, `delegate`, `ask` | Only with built-in agents: see them, hand one a task, or ask one a question (see [Asking a built-in agent for help](#asking-a-built-in-agent-for-help)) |
+
+**The WhatsApp assistant.** With WhatsApp linked in the admin page, messages
+from the owner (recognised by their personal number, or by WhatsApp's fixed
+id after **This is me** in the message list) are answered by DeepSeek, which
+can use the tools above. In the WhatsApp settings the owner can set a
+**confirmation password**: then every change, every vault or database read,
+`ssh` and mail sending from WhatsApp waits until the owner sends that password
+as a message on its own. lore checks it itself (DeepSeek never sees it, and
+the stored message is masked), keeps the gate open for 10 minutes and runs the
+waiting request; five wrong tries close it for 15 minutes. Under **Reports on
+WhatsApp** the owner ticks which events (sessions ending, notes, to-dos, board
+tasks, mails sent, logs, handoffs, deploys) lore reports to the personal number,
+at most 20 every 10 minutes.
 
 Every tool except `hello` takes the `session_id` that `hello` returned and
 refuses to work without a live session (the seven original tools fall back to an

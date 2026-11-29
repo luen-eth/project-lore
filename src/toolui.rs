@@ -307,6 +307,11 @@ pub const STATUS: &[Status] = &[
         en: ("Sending WhatsApp message…", "WhatsApp message sent"),
     },
     Status {
+        tool: "whatsapp_send_file",
+        tr: ("WhatsApp'tan dosya gönderiliyor…", "Dosya WhatsApp'tan gönderildi"),
+        en: ("Sending a file on WhatsApp…", "File sent on WhatsApp"),
+    },
+    Status {
         tool: "servers",
         tr: ("Sunucular listeleniyor…", "Sunucular listelendi"),
         en: ("Listing servers…", "Servers listed"),

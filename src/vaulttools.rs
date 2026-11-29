@@ -591,6 +591,52 @@ impl Lore {
     }
 
     /// `vault_file_get`.
+    /// The latest version of one vault file the caller may read, as (file
+    /// name, bytes), for sending on WhatsApp. Same checks and audit entry
+    /// as `vault_file_get`; files over `max` bytes are refused. Blocking.
+    pub(super) fn vault_file_bytes(
+        &self,
+        parts: &Parts,
+        session_id: &str,
+        file_ref: &str,
+        max: usize,
+    ) -> Result<(String, Vec<u8>), String> {
+        let caller = self.vault_caller(parts, session_id)?;
+        if let Some(reason) = Self::vault_refusal(&caller, false) {
+            return Err(reason);
+        }
+        let key = self.vault_key()?;
+        let missing = || format!("no vault file {} you may read", clip(file_ref.trim(), 200));
+        let Some(file) = find_file(&self.db, file_ref).map_err(internal)? else {
+            return Err(missing());
+        };
+        if !may_read(&self.db, &file, &caller).map_err(internal)? {
+            self.vault_log(Some(file.id), None, "denied", &caller, 0, "whatsapp_send_file");
+            return Err(missing());
+        }
+        let Some(version) = readable_version(&self.db, &file, None, &caller).map_err(internal)?
+        else {
+            self.vault_log(Some(file.id), None, "denied", &caller, 0, "whatsapp_send_file");
+            return Err(missing());
+        };
+        if version.size as u64 > max as u64 {
+            return Err(format!(
+                "the vault file is {} bytes; a WhatsApp file may be at most {max}",
+                version.size
+            ));
+        }
+        let reader = filevault::BlobReader::open(&self.db, &key, &self.file_vault, &file, &version)
+            .map_err(|error| match error {
+                filevault::ReadError::Missing => "content missing: the stored file is not on disk".to_string(),
+                filevault::ReadError::Damaged => "the stored file is damaged".to_string(),
+            })?;
+        let content = reader.read_all().map_err(|_| "the stored file is damaged".to_string())?;
+        self.vault_log(Some(file.id), Some(version.version), "download", &caller, content.len() as i64, "whatsapp");
+        let path = file.path();
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        Ok((name, content))
+    }
+
     pub(super) async fn vault_file_get_tool(
         &self,
         parts: &Parts,

@@ -62,6 +62,11 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
         "/admin/api/whatsapp/owner",
         Access::Needs(Perm::Integrations),
     ),
+    (
+        "POST",
+        "/admin/api/whatsapp/password",
+        Access::Needs(Perm::Integrations),
+    ),
 ];
 
 /// Logging out, and naming whose messages may command lore, need a fresh
@@ -69,6 +74,7 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
 pub(super) const FRESH_ROUTES: &[(&str, &str)] = &[
     ("POST", "/admin/api/whatsapp/logout"),
     ("POST", "/admin/api/whatsapp/owner"),
+    ("POST", "/admin/api/whatsapp/password"),
 ];
 
 pub(super) const SCRIPT: &str = include_str!("../../assets/whatsapp.js");
@@ -107,6 +113,10 @@ pub(super) fn routes() -> Router<Arc<Admin>> {
         .route(
             "/admin/api/whatsapp/owner",
             post(mark_owner).layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
+        )
+        .route(
+            "/admin/api/whatsapp/password",
+            post(set_password).layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
         )
 }
 
@@ -170,6 +180,12 @@ async fn overview(State(admin): State<Arc<Admin>>) -> Response {
                 "enabled": settings.enabled,
                 "owner_phone": settings.owner_phone,
                 "owner_lid": settings.owner_lid,
+                "has_password": !settings.pin_hash.is_empty(),
+                "notify": settings.notify,
+                "notify_kinds": crate::db::NOTIFY_KINDS
+                    .iter()
+                    .map(|(id, label)| json!({ "id": id, "label": label }))
+                    .collect::<Vec<_>>(),
                 "assistant_enabled": settings.assistant_enabled,
                 "deepseek_model": settings.deepseek_model,
                 "has_deepseek_key": has_key,
@@ -236,6 +252,8 @@ struct SettingsForm {
     #[serde(default)]
     clear_deepseek_key: bool,
     system_prompt: Option<String>,
+    /// The report kinds to send on WhatsApp (see `NOTIFY_KINDS`).
+    notify: Option<Vec<String>>,
 }
 
 async fn save_settings(
@@ -264,6 +282,8 @@ async fn save_settings(
         enabled: form.enabled,
         owner_phone: form.owner_phone,
         owner_lid: None,
+        pin_hash: None,
+        notify: form.notify,
         assistant_enabled: form.assistant_enabled,
         deepseek_model: form.deepseek_model,
         secret,
@@ -359,6 +379,56 @@ async fn logout(State(admin): State<Arc<Admin>>, Extension(me): Extension<Signed
             Json(json!({ "ok": true, "bridge": status })).into_response()
         }
         Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
+    }
+}
+
+#[derive(Deserialize)]
+struct PasswordForm {
+    /// The new password; empty removes it.
+    #[serde(default)]
+    password: String,
+}
+
+/// Sets or removes the password WhatsApp asks for before a change or a
+/// vault read. Only its Argon2 hash is kept, and the gate closes at once.
+async fn set_password(
+    State(admin): State<Arc<Admin>>,
+    Extension(me): Extension<SignedIn>,
+    Json(form): Json<PasswordForm>,
+) -> Response {
+    let password = form.password.trim().to_string();
+    if !password.is_empty() {
+        let length = password.chars().count();
+        if !(6..=64).contains(&length) || password.chars().any(char::is_whitespace) {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "the password is one word of 6 to 64 characters (it is sent as a WhatsApp message on its own)",
+            );
+        }
+    }
+    let state = admin.clone();
+    let saved = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let hash = if password.is_empty() {
+            String::new()
+        } else {
+            crate::users::hash_password(&password)?
+        };
+        state.db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            pin_hash: Some(hash),
+            ..Default::default()
+        })
+    })
+    .await;
+    match saved {
+        Ok(Ok(())) => {
+            if let Some(ref hub) = admin.whatsapp {
+                hub.relock();
+            }
+            note(&admin, &me, "changed the WhatsApp confirmation password");
+            Json(json!({ "ok": true })).into_response()
+        }
+        Ok(Err(error)) => fail(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

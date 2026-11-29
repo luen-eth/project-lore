@@ -9851,6 +9851,32 @@ mod tests {
         let settings = admin.db.whatsapp_settings().unwrap();
         assert_eq!(settings.owner_phone, "+900007776655");
         assert_eq!(settings.owner_lid, "");
+
+        // The confirmation password: one word, kept only as a hash.
+        let password = |value: &str| {
+            send_as(
+                reqwest::Method::POST,
+                &base,
+                "/admin/api/whatsapp/password",
+                "wa-admin",
+                json!({ "password": value }),
+            )
+        };
+        assert_eq!(password("kisa").await.status(), 400);
+        assert_eq!(password("iki kelime").await.status(), 400);
+        assert_eq!(password("gizli-sifre-42").await.status(), 200);
+        let hash = admin.db.whatsapp_settings().unwrap().pin_hash;
+        assert!(hash.starts_with("$argon2") && !hash.contains("gizli"));
+        assert!(crate::users::verify_password("gizli-sifre-42", &hash));
+        let overview: serde_json::Value = get_as(&base, "/admin/api/whatsapp", "wa-admin")
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(overview["settings"]["has_password"], true);
+        assert!(!overview.to_string().contains("argon2"));
+        assert_eq!(password("").await.status(), 200);
+        assert!(admin.db.whatsapp_settings().unwrap().pin_hash.is_empty());
     }
 
     #[tokio::test]

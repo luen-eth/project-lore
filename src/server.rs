@@ -4431,6 +4431,20 @@ impl Lore {
     }
 
     #[tool(
+        title = "Send a file on WhatsApp",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = true),
+        meta = crate::toolui::meta("whatsapp_send_file"),
+        description = "Send a file on WhatsApp (a zip, picture, PDF, HTML or JS file, …; at most 32 MB): JPEG, PNG and WebP arrive as photos, anything else as a document. Give exactly one source: `file_id` or `project` with `path` (a lore file), `vault_file` (a vault file you may read), or `content_base64` with `name`. `to` is a `+phone` or an exact contact name; omit it to send to the owner's personal number. Optional `caption`. Send only when the user asked for it or clearly needs the file; never available in a built-in agent's run."
+    )]
+    async fn whatsapp_send_file(
+        &self,
+        Parameters(args): Parameters<whatsapptools::WhatsappSendFileArgs>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        self.whatsapp_send_file_tool(&parts, args).await
+    }
+
+    #[tool(
         title = "Send a mail",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = true),
         meta = crate::toolui::meta("mail_send"),
@@ -5449,6 +5463,7 @@ const SERVICE_TOOLS: &[&str] = &[
     "whatsapp_messages",
     "whatsapp_contacts",
     "whatsapp_send",
+    "whatsapp_send_file",
     "repo_tree",
     "repo_read",
     "repo_search",
@@ -5473,7 +5488,8 @@ fn service_call_writes(
         "db_query" => dbtools::wants_write(args),
         "whatsapp_contacts" => whatsapptools::contacts_wants_write(args),
         // Any command may change the server.
-        "repo_commit" | "mail_reply" | "mail_send" | "whatsapp_send" | "ssh"
+        "repo_commit" | "mail_reply" | "mail_send" | "whatsapp_send" | "whatsapp_send_file"
+        | "ssh"
         | "server_upload" | "server_download" => true,
         _ => !args
             .and_then(|args| args.get("method"))
@@ -9782,6 +9798,7 @@ mod tests {
                 "server_upload",
                 "ssh",
                 "whatsapp_send",
+                "whatsapp_send_file",
             ])
         );
         assert_eq!(
@@ -9811,6 +9828,7 @@ mod tests {
                 "server_upload",
                 "ssh",
                 "whatsapp_send",
+                "whatsapp_send_file",
             ])
         );
     }
