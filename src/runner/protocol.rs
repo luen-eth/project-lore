@@ -317,6 +317,10 @@ pub enum ToRunner {
     },
     /// Close a terminal: its whole session is killed.
     TerminalClose { term_id: String },
+    /// Read the usage limits of the account the CLI is signed in with
+    /// (answered with `Limits`). The runner reads them with the stored
+    /// credential inside the container and answers only the numbers.
+    Limits { id: u64 },
 }
 
 /// One provider's API key of an opencode agent, as the card shows it:
@@ -364,6 +368,66 @@ pub struct Resources {
     pub cleaned: Option<u64>,
     #[serde(default)]
     pub cleaned_at: Option<String>,
+}
+
+/// One window of an account's usage limits: how much of it is used and
+/// when it starts again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LimitWindow {
+    /// What the window is (`5h`, `weekly`, `monthly`, `weekly Opus`, …).
+    pub label: String,
+    /// How much of it is used, 0 to 100.
+    pub used_percent: f64,
+    /// When it resets, in unix seconds, when the source says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+    /// What the source says about it besides the numbers (`rate-limited`,
+    /// `disabled`), when it says anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+/// A figure of an account that is not a window: a credit balance, an
+/// API balance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitExtra {
+    pub label: String,
+    pub value: String,
+}
+
+/// The usage limits of the account a built-in agent's CLI is signed in
+/// with, as the runner read them: numbers and short words only, never a
+/// credential, an account id or a raw response (except the Antigravity
+/// CLI's own text when its JSON could not be read, capped and stripped).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountLimits {
+    /// The agent: always set by lore from the link, whatever a runner says.
+    #[serde(default)]
+    pub agent: String,
+    /// `subscription`, `api_key` or `none`.
+    pub account_kind: String,
+    /// The plan, when the source names it (`max`, `plus`, `OpenCode Go`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub windows: Vec<LimitWindow>,
+    #[serde(default)]
+    pub extra: Vec<LimitExtra>,
+    /// Why there are no numbers, or what to know about them ("limits
+    /// unavailable for this sign-in type").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// When the numbers were read, in unix seconds.
+    #[serde(default)]
+    pub fetched_at: i64,
+    /// What went wrong, redacted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The Antigravity CLI's answer as text, when its JSON had another
+    /// shape: capped and stripped of control characters and secrets. The
+    /// page shows it as text, never as HTML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_text: Option<String>,
 }
 
 /// One output line of a run, inside [`FromRunner::RunOutputs`].
@@ -528,6 +592,12 @@ pub enum FromRunner {
         #[serde(default)]
         message: Option<String>,
     },
+    /// The usage limits of the CLI's account, answering `Limits` (boxed:
+    /// the largest message by far).
+    Limits {
+        id: u64,
+        limits: Box<AccountLimits>,
+    },
 }
 
 impl FromRunner {
@@ -539,7 +609,8 @@ impl FromRunner {
             | FromRunner::LoginDone { id, .. }
             | FromRunner::Models { id, .. }
             | FromRunner::Done { id, .. }
-            | FromRunner::Pong { id } => Some(*id),
+            | FromRunner::Pong { id }
+            | FromRunner::Limits { id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -645,6 +716,7 @@ mod tests {
             ToRunner::TerminalClose {
                 term_id: "t1".into(),
             },
+            ToRunner::Limits { id: 10 },
         ];
         for message in to {
             let text = encode(&message);
@@ -748,6 +820,28 @@ mod tests {
                 code: None,
                 message: Some("closed".into()),
             },
+            FromRunner::Limits {
+                id: 10,
+                limits: Box::new(AccountLimits {
+                    agent: "claude-builtin".into(),
+                    account_kind: "subscription".into(),
+                    plan: Some("max".into()),
+                    windows: vec![LimitWindow {
+                        label: "5h".into(),
+                        used_percent: 42.5,
+                        resets_at: Some(1_798_212_697),
+                        status: None,
+                    }],
+                    extra: vec![LimitExtra {
+                        label: "Credits".into(),
+                        value: "12.50".into(),
+                    }],
+                    note: None,
+                    fetched_at: 1_798_200_000,
+                    error: None,
+                    raw_text: None,
+                }),
+            },
         ];
         for message in from {
             let text = encode(&message);
@@ -783,6 +877,30 @@ mod tests {
         let ended: FromRunner =
             decode(r#"{"type":"run_exit","run_id":"r1","pushed":false}"#).unwrap();
         assert!(matches!(ended, FromRunner::RunExit { answer: None, .. }));
+        // The limits request and its answer: a fixed wire shape, the
+        // optional parts left out, and an answer that carries its id.
+        assert_eq!(
+            encode(&ToRunner::Limits { id: 7 }),
+            r#"{"type":"limits","id":7}"#
+        );
+        let answer: FromRunner = decode(
+            r#"{"type":"limits","id":7,"limits":{"account_kind":"none","windows":[{"label":"weekly","used_percent":3}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(answer.answers(), Some(7));
+        let FromRunner::Limits { limits, .. } = answer else {
+            panic!("not limits")
+        };
+        assert_eq!(limits.windows[0].resets_at, None);
+        assert_eq!(limits.agent, "");
+        let shown = encode(&FromRunner::Limits {
+            id: 7,
+            limits: Box::new(AccountLimits {
+                account_kind: "none".into(),
+                ..AccountLimits::default()
+            }),
+        });
+        assert!(!shown.contains("raw_text") && !shown.contains("plan"), "{shown}");
     }
 
     #[test]

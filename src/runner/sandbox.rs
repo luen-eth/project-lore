@@ -442,6 +442,13 @@ impl Occupancy {
         self.slots().run
     }
 
+    /// Whether anything holds the container: a run, a terminal, or an
+    /// exclusive action (a sign-in, a credential change, a renewal).
+    pub fn busy(&self) -> bool {
+        let slots = self.slots();
+        slots.run || slots.terminals > 0 || slots.exclusive.is_some()
+    }
+
     /// Counts a terminal in; answers whether it is the first one open.
     /// Refused while a run or an exclusive action holds the container.
     pub fn open_terminal(&self) -> Result<bool, &'static str> {

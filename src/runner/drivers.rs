@@ -717,7 +717,7 @@ impl Driver {
     }
 
     /// The stored Codex `auth.json`.
-    fn codex_auth(&self) -> PathBuf {
+    pub(super) fn codex_auth(&self) -> PathBuf {
         match &self.isolation {
             Isolation::Shared => self.settings.home.join(".codex/auth.json"),
             Isolation::Fresh(fresh) => fresh.state.join("codex-auth.json"),
@@ -725,7 +725,7 @@ impl Driver {
     }
 
     /// The stored credentials of an interactive Claude sign-in.
-    fn claude_credentials(&self) -> PathBuf {
+    pub(super) fn claude_credentials(&self) -> PathBuf {
         match &self.isolation {
             Isolation::Shared => self.settings.home.join(".claude/.credentials.json"),
             Isolation::Fresh(fresh) => fresh.state.join("claude-credentials.json"),
@@ -757,7 +757,7 @@ impl Driver {
 
     /// Whether a Gemini API key is stored, or set in the container's
     /// environment.
-    fn gemini_has_key(&self) -> bool {
+    pub(super) fn gemini_has_key(&self) -> bool {
         self.stored_vars()
             .iter()
             .any(|(name, _)| name == GEMINI_KEY_VAR)
@@ -1529,7 +1529,7 @@ impl Driver {
 
     /// The credentials stored in the volume, as `NAME=value` pairs: only
     /// the names this CLI uses.
-    fn stored_vars(&self) -> Vec<(String, String)> {
+    pub(super) fn stored_vars(&self) -> Vec<(String, String)> {
         let Ok(text) = std::fs::read_to_string(self.secrets_file()) else {
             return Vec::new();
         };
@@ -1928,6 +1928,21 @@ impl Driver {
             },
             killed,
         ))
+    }
+
+    /// A command of the CLI for reading the account's usage limits
+    /// (`limits`): a fresh home with the stored sign-in, as every quick
+    /// command gets, its environment and user, and its working directory
+    /// the home's own empty temporary directory. Nothing of the home is
+    /// ever taken back. The home goes when the answer is dropped, so the
+    /// caller keeps it until the process has ended (it is killed on drop).
+    pub(super) fn limits_command(&self, args: &[&str]) -> Result<(CliHome, Command)> {
+        let home = self.home()?;
+        let mut command = self.command_for(&self.settings.program, args, &home);
+        if home.is_fresh() {
+            command.current_dir(home.tmp());
+        }
+        Ok((home, command))
     }
 
     /// The CLI's version line, or `None` when it cannot be run.

@@ -45,6 +45,7 @@
 //!   its native library to; `/work` and `/tmp` stay noexec.
 
 pub mod drivers;
+pub mod limits;
 pub mod protocol;
 pub mod proxy;
 pub mod runs;
@@ -511,6 +512,10 @@ fn handle(command: ToRunner, driver: &Arc<Driver>, out: &mpsc::Sender<FromRunner
             ToRunner::Welcome { .. } | ToRunner::Refused { .. } => return,
             ToRunner::Ping { id } => FromRunner::Pong { id },
             ToRunner::Status { id } => driver.status(Some(id)).await,
+            ToRunner::Limits { id } => FromRunner::Limits {
+                id,
+                limits: Box::new(limits::read(&driver).await),
+            },
             ToRunner::ListModels { id } => {
                 let (models, source) = driver.models().await;
                 FromRunner::Models {
