@@ -604,29 +604,33 @@ impl AssistantHost for Lore {
         out
     }
 
+    /// The assistant's session: a real one, as `hello` opens, so the tools
+    /// that refuse an implicit session (`assistants`, `delegate`, `ask`)
+    /// work from WhatsApp too. The open one is reused until it idles out.
     fn ensure_assistant_session(&self) -> Result<String, String> {
-        let found = self
+        let agent = WHATSAPP_ASSISTANT_AGENT;
+        if let Some(id) = self.db.latest_explicit_session(agent).map_err(internal)?
+            && self
+                .db
+                .touch_session(&id, agent, false, self.idle_hours)
+                .is_ok()
+        {
+            return Ok(id);
+        }
+        let session = self
             .db
-            .implicit_session(
-                &crate::db::NewSession {
-                    agent: WHATSAPP_ASSISTANT_AGENT.into(),
-                    project: "general".into(),
-                    path: "none".into(),
-                    repo: "none".into(),
-                    commit: "none".into(),
-                    branch: String::new(),
-                    title: "WhatsApp DeepSeek Assistant".into(),
-                    implicit: true,
-                },
-                self.idle_hours,
-            )
+            .open_session(&crate::db::NewSession {
+                agent: agent.into(),
+                project: "general".into(),
+                path: "none".into(),
+                repo: "none".into(),
+                commit: "none".into(),
+                branch: String::new(),
+                title: "WhatsApp DeepSeek Assistant".into(),
+                implicit: false,
+            })
             .map_err(internal)?;
-        let session = match found {
-            crate::db::Implicit::Reused(s) | crate::db::Implicit::Opened(s) => s,
-        };
-        let _ = self
-            .db
-            .set_session_token_agent(&session.id, WHATSAPP_ASSISTANT_AGENT);
+        let _ = self.db.set_session_token_agent(&session.id, agent);
         Ok(session.id)
     }
 
@@ -851,6 +855,10 @@ mod tests {
         let defs = lore.tool_definitions();
         assert!(defs.len() >= 30, "got {} tools", defs.len());
         let wa_sess = lore.ensure_assistant_session().unwrap();
+        // A real session, as `hello` opens (the help tools refuse an
+        // implicit one), and the same one on the next message.
+        assert!(!lore.db.session(&wa_sess).unwrap().unwrap().implicit);
+        assert_eq!(lore.ensure_assistant_session().unwrap(), wa_sess);
         let mut add_args = serde_json::Map::new();
         add_args.insert("title".into(), Value::String("WhatsApp komutu ile eklendi".into()));
         let added = lore

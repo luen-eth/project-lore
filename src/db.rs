@@ -2969,6 +2969,21 @@ impl Db {
         insert_session(&self.lock(), new)
     }
 
+    /// The id of the agent's newest open session that was opened like
+    /// `hello` (not implicitly), if it has one.
+    pub fn latest_explicit_session(&self, agent: &str) -> Result<Option<String>> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT id FROM sessions
+                 WHERE status = 'open' AND implicit = 0 AND agent = ?1
+                 ORDER BY last_seen_at DESC, id DESC LIMIT 1",
+                params![agent],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// The agent's open implicit session, or a new one opened from `new`
     /// when it has none. Lookup and insert happen under one lock, so two
     /// calls at the same moment cannot open two sessions for one agent. An

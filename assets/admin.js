@@ -108,12 +108,15 @@ const el = (tag, className, text) => {
   return node;
 };
 
-/* The ten built-in avatars, in the server's order. An agent without a
-   chosen one shows the one its name derives: FNV-1a over the name's UTF-8
-   bytes, as the server computes it. */
+/* The ten avatars a name's default is drawn from, in the server's order.
+   An agent without a chosen one shows the one its name derives: FNV-1a over
+   the name's UTF-8 bytes, as the server computes it. lore's WhatsApp
+   assistant has the robot instead. */
 const AVATAR_IDS = ["orbit", "comet", "nova", "prism", "wave", "ember", "lattice", "crescent", "pulsar", "hexa"];
+const NAMED_AVATARS = { whatsapp: "robot" };
 
 function defaultAvatar(name) {
+  if (Object.prototype.hasOwnProperty.call(NAMED_AVATARS, name)) return NAMED_AVATARS[name];
   let hash = 0x811c9dc5;
   for (const byte of new TextEncoder().encode(name)) {
     hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;

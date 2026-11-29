@@ -7195,7 +7195,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(list["manage"], false);
-        assert_eq!(list["avatars"].as_array().unwrap().len(), 10);
+        assert_eq!(list["avatars"].as_array().unwrap().len(), crate::avatars::AVATARS.len());
         let claude = &list["agents"][0];
         assert_eq!(claude["name"], "claude");
         assert_eq!(claude["env_token"], true);

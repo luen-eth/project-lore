@@ -1,6 +1,7 @@
-//! The ten built-in agent avatars: small SVG files compiled into the
-//! binary and served at `/admin/avatars/<id>.svg`. An agent without a
-//! chosen avatar gets a stable one derived from its name.
+//! The built-in agent avatars: small SVG files compiled into the binary and
+//! served at `/admin/avatars/<id>.svg`. An agent without a chosen avatar
+//! gets a stable one derived from its name, from the first ten; lore's own
+//! WhatsApp assistant gets the robot.
 
 /// Every avatar, as (id, SVG). The ids are what the registry stores.
 pub const AVATARS: &[(&str, &str)] = &[
@@ -14,7 +15,15 @@ pub const AVATARS: &[(&str, &str)] = &[
     ("crescent", include_str!("../assets/avatars/crescent.svg")),
     ("pulsar", include_str!("../assets/avatars/pulsar.svg")),
     ("hexa", include_str!("../assets/avatars/hexa.svg")),
+    // Not in the hashed pool, so adding it moved no agent's default.
+    ("robot", include_str!("../assets/avatars/robot.svg")),
 ];
+
+/// How many of `AVATARS`, from the start, a name's default is drawn from.
+const HASHED: usize = 10;
+
+/// Agents whose default is fixed rather than drawn from their name.
+const NAMED: &[(&str, &str)] = &[("whatsapp", "robot")];
 
 /// The avatar ids, in the order the pickers show them.
 pub fn ids() -> Vec<&'static str> {
@@ -38,12 +47,15 @@ pub fn svg(id: &str) -> Option<&'static str> {
 /// UTF-8 bytes, modulo the number of avatars. The page computes the same
 /// for names it has no record of, so both always agree.
 pub fn default_for(name: &str) -> &'static str {
+    if let Some((_, id)) = NAMED.iter().find(|(agent, _)| *agent == name) {
+        return id;
+    }
     let mut hash: u32 = 0x811c_9dc5;
     for byte in name.as_bytes() {
         hash ^= u32::from(*byte);
         hash = hash.wrapping_mul(0x0100_0193);
     }
-    AVATARS[(hash % AVATARS.len() as u32) as usize].0
+    AVATARS[(hash % HASHED as u32) as usize].0
 }
 
 /// The avatar an agent shows: its chosen one when that is a known id, else
@@ -61,8 +73,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ten_distinct_avatars_that_are_svg() {
-        assert_eq!(AVATARS.len(), 10);
+    fn distinct_avatars_that_are_svg() {
+        assert_eq!(AVATARS.len(), HASHED + 1);
         let mut seen = std::collections::HashSet::new();
         for (id, svg) in AVATARS {
             assert!(seen.insert(*id), "{id} twice");
@@ -84,6 +96,7 @@ mod tests {
             ("gemini", "pulsar"),
             ("shared", "nova"),
             ("ünï", "lattice"),
+            ("whatsapp", "robot"),
         ] {
             assert_eq!(default_for(name), id, "{name}");
         }
