@@ -24,7 +24,7 @@
   <p id="consent-loading" class="muted">Loading…</p>
 
   <form id="consent-login" class="login-card" autocomplete="off" hidden>
-    <div class="mark logo" aria-hidden="true"><svg viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lore-swirl-4" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cc8ff"/><stop offset=".55" stop-color="#7a6cff"/><stop offset="1" stop-color="#c68cff"/></linearGradient><radialGradient id="lore-glow-4"><stop offset="0" stop-color="#9fd0ff" stop-opacity=".55"/><stop offset="1" stop-color="#6a5cff" stop-opacity="0"/></radialGradient></defs><circle cx="24" cy="24" r="23" fill="url(#lore-glow-4)"/><path d="M24 6.5a17.5 17.5 0 1 1-15.2 8.8" fill="none" stroke="url(#lore-swirl-4)" stroke-width="4.4" stroke-linecap="round"/><path d="M24 13.5a10.5 10.5 0 1 0 9.9 7" fill="none" stroke="url(#lore-swirl-4)" stroke-width="3.4" stroke-linecap="round" opacity=".9"/><circle cx="24" cy="24" r="3.4" fill="#eaf3ff"/></svg></div>
+    <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
     <h1>Authorize an agent</h1>
     <p class="muted">An application wants to connect to lore as an agent. Sign in to decide.</p>
     <label class="field">
@@ -45,7 +45,7 @@
   </form>
 
   <form id="second-factor" class="login-card" autocomplete="off" hidden>
-    <div class="mark logo" aria-hidden="true"><svg viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lore-swirl-5" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cc8ff"/><stop offset=".55" stop-color="#7a6cff"/><stop offset="1" stop-color="#c68cff"/></linearGradient><radialGradient id="lore-glow-5"><stop offset="0" stop-color="#9fd0ff" stop-opacity=".55"/><stop offset="1" stop-color="#6a5cff" stop-opacity="0"/></radialGradient></defs><circle cx="24" cy="24" r="23" fill="url(#lore-glow-5)"/><path d="M24 6.5a17.5 17.5 0 1 1-15.2 8.8" fill="none" stroke="url(#lore-swirl-5)" stroke-width="4.4" stroke-linecap="round"/><path d="M24 13.5a10.5 10.5 0 1 0 9.9 7" fill="none" stroke="url(#lore-swirl-5)" stroke-width="3.4" stroke-linecap="round" opacity=".9"/><circle cx="24" cy="24" r="3.4" fill="#eaf3ff"/></svg></div>
+    <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
     <h1>Second step</h1>
     <p class="muted">Confirm it is you, <b id="sf-user"></b>.</p>
     <button id="sf-passkey" type="button" hidden>Use a passkey</button>
@@ -60,7 +60,7 @@
   </form>
 
   <form id="consent-card" class="login-card consent-card" autocomplete="off" hidden>
-    <div class="mark logo" aria-hidden="true"><svg viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lore-swirl-6" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cc8ff"/><stop offset=".55" stop-color="#7a6cff"/><stop offset="1" stop-color="#c68cff"/></linearGradient><radialGradient id="lore-glow-6"><stop offset="0" stop-color="#9fd0ff" stop-opacity=".55"/><stop offset="1" stop-color="#6a5cff" stop-opacity="0"/></radialGradient></defs><circle cx="24" cy="24" r="23" fill="url(#lore-glow-6)"/><path d="M24 6.5a17.5 17.5 0 1 1-15.2 8.8" fill="none" stroke="url(#lore-swirl-6)" stroke-width="4.4" stroke-linecap="round"/><path d="M24 13.5a10.5 10.5 0 1 0 9.9 7" fill="none" stroke="url(#lore-swirl-6)" stroke-width="3.4" stroke-linecap="round" opacity=".9"/><circle cx="24" cy="24" r="3.4" fill="#eaf3ff"/></svg></div>
+    <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
     <h1>Authorize an agent</h1>
     <p class="muted small-text">Signed in as <b id="consent-user"></b></p>
 
@@ -100,7 +100,7 @@
   </form>
 
   <section id="consent-message" class="login-card consent-card" hidden>
-    <div class="mark logo" aria-hidden="true"><svg viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lore-swirl-7" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cc8ff"/><stop offset=".55" stop-color="#7a6cff"/><stop offset="1" stop-color="#c68cff"/></linearGradient><radialGradient id="lore-glow-7"><stop offset="0" stop-color="#9fd0ff" stop-opacity=".55"/><stop offset="1" stop-color="#6a5cff" stop-opacity="0"/></radialGradient></defs><circle cx="24" cy="24" r="23" fill="url(#lore-glow-7)"/><path d="M24 6.5a17.5 17.5 0 1 1-15.2 8.8" fill="none" stroke="url(#lore-swirl-7)" stroke-width="4.4" stroke-linecap="round"/><path d="M24 13.5a10.5 10.5 0 1 0 9.9 7" fill="none" stroke="url(#lore-swirl-7)" stroke-width="3.4" stroke-linecap="round" opacity=".9"/><circle cx="24" cy="24" r="3.4" fill="#eaf3ff"/></svg></div>
+    <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
     <h1 id="message-title"></h1>
     <p id="message-text" class="muted"></p>
     <button id="message-signout" class="ghost" type="button" hidden>Sign in as someone else</button>
