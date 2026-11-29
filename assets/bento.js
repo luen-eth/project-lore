@@ -246,11 +246,21 @@
   TAB_OF.memories = "more";
   TAB_OF.graphview = "more";
 
-  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board" };
+  if ($("vault-toggle")) {
+    DESTINATIONS.vault = {
+      shown: () => !$("vault").hidden,
+      open: () => $("vault-toggle").click(),
+      close: () => window.closeVaultPanel(),
+    };
+    TAB_OF.vault = "more";
+  }
+  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", vaults: "vault" };
   function openView(name) {
     closeMenus();
     const destination = VIEW_DESTINATION[name] || "graph";
-    if (name === "board" && DESTINATIONS.board.shown()) { showDestination("graph"); syncNav(); return; }
+    if (!DESTINATIONS[destination]) return;
+    // A popup's own tab closes it again.
+    if (name !== "overview" && name !== "memories" && destination !== "graph" && DESTINATIONS[destination].shown()) { showDestination("graph"); syncNav(); return; }
     showDestination(destination);
     syncNav();
   }
@@ -258,6 +268,8 @@
   function currentView() {
     const shown = (name) => DESTINATIONS[name] && DESTINATIONS[name].shown();
     if (shown("board")) return "board";
+    if (shown("files")) return "files";
+    if (shown("vault")) return "vaults";
     if (shown("memories")) return "memories";
     if (shown("graphview")) return "graph";
     if (shown("side")) return "projects";
@@ -279,9 +291,72 @@
   $("graph-full").addEventListener("click", () => openView(currentView() === "graph" ? "overview" : "graph"));
   {
     const watch = new MutationObserver(syncNav);
-    for (const node of [$("side"), $("board"), memoriesView]) {
+    for (const node of [$("side"), $("board"), $("files"), $("vault"), memoriesView].filter(Boolean)) {
       watch.observe(node, { attributes: true, attributeFilter: ["hidden", "class"] });
     }
+  }
+  // The Vaults tab only when the vault is offered to this user.
+  {
+    const pill = document.querySelector('#nav [data-view="vaults"]');
+    const toggle = $("vault-toggle");
+    const sync = () => { pill.hidden = !toggle || toggle.hidden; };
+    if (toggle) new MutationObserver(sync).observe(toggle, { attributes: true, attributeFilter: ["hidden"] });
+    sync();
+  }
+
+  /* ---------- Panels open as popups in the middle ----------
+     Board, Files, Vault, Browser, Settings panels and the rest are the
+     page's own panels; on a wide screen CSS centres them over a dimmed
+     page. Clicking the dimmed page is Escape: the panels' own handlers
+     close the one on top. */
+  const scrim = el("div", "panel-scrim");
+  scrim.hidden = true;
+  app.append(scrim);
+  const POPUPS = "#app > .board, #app > .profile, #app > .backup";
+  function syncScrim() {
+    const hide = isPhone() || ![...document.querySelectorAll(POPUPS)].some((node) => !node.hidden);
+    if (scrim.hidden !== hide) scrim.hidden = hide;
+  }
+  new MutationObserver(syncScrim).observe(app, { attributes: true, attributeFilter: ["hidden"], subtree: true, childList: true });
+  PHONE.addEventListener("change", syncScrim);
+  // Every popup gets a close (×) button in its top-right corner.
+  function addCloseButtons() {
+    for (const popup of document.querySelectorAll(POPUPS)) {
+      if (popup.querySelector(":scope > .popup-close")) continue;
+      const close = el("button", "popup-close");
+      close.type = "button";
+      close.title = "Close";
+      close.setAttribute("aria-label", "Close");
+      close.append(icon(["M6 6l12 12M18 6 6 18"], 18));
+      close.addEventListener("click", closePopups);
+      popup.prepend(close);
+      popup.classList.add("popup");
+    }
+  }
+  new MutationObserver(addCloseButtons).observe(app, { childList: true });
+  addCloseButtons();
+
+  // Clicking the dimmed page (or a popup's ×) closes whichever popup is open.
+  scrim.addEventListener("click", closePopups);
+  function closePopups() {
+    for (const name of ["closeBoard", "closeFiles", "closeIntegrations", "closeUsers", "closeAgentsPanel", "closeNotes", "closeTodo",
+      "closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel"]) {
+      try { if (typeof window[name] === "function") window[name](); } catch (_) { /* the next one */ }
+    }
+    for (const name of ["backup", "profile"]) {
+      if (DESTINATIONS[name] && DESTINATIONS[name].shown()) DESTINATIONS[name].close();
+    }
+    syncNav();
+  }
+  // Projects left the top bar (Files and Vaults took its place); the
+  // Settings menu keeps it, first among the sections.
+  {
+    const projects = el("button", "ghost", "Projects");
+    projects.id = "projects-open";
+    projects.type = "button";
+    projects.setAttribute("role", "menuitem");
+    projects.addEventListener("click", () => { closeMenus(); openView("projects"); });
+    $("todo-toggle").before(projects);
   }
   $("more-memories").addEventListener("click", () => showDestination("memories"));
   $("more-graph").addEventListener("click", () => showDestination("graphview"));
@@ -378,16 +453,16 @@
     if (terminals) { await terminals.load(); if (!menus.agents.menu.hidden) draw(); }
   }
 
-  /* The agent browser (browser.js, when the page has it): its panel toggle
-     lands in the Settings menu and its chip at the start of it; the chip
-     belongs in the top bar, the panel in the Agents menu. */
+  /* The agent browser (browser.js, when the page has it): its chip goes
+     to the top bar; the Agents menu's entry opens the live window, and the
+     Browser panel (state, allowlist, switches) stays in the Settings menu. */
   function adoptBrowser() {
     const chip = $("browser-chip");
     if (chip && !chip.closest(".top-tools")) $("bell").before(chip);
     const toggle = $("browser-toggle");
     const entry = $("agents-menu-browser");
     if (!toggle) return;
-    toggle.classList.add("bento-moved");
+    toggle.setAttribute("role", "menuitem");
     entry.hidden = toggle.hidden;
     if (!toggle.dataset.bentoWatched) {
       toggle.dataset.bentoWatched = "1";
@@ -395,8 +470,8 @@
     }
   }
   $("agents-menu-browser").addEventListener("click", () => {
-    const chip = $("browser-chip");
-    if (chip && !chip.hidden) chip.click();
+    closeMenus();
+    if (typeof window.openAgentBrowser === "function") window.openAgentBrowser();
     else if ($("browser-toggle")) $("browser-toggle").click();
   });
   window.addEventListener("load", adoptBrowser);
@@ -867,21 +942,14 @@
 
   /* ---------- Live activity: the clock time on each row ---------- */
 
-  const BADGE = {
-    log: ICONS.write, amend: ICONS.note, forget: ICONS.remove, recall: ICONS.read, get: ICONS.read, recent: ICONS.read,
-    hello: ICONS.session, checkin: ICONS.session, bye: ICONS.session, task_add: ICONS.task, task_update: ICONS.task,
-    tasks: ICONS.task, file_save: ICONS.file, file_get: ICONS.file, files: ICONS.file, file_delete: ICONS.remove,
-    send: ICONS.link, handoff: ICONS.link, inbox: ICONS.link,
-  };
   function stampFeed() {
     for (const item of $("feed-list").children) {
       if (item.querySelector(".clock") || !item.dataset.at) continue;
       const tool = (item.querySelector(".tag.tool") || {}).textContent || "";
       const tone = (TOOLS[tool] || { tone: "read" }).tone;
-      const badge = el("span", "badge-kind " + tone);
-      badge.append(icon(BADGE[tool] || ICONS.code, 15));
+      // The row keeps the agent's own avatar (app.js puts it in); the
+      // tone colours the timeline dot.
       item.classList.add("tone-" + tone);
-      item.prepend(badge);
       const at = new Date(item.dataset.at);
       if (isNaN(at)) continue;
       const clock = el("span", "clock", at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }));
@@ -900,27 +968,7 @@
     slot.append(widget);
   }
   placeServer();
-  window.addEventListener("lore-stats", (event) => {
-    placeServer();
-    const sample = event.detail || {};
-    const values = [sample.cpu && sample.cpu.percent, sample.memory && sample.memory.percent, sample.disk && sample.disk.percent]
-      .filter((value) => typeof value === "number" && isFinite(value));
-    if (!values.length) return;
-    const worst = Math.max(...values);
-    // Healthy: everything under 75%; busy: something at 75% or more;
-    // critical: something at 90% or more (red in the bars too).
-    const [key, label] = worst >= 90 ? ["critical", "Critical"] : worst >= 75 ? ["busy", "Busy"] : ["healthy", "Healthy"];
-    const head = document.querySelector("#srv .srv-head");
-    if (!head) return;
-    let pill = head.querySelector(".health-pill");
-    if (!pill) {
-      pill = el("span", "health-pill");
-      head.querySelector(".srv-chevron").before(pill);
-    }
-    pill.className = "health-pill " + key;
-    pill.textContent = label;
-    pill.title = `Highest of CPU, RAM and disk: ${Math.round(worst)}% (healthy under 75%, critical from 90%)`;
-  });
+  window.addEventListener("lore-stats", placeServer);
 
   function mirrorLive() {
     const off = $("live").classList.contains("off");

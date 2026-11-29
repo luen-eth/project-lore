@@ -1199,21 +1199,23 @@ graph as diamonds.
 ![An agent searching: beams run from the agent to the entries it found](docs/live.jpg)
 
 **The layout (Bento).** A top bar holds the views (**Overview**, **Memories**,
-**Graph**, **Projects**, **Board**), the **Agents** menu, the search (Ctrl+K or ⌘K
+**Files**, **Vaults**, **Board**), the **Agents** menu, the search (Ctrl+K or ⌘K
 focuses it; Enter lists the matches under Memories), a bell and the settings gear.
+On a wide screen Board, Files, Vaults and every settings section open as a popup
+in the middle of the page over a dimmed background; clicking the background or
+Escape closes it, and the popup's own tab closes it too.
 Overview is a grid of cards, each filled from what the page already loads:
 
 - **System stats**: memories, links, projects, agents active (seen in the last five
   minutes), open tasks and open sessions, and the five **recent projects**: each
   project's latest sign of life (its newest memory, an action in the feed or a
   session's last activity) with the agent that did it;
-- **Server**: the CPU, RAM and disk widget described below, with a health pill
-  (healthy while all three are under 75%, busy from 75%, critical from 90%);
+- **Server**: the CPU, RAM and disk widget described below;
 - **Memory graph**: the graph, its node and link counts, the seven largest projects
   by share of the memories shown (click one to isolate it) and the controls (fit,
-  zoom, labels, and 3D/2D in Engine mode); the expand button or Graph shows it full
+  zoom, labels, and 3D/2D in Engine mode); the expand button shows it full
   size;
-- **Live activity**: the live feed as a timeline;
+- **Live activity**: the live feed as a timeline, each row with the agent's avatar;
 - **Agents**: every agent with its state (working: a built-in run in progress; active:
   seen in the last five minutes; signed in: a built-in agent signed in to its CLI;
   session open; idle) and a menu (open its terminal, show its memories, its card);
@@ -1222,13 +1224,17 @@ Overview is a grid of cards, each filled from what the page already loads:
 - **Files and notes**: the newest project files and notes, with New note and Upload
   files (the write permission).
 
-Projects shows the projects list (renaming included), the sessions, the connected
-models and the last 30 days. The **Agents** menu lists the built-in agents and opens
-their terminal (the windows float above the page, movable and resizable as before)
-and opens the Agents panel. The **bell** counts board messages no agent has read
+Projects (settings gear → Projects) shows the projects list (renaming included),
+the sessions, the connected models and the last 30 days. Files is the project files
+and notes; Vaults is the encrypted file vault, shown when the vault is offered to the
+user. The **Agents** menu lists the built-in agents and opens their terminal (the
+windows float above the page, movable and resizable as before), opens the agent
+browser's live window straight away (starting Chrome when it is not running; a
+refusal shows in the Browser panel) and opens the Agents panel. The **bell** counts board messages no agent has read
 yet and handoff notes still waiting for a session; it opens Board → Messages. The
-**settings gear** holds the graph mode and every other section (To-do, Notes, Files,
-Integrations, Servers, Vault, Profile and rules, Users, Backup and restore, Sign
+**settings gear** holds the graph mode and every other section (Projects, To-do,
+Notes, Files, Integrations, Servers, Databases, Vault, Search model, Profile and
+rules, Browser (its state, switches and allowlist), Users, Backup and restore, Sign
 out), each shown with the same permissions as before. On a phone the cards stack
 in one column and the tab bar reads Overview, Projects, Activity, Board, Files and
 More (with Memories, the graph full size, the Agents menu and the graph mode).

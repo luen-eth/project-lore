@@ -379,6 +379,17 @@
   }
   chip.addEventListener("click", () => showWindow(true));
 
+  /* Agents menu > Browser: straight to the live window, starting Chrome
+     when it is not running; a refusal shows in the Browser panel. */
+  window.openAgentBrowser = async () => {
+    if (!mayManage()) { openPanel(); return; }
+    if (ui.data && ui.data.state && ui.data.state.running) { showWindow(true); return; }
+    const result = await send("/admin/api/browser/open");
+    if (!result.response.ok) { openPanel(); say(result.body.error || "The browser did not open.", "bad"); return; }
+    showWindow(true);
+    load();
+  };
+
   function renderLive(state) {
     const previous = ui.state;
     ui.state = state;

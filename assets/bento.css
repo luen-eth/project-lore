@@ -5,9 +5,9 @@
 
 :root {
   --bg: #06080f;
-  --panel: rgba(13, 18, 30, 0.72);
+  --panel: rgba(13, 18, 30, 0.6);
   --panel-solid: #0b101b;
-  --card: rgba(12, 17, 28, 0.78);
+  --card: rgba(12, 17, 28, 0.62);
   --card-edge: rgba(148, 168, 210, 0.11);
   --line: rgba(148, 168, 210, 0.1);
   --text: #e6ebf5;
@@ -34,9 +34,15 @@ html, body {
   font-feature-settings: "tnum" 0;
 }
 
-/* The old scene (photo, light clouds, stars) gives way to a matte sky. */
+/* The scene: lore's own sky (backdrop.jpg: a dark navy field with a soft
+   indigo, violet and teal haze in two corners and a sparse constellation),
+   still, under the glass cards. */
 .scene { background: transparent; }
-.scene .backdrop, .scene .aurora, .scene .stars { display: none; }
+.scene .aurora, .scene .stars { display: none; }
+.scene .backdrop {
+  inset: 0; transform: none; animation: none; will-change: auto;
+  background-position: 50% 50%; filter: brightness(0.92) saturate(1.05);
+}
 .scene .vignette {
   background: radial-gradient(ellipse 85% 80% at 50% 45%, transparent 55%, rgba(2, 3, 8, 0.55) 100%);
 }
@@ -46,8 +52,8 @@ html, body {
 .glass, .panel, .stat, .feed, .login-card, .detail, .card {
   border: 1px solid var(--card-edge);
   background: var(--card);
-  backdrop-filter: blur(14px) saturate(1.1);
-  -webkit-backdrop-filter: blur(14px) saturate(1.1);
+  backdrop-filter: blur(16px) saturate(1.15);
+  -webkit-backdrop-filter: blur(16px) saturate(1.15);
 }
 .card {
   border-radius: var(--radius);
@@ -278,15 +284,6 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 #card-server .srv-track { height: 7px; }
 #card-server .srv-value { font-size: 12.5px; }
 #card-server .srv-spark { height: 28px; margin-top: 4px; }
-.health-pill {
-  flex: none; padding: 2px 9px; border-radius: 999px;
-  font-size: 10px; font-weight: 650; letter-spacing: 0.12em; text-transform: uppercase;
-  border: 1px solid currentColor;
-}
-.health-pill.healthy { color: var(--ok); }
-.health-pill.busy { color: var(--warn); }
-.health-pill.critical { color: var(--danger); }
-#card-server .srv.collapsed .health-pill { display: none; }
 
 /* ---------- Memory graph ---------- */
 
@@ -651,21 +648,14 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .feed-head .term-launch { display: none !important; }
 .feed-list { padding: 2px 14px 12px 26px; }
 .feed-list li { grid-template-columns: 58px 34px minmax(0, 1fr) !important; gap: 0 10px; padding: 8px 0 10px; }
-.feed-list li .avatar.small { display: none; }
+.feed-list li .avatar.small { display: block; grid-column: 2; grid-row: 1 / 3; width: 32px; height: 32px; margin-top: 0; }
 .feed-list li .clock { grid-column: 1; grid-row: 1 / 3; font-size: 12px; color: #a3adc3; padding-top: 4px; }
-.feed-list li .badge-kind { grid-column: 2; grid-row: 1 / 3; }
 .feed-list li .line, .feed-list li .what { grid-column: 3 !important; }
 .feed-list li::before { left: -14px; }
 .feed-list li::after { left: -17px; top: 14px; }
 .feed-list li.tone-read::after { background: var(--accent); }
 .feed-list li.tone-write::after { background: var(--violet); }
 .feed-list li.tone-remove::after { background: #f08ad2; }
-.badge-kind {
-  display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%;
-  color: #c9d6f5; background: rgba(110, 168, 254, 0.14); box-shadow: inset 0 0 0 1px rgba(110, 168, 254, 0.25);
-}
-.badge-kind.write { color: #d8ccff; background: rgba(166, 140, 245, 0.16); box-shadow: inset 0 0 0 1px rgba(166, 140, 245, 0.3); }
-.badge-kind.remove { color: #ffc4e6; background: rgba(240, 138, 210, 0.14); box-shadow: inset 0 0 0 1px rgba(240, 138, 210, 0.3); }
 .feed-list .line { font-size: 14px; }
 .feed-list .who { font-weight: 600; }
 .feed-list .verb { color: #dde3f0; }
@@ -757,7 +747,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .feed-head h2 { flex: 0 1 auto; }
 .feed-head .pill-live { margin-left: auto; }
 .feed-list li { grid-template-columns: 50px 30px minmax(0, 1fr) !important; gap: 0 9px; }
-.badge-kind { width: 28px; height: 28px; }
+.feed-list li .avatar.small { width: 28px; height: 28px; }
 .feed-list .line { display: block; font-size: 13.5px; line-height: 1.35; }
 .feed-list .line > span { display: inline; }
 .feed-list .what { font-size: 13px; }
@@ -807,11 +797,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   .card-actions button { height: 40px; }
 }
 
-/* The swirl mark (top bar, sign-in, consent) */
-.mark.logo { width: 46px; height: 46px; }
-.mark.logo::before { display: none; }
-.mark.logo svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 0 8px rgba(110, 130, 255, 0.45)); }
-.brand .mark.logo { width: 36px; height: 36px; transform: none; margin: 0 2px 0 0; }
+
 
 /* Stat tiles: the whole label, on two lines when it needs them */
 .stat { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
@@ -851,3 +837,66 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .board-toast.ok { border-color: rgba(95, 211, 154, 0.45); }
 .board-toast.bad { border-color: rgba(240, 122, 140, 0.55); color: #ffc7d0; }
 .board-toast[hidden] { display: none; }
+
+/* ---------- Panels as popups (Board, Files, Vault, Browser, Settings
+   panels): centred over a dimmed page on a wide screen ---------- */
+@media (min-width: 761px) {
+  #app > .board, #app > .profile, #app > .backup {
+    left: 50%; right: auto; top: 50%; transform: translate(-50%, -50%);
+    max-height: min(860px, calc(100vh - 48px)); z-index: 9;
+    width: min(720px, calc(100vw - 48px));
+  }
+  #app > #board { width: min(1000px, calc(100vw - 48px)); }
+  #app > .backup { width: min(560px, calc(100vw - 48px)); }
+  .panel-scrim {
+    position: fixed; inset: 0; z-index: 8;
+    background: rgba(3, 6, 12, 0.58); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
+  }
+}
+.panel-scrim[hidden] { display: none; }
+
+/* ---------- Popups in the theme: frosted glass like the cards, a card
+   header, a close (×) in the corner ---------- */
+#app > .popup {
+  border: 1px solid transparent; border-radius: 20px;
+  background:
+    linear-gradient(rgba(12, 17, 29, 0.84), rgba(10, 14, 24, 0.88)) padding-box,
+    linear-gradient(150deg, rgba(110, 168, 254, 0.42), rgba(166, 140, 245, 0.18) 40%, rgba(148, 168, 210, 0.08) 75%) border-box;
+  backdrop-filter: blur(22px) saturate(1.2); -webkit-backdrop-filter: blur(22px) saturate(1.2);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 32px 90px rgba(0, 0, 0, 0.6);
+  padding: 20px 22px 22px;
+}
+#app > .popup > .board-head, #app > .popup > h2 { padding-right: 44px; min-height: 34px; }
+#app > .popup > .board-head { padding-bottom: 12px; margin-bottom: 2px; border-bottom: 1px solid var(--line); }
+#app > .popup > .board-head h2, #app > .popup > h2 {
+  font-size: 13px; font-weight: 620; letter-spacing: 0.16em; text-transform: uppercase; color: var(--text);
+  display: flex; align-items: center; margin: 0;
+}
+#app > .popup > h2 { padding-bottom: 12px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+#app > .popup > h2::before, #app > .popup > .board-head h2::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%; margin-right: 11px; flex: none;
+  background: var(--accent); box-shadow: 0 0 10px rgba(110, 168, 254, 0.8);
+}
+#app > .popup .board-item {
+  border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 255, 255, 0.03);
+}
+#app > .popup .board-item:hover { border-color: rgba(148, 168, 210, 0.2); }
+#app > .popup input[type="text"], #app > .popup input[type="email"], #app > .popup input[type="password"],
+#app > .popup input[type="search"], #app > .popup input:not([type]), #app > .popup select, #app > .popup textarea {
+  background: rgba(5, 8, 15, 0.55); border: 1px solid rgba(148, 168, 210, 0.14); border-radius: 10px; color: var(--text);
+}
+#app > .popup input:focus, #app > .popup select:focus, #app > .popup textarea:focus {
+  outline: none; border-color: rgba(110, 168, 254, 0.55); box-shadow: 0 0 0 3px rgba(110, 168, 254, 0.14);
+}
+.popup-close {
+  position: absolute; top: 14px; right: 14px; z-index: 2;
+  display: grid; place-items: center; width: 34px; height: 34px; padding: 0;
+  border-radius: 10px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.04);
+  color: var(--muted); cursor: pointer; transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+.popup-close:hover { color: var(--text); background: rgba(240, 122, 140, 0.14); border-color: rgba(240, 122, 140, 0.4); }
+.popup-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 760px) {
+  #app > .popup { border-radius: 0; padding: 16px 16px 18px; }
+  .popup-close { top: 10px; right: 10px; }
+}

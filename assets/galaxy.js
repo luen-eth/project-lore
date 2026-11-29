@@ -359,7 +359,25 @@
       this.onCamera(this.view.x, this.view.y, this.view.k);
     }
 
-    refit() { this.touched = false; this.fit(); this.draw(); }
+    /* The fit button: glide back to the whole graph, so the press shows
+       even when the view was only a little off. */
+    refit() {
+      this.touched = false;
+      this.pendingCenter = null;
+      const from = this.view ? { ...this.view } : null;
+      this.fit();
+      if (!from || REDUCED) { this.draw(); return; }
+      const to = { ...this.view }, started = performance.now();
+      this.view = from;
+      const step = (now) => {
+        if (this.touched) return;
+        const t = Math.min((now - started) / 360, 1), e = 1 - Math.pow(1 - t, 3);
+        this.view = { k: from.k + (to.k - from.k) * e, x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e };
+        this.draw();
+        if (t < 1) requestAnimationFrame(step); else this.onCamera(this.view.x, this.view.y, this.view.k);
+      };
+      requestAnimationFrame(step);
+    }
 
     zoomBy(factor, cx, cy) {
       const k = Math.min(Math.max(this.view.k * factor, 0.05), 12);
