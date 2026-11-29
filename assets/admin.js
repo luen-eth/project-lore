@@ -310,6 +310,8 @@ class FlatGraph {
     const w = Math.max(this.width - padLeft - padRight, 100);
     const h = Math.max(this.height - padTop - padBottom, 100);
     const k = Math.min(w / Math.max(maxX - minX, 200), h / Math.max(maxY - minY, 200), 1.7) * FIT_CLOSER;
+    // The default framing is also the farthest out the view goes.
+    this.fitK = k;
     this.view.k = k;
     this.view.x = padLeft + w / 2 - ((minX + maxX) / 2) * k;
     this.view.y = padTop + h / 2 - ((minY + maxY) / 2) * k;
@@ -679,7 +681,7 @@ class FlatGraph {
           const [a, b] = [...touches.values()];
           const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
           const distance = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
-          const k = Math.min(Math.max(pinch.k * distance / pinch.distance, 0.15), 6);
+          const k = Math.min(Math.max(pinch.k * distance / pinch.distance, this.fitK || 0.15), 6);
           // Keep the point that started under the fingers under them.
           this.view.k = k;
           this.view.x = mid.x - pinch.world.x * k;
@@ -739,7 +741,7 @@ class FlatGraph {
     canvas.addEventListener("wheel", (event) => {
       event.preventDefault();
       const factor = Math.exp(-event.deltaY * 0.0015);
-      const k = Math.min(Math.max(this.view.k * factor, 0.15), 6);
+      const k = Math.min(Math.max(this.view.k * factor, this.fitK || 0.15), 6);
       const scale = k / this.view.k;
       this.view.x = event.clientX - (event.clientX - this.view.x) * scale;
       this.view.y = event.clientY - (event.clientY - this.view.y) * scale;
@@ -2099,7 +2101,7 @@ class Graph3D {
           const [a, b] = [...touches.values()];
           const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
           const distance = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
-          this.camera.dist = Math.min(Math.max((pinch.dist * pinch.distance) / distance, 40), 20000);
+          this.camera.dist = Math.min(Math.max((pinch.dist * pinch.distance) / distance, 40), this.fitDist || 20000);
           pan(mid.x - pinch.mid.x, mid.y - pinch.mid.y);
           pinch.mid = mid;
           this.touched = true;
@@ -2166,7 +2168,8 @@ class Graph3D {
     canvas.addEventListener("wheel", (event) => {
       event.preventDefault();
       const c = this.camera;
-      c.dist = Math.min(Math.max(c.dist * Math.exp(event.deltaY * 0.0012), 40), 20000);
+      // Never farther out than the default framing (fitDist).
+      c.dist = Math.min(Math.max(c.dist * Math.exp(event.deltaY * 0.0012), 40), this.fitDist || 20000);
       this.touched = true;
       this.interact();
     }, { passive: false });

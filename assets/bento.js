@@ -108,14 +108,15 @@
     if (!g) return;
     if (g.zoomBy) { g.zoomBy(factor, cx, cy); return; }
     if (g.camera) {
-      g.camera.dist = Math.min(Math.max(g.camera.dist / factor, 40), 20000);
+      // Never farther out than the default framing.
+      g.camera.dist = Math.min(Math.max(g.camera.dist / factor, 40), g.fitDist || 20000);
       g.touched = true;
       if (g.interact) g.interact(); else if (g.invalidate) g.invalidate();
       return;
     }
     if (g.view) {
       const x = cx === undefined ? g.width / 2 : cx, y = cy === undefined ? g.height / 2 : cy;
-      const k = Math.min(Math.max(g.view.k * factor, 0.15), 6), scale = k / g.view.k;
+      const k = Math.min(Math.max(g.view.k * factor, g.fitK || 0.15), 6), scale = k / g.view.k;
       g.view.x = x - (x - g.view.x) * scale;
       g.view.y = y - (y - g.view.y) * scale;
       g.view.k = k;
