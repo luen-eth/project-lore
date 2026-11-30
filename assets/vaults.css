@@ -68,3 +68,16 @@
 .wallet-export h4 { margin: 0; font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; }
 .wallet-key-row { display: grid; gap: 4px; }
 .wallet-key { user-select: all; color: var(--text); }
+
+/* Wallets: room between the switch, the New wallet / Import row, the cards
+   and the signing log, and the log in a box like the switch. */
+.wallet-toolbar { margin: 0 0 12px; }
+.wallet-list { gap: 12px; margin: 0 0 16px; }
+.wallet-list > .wallet-card { padding: 14px 16px; }
+.wallet-log {
+  display: grid; gap: 8px; margin: 0 0 8px; padding: 12px 14px; border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line);
+}
+.wallet-log h4 { margin: 0; font-size: 11px; font-weight: 620; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.wallet-log .server-command-line { text-decoration: none; }
+.wallet-log .server-command-line:hover { text-decoration: underline; }
