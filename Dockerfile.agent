@@ -168,6 +168,102 @@ EOF
 # Login shells read /etc/profile.d; interactive ones /etc/bash.bashrc.
 RUN echo '[ -s /etc/profile.d/nvm.sh ] && . /etc/profile.d/nvm.sh' >> /etc/bash.bashrc
 
+# More development tools and local databases, so an agent can build and
+# test projects in other languages against a real database:
+# - common build and command-line tools (cmake, protoc, jq, ripgrep, zip),
+#   the headers native crates and packages link with (OpenSSL, libpq,
+#   SQLite, MariaDB), SQLite;
+# - Java (Debian's default JDK) with Maven;
+# - PostgreSQL (Debian's), server and client, with no cluster: an agent
+#   starts its own in its home, as itself:
+#     initdb -D ~/pg && pg_ctl -D ~/pg -o "-k $HOME" -l ~/pg.log start
+#     psql -h "$HOME" postgres
+#   The server's programs (initdb, pg_ctl, postgres) are linked onto PATH;
+# - MariaDB (MySQL compatible), server and client, likewise with no data
+#   directory: mariadb-install-db --datadir=~/my, then mariadbd with
+#   --datadir, --socket and --skip-grant-tables as needed;
+# - Redis (redis-server, redis-cli), no service started.
+# No service runs in the image: the root filesystem is read-only, and every
+# server an agent starts lives in its fresh home and ends with the run.
+# policy-rc.d: the packages' install scripts start no service during the
+# build (removed again afterwards).
+RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
+    && chmod 0755 /usr/sbin/policy-rc.d \
+    && mkdir -p /etc/postgresql-common \
+    && echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.conf \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+       cmake ninja-build protobuf-compiler jq ripgrep fd-find unzip zip xz-utils \
+       bzip2 zstd rsync less file patch gnupg wget \
+       libssl-dev libpq-dev libsqlite3-dev libmariadb-dev zlib1g-dev \
+       libicu-dev libgssapi-krb5-2 \
+       sqlite3 \
+       default-jdk-headless maven \
+       postgresql postgresql-contrib postgresql-client \
+       mariadb-server mariadb-client \
+       redis-server redis-tools \
+    && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d \
+    && set -eu \
+    && for tool in /usr/lib/postgresql/*/bin/*; do \
+         name="$(basename "$tool")"; \
+         [ -e "/usr/bin/$name" ] || [ -e "/usr/local/bin/$name" ] || ln -s "$tool" /usr/local/bin/; \
+       done \
+    && initdb --version && pg_ctl --version && psql --version \
+    && mariadbd --version && redis-server --version && java -version && mvn -v
+
+# .NET: the SDK of the current long-term release (it builds projects that
+# target older frameworks too) and the ASP.NET Core runtimes of the earlier
+# releases, so their tests run without an install. Installed with
+# Microsoft's dotnet-install script into /opt/dotnet; `dotnet` is linked
+# onto PATH and /etc/dotnet/install_location tells built programs where the
+# runtime is (the runner clears DOTNET_ROOT with the rest of the
+# environment). NuGet keeps its packages in the agent's home (~/.nuget).
+# More SDKs or runtimes: the agent can run the same script into its home
+# (builds.dotnet.microsoft.com and the NuGet hosts are on the allowlist).
+ARG DOTNET_SDK_CHANNEL=10.0
+ARG DOTNET_RUNTIME_CHANNELS="9.0 8.0"
+RUN set -eu \
+    && curl -fsSL --proto '=https' -o /tmp/dotnet-install.sh https://dot.net/v1/dotnet-install.sh \
+    && bash /tmp/dotnet-install.sh --channel "$DOTNET_SDK_CHANNEL" --install-dir /opt/dotnet --no-path \
+    && for channel in $DOTNET_RUNTIME_CHANNELS; do \
+         bash /tmp/dotnet-install.sh --channel "$channel" --runtime aspnetcore --install-dir /opt/dotnet --no-path; \
+       done \
+    && rm -f /tmp/dotnet-install.sh \
+    && ln -s /opt/dotnet/dotnet /usr/local/bin/dotnet \
+    && mkdir -p /etc/dotnet \
+    && echo /opt/dotnet > /etc/dotnet/install_location \
+    && DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 HOME=/tmp/dotnet-home dotnet --info \
+    && rm -rf /tmp/dotnet-home
+
+# MongoDB: the server (mongod, mongos) from MongoDB's release tarball, and
+# the shell (mongosh) from npm. No service: an agent starts its own, a
+# replica set if it needs transactions:
+#   mkdir -p ~/mongo && mongod --dbpath ~/mongo --replSet rs0 \
+#     --bind_ip 127.0.0.1 --fork --logpath ~/mongo.log
+#   mongosh --quiet --eval 'rs.initiate()'
+# The tarball is pinned by version (MongoDB publishes no checksum next to
+# it on the same host; the build checks that every library resolves and
+# that mongod reports the pinned version).
+ARG MONGODB_VERSION=8.0.4
+ARG MONGOSH_VERSION=2.3.8
+RUN set -eu \
+    && case "${TARGETARCH:-amd64}" in \
+         amd64) dist="x86_64-debian12" ;; \
+         arm64) dist="aarch64-ubuntu2204" ;; \
+         *) echo "MongoDB is pinned for amd64 and arm64 only, not ${TARGETARCH}" >&2; exit 1 ;; \
+       esac \
+    && mkdir /tmp/mongodb \
+    && curl -fsSL --proto '=https' \
+       "https://fastdl.mongodb.org/linux/mongodb-linux-${dist}-${MONGODB_VERSION}.tgz" \
+       | tar -xz -C /tmp/mongodb --strip-components=1 \
+    && install -m 0755 /tmp/mongodb/bin/mongod /tmp/mongodb/bin/mongos /usr/local/bin/ \
+    && rm -rf /tmp/mongodb \
+    && ! ldd /usr/local/bin/mongod | grep -q 'not found' \
+    && mongod --version | grep -q "v${MONGODB_VERSION}" \
+    && npm install -g --no-fund --no-audit "mongosh@${MONGOSH_VERSION}" \
+    && npm cache clean --force \
+    && mongosh --version
+
 # The node image's own user has uid 1000; the agent gets its own. Its
 # "home" in the image is never used: every CLI command gets a fresh one.
 RUN useradd --uid 10002 --user-group --no-create-home --home-dir /nonexistent \

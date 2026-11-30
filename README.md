@@ -2388,15 +2388,24 @@ same `LORE_AGENT_SUBNET_<AGENT>` the network uses; the hosts can be replaced wit
 | Claude | `api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com` (Claude Code and its sign-in) |
 | Codex | `api.openai.com`, `auth.openai.com`, `chatgpt.com` (an API key or the ChatGPT sign-in) |
 | DeepSeek, OpenCode | `api.deepseek.com`, `opencode.ai`, `api.anthropic.com`, `api.openai.com` (opencode's four providers; no sign-in hosts) |
-| Every network, too | `crates.io`, `index.crates.io`, `static.crates.io`, `static.rust-lang.org`, `cdn.pyke.io`, `registry.npmjs.org`, `registry.yarnpkg.com`, `pypi.org`, `files.pythonhosted.org`, `nodejs.org`, `proxy.golang.org`, `sum.golang.org` (the package registries an agent builds with: Rust, the ONNX runtime lore's embeddings link, npm, PyPI, Node releases for nvm, Go modules; `LORE_PROXY_DEV_HOSTS` replaces the list, empty allows none) |
+| Every network, too | `crates.io`, `index.crates.io`, `static.crates.io`, `static.rust-lang.org`, `sh.rustup.rs`, `cdn.pyke.io`, `registry.npmjs.org`, `registry.yarnpkg.com`, `repo.yarnpkg.com`, `pypi.org`, `files.pythonhosted.org`, `astral.sh`, `nodejs.org`, `proxy.golang.org`, `sum.golang.org`, `go.dev`, `dl.google.com`, `api.nuget.org`, `globalcdn.nuget.org`, `www.nuget.org`, `dot.net`, `builds.dotnet.microsoft.com`, `ci.dot.net`, `dotnetcli.azureedge.net`, `dotnetbuilds.azureedge.net`, `fastdl.mongodb.org`, `downloads.mongodb.com`, `downloads.mongodb.org`, `ftp.postgresql.org`, `repo.maven.apache.org`, `repo1.maven.org`, `services.gradle.org`, `downloads.gradle.org`, `plugins.gradle.org`, `rubygems.org`, `index.rubygems.org`, `repo.packagist.org`, `getcomposer.org`, `bun.sh`, `deno.land`, `jsr.io`, `github.com`, `codeload.github.com`, `.githubusercontent.com` (the package registries and downloads an agent builds with: Rust and rustup, the ONNX runtime lore's embeddings link, npm and Yarn, PyPI and uv, Node releases for nvm, Go modules and toolchains, .NET SDKs and NuGet, MongoDB and PostgreSQL releases, Maven Central and Gradle, RubyGems, Packagist and Composer, Bun, Deno and JSR, GitHub release assets and raw files; `LORE_PROXY_DEV_HOSTS` replaces the list, empty allows none) |
 | Gemini | `daily-cloudcode-pa.googleapis.com`, `aicode.googleapis.com`, `www.googleapis.com`, `play.googleapis.com`, `www.gstatic.com`, `oauth2.googleapis.com`, `generativelanguage.googleapis.com` (the Antigravity CLI's backend, the hosts its account checks use, its telemetry and static files, Google's token refresh, the Gemini API for an API key) |
 
 The development hosts are on every agent's list so that an agent can build and
 test the code it works on: the agent image carries a C toolchain, Python 3 with
 its headers, venv and pip, Go (Debian's `golang-go`), the Rust toolchain lore is
 built with (`rustc`, `cargo`), and nvm (bash loads it; Node versions go into the
-agent's home), with Node and npm of the base image as the default. They widen what a hostile run could reach: a registry
-that accepts uploads (npm, PyPI, crates.io) is a place to send data to with
+agent's home), with Node and npm of the base image as the default; the .NET SDK
+(current LTS channel, `DOTNET_SDK_CHANNEL`) with the ASP.NET Core runtimes of the
+earlier releases (`DOTNET_RUNTIME_CHANNELS`), Java (Debian's default JDK) with
+Maven, CMake, Ninja, `protoc`, `jq`, `ripgrep`, the OpenSSL, libpq, SQLite and
+MariaDB headers, and local database servers an agent starts as itself in its home
+(none runs in the image, whose root is read-only): PostgreSQL (`initdb -D ~/pg &&
+pg_ctl -D ~/pg -o "-k $HOME" -l ~/pg.log start`), MongoDB (`mongod --dbpath ~/mongo
+--replSet rs0 --bind_ip 127.0.0.1 --fork --logpath ~/mongo.log`, then `mongosh --eval
+'rs.initiate()'`; `MONGODB_VERSION`, `MONGOSH_VERSION`), MariaDB, Redis and SQLite.
+They widen what a hostile run could reach: a registry
+that accepts uploads (npm, PyPI, crates.io, NuGet, GitHub) is a place to send data to with
 credentials of its own, so set `LORE_PROXY_DEV_HOSTS=` (empty) where the agents
 need not build anything. A Rust build is large: raise `LORE_AGENT_WORK_SIZE` and
 `LORE_AGENT_MEMORY` (the tmpfs counts against it) for big projects; lore itself
@@ -4069,7 +4078,7 @@ only ask less, never more, than before.
 | `LORE_PROXY_ALLOW` | the providers' hosts | The egress proxy's allowlist for every client, used only when no `LORE_PROXY_ALLOW_*` entry is set: host names, comma separated; `.example.com` allows every name under it. See *Network*. |
 | `LORE_PROXY_ALLOW_<NAME>` | compose: one per agent network | `<subnet> <hosts>`: the allowlist of the clients in that subnet. With any such entry, a client gets only its own subnet's hosts and a client in none is refused. |
 | `LORE_PROXY_HOSTS_CLAUDE`, `_CODEX`, `_DEEPSEEK`, `_OPENCODE`, `_GEMINI` | the hosts in *Network* | compose: replaces that agent network's host list in its `LORE_PROXY_ALLOW_<NAME>`. |
-| `LORE_PROXY_DEV_HOSTS` | the package registries in *Network* | compose: the development hosts added to every agent network's list (Rust, npm, PyPI, nodejs.org, Go modules); empty allows none. |
+| `LORE_PROXY_DEV_HOSTS` | the package registries in *Network* | compose: the development hosts added to every agent network's list (Rust, npm, PyPI, nodejs.org, Go, .NET and NuGet, MongoDB, PostgreSQL, Maven and Gradle, RubyGems, Packagist, Bun, Deno, GitHub downloads); empty allows none. |
 | `LORE_PROXY_BIND`, `LORE_PROXY_PORTS` | `0.0.0.0:3128`, `443` | Where the egress proxy listens, and the ports it tunnels to. |
 | `LORE_AGENT_WORK_SIZE`, `LORE_AGENT_WORK_EXEC` | `2g`, `exec` | Size of each agent's `/work` tmpfs; `exec` lets the agents run programs they build in a checkout, `noexec` refuses that. |
 | `LORE_RUNNER_EXEC_TMP` | compose: `/run/lore-exec` for the opencode agents only | The runner's exec-capable temporary mount: each terminal of an opencode agent's interface gets a directory there for `BUN_TMPDIR` (Bun's native library); runs and checks do not. Unset: none, and opencode's interface cannot start on a `noexec` `/work`. Never point it at the state volume. |
