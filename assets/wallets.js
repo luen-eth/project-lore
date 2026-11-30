@@ -176,7 +176,7 @@
     scroll.replaceChildren();
     scroll.append(switchBox(data));
     if (mayManage() && data.vault_enabled) {
-      const row = el("div", "board-actions");
+      const row = el("div", "board-actions wallet-toolbar");
       row.append(button("New wallet", "", () => { ui.form = "new"; render(); }));
       row.append(button("Import a key", "", () => { ui.form = "import"; render(); }));
       scroll.append(row);
@@ -352,7 +352,7 @@
   }
 
   function signingLog() {
-    const section = el("section", "server-log");
+    const section = el("section", "server-log wallet-log");
     section.append(el("h4", "", "Signing log"));
     const list = el("ul", "ops-log server-commands");
     if (!ui.log.length) list.append(el("li", "none", "Nothing signed yet."));
