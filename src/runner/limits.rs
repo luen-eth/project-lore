@@ -293,12 +293,50 @@ fn stored_or_env(driver: &Driver, name: &str) -> Option<String> {
 
 /// What the limits need of a stored claude.ai sign-in
 /// (`.credentials.json`, `claudeAiOauth`).
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ClaudeSignIn {
     pub access_token: String,
     pub expires_at_ms: Option<i64>,
     pub scopes: Option<Vec<String>>,
     pub plan: Option<String>,
+}
+
+/// The access token Claude Code renewed during the latest run, kept in
+/// the runner's memory only to read the usage numbers while the stored
+/// sign-in's token has expired. Runs never give a credential back to the
+/// store (a run may have written any account's into its home), and this
+/// does not either: it is never written to disk, never used to run
+/// anything, and the worst a planted token can do here is show another
+/// account's numbers.
+static RUN_TOKEN: Mutex<Option<ClaudeSignIn>> = Mutex::new(None);
+
+/// After a Claude run: keep the run home's renewed access token in memory
+/// when it outlives the one already kept.
+pub fn remember_run_sign_in(credentials: &std::path::Path) {
+    let Some(sign_in) =
+        sandbox::read_regular(credentials, MAX_CREDENTIAL_FILE).and_then(|bytes| claude_sign_in(&bytes))
+    else {
+        return;
+    };
+    let Some(expires) = sign_in.expires_at_ms else {
+        return;
+    };
+    let mut kept = RUN_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
+    if kept
+        .as_ref()
+        .and_then(|old| old.expires_at_ms)
+        .is_none_or(|old| expires > old)
+    {
+        *kept = Some(sign_in);
+    }
+}
+
+/// The kept run token, while it has more than half a minute left.
+fn run_sign_in() -> Option<ClaudeSignIn> {
+    let kept = RUN_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
+    kept.as_ref()
+        .filter(|s| s.expires_at_ms.is_some_and(|ms| ms / 1000 > unix_now() + 30))
+        .cloned()
 }
 
 pub fn claude_sign_in(bytes: &[u8]) -> Option<ClaudeSignIn> {
@@ -338,7 +376,7 @@ async fn claude(driver: &Driver) -> Outcome {
             ),
         );
     }
-    let Some(sign_in) = sandbox::read_regular(&driver.claude_credentials(), MAX_CREDENTIAL_FILE)
+    let Some(mut sign_in) = sandbox::read_regular(&driver.claude_credentials(), MAX_CREDENTIAL_FILE)
         .and_then(|bytes| claude_sign_in(&bytes))
     else {
         return Outcome::note("none", "not signed in");
@@ -357,10 +395,19 @@ async fn claude(driver: &Driver) -> Outcome {
         .expires_at_ms
         .is_some_and(|ms| ms / 1000 <= unix_now() + 30)
     {
-        outcome.limits.note = Some(
-            "the stored access token has expired: Claude Code refreshes it on its next run".into(),
-        );
-        return outcome;
+        // The stored token is only renewed when the owner signs in or opens
+        // a terminal; a run renews its own copy, kept in memory (above).
+        match run_sign_in() {
+            Some(from_run) => sign_in.access_token = from_run.access_token,
+            None => {
+                outcome.limits.note = Some(
+                    "the stored access token has expired: the numbers show again after the \
+                     agent's next run (or a terminal session)"
+                        .into(),
+                );
+                return outcome;
+            }
+        }
     }
     let reply = match get(
         CLAUDE_USAGE_URL,
@@ -1880,5 +1927,32 @@ mod tests {
         let later = memory.cached(at + Duration::from_secs(5 * 60)).unwrap();
         assert!(later.note.unwrap().contains("in 10 min"));
         assert!(memory.cached(at + BACKOFF).is_none());
+    }
+
+    /// A run's renewed token is kept in memory only while it outlives the
+    /// one kept, and only while it has not expired.
+    #[test]
+    fn a_run_s_renewed_claude_token_is_kept_for_the_limits() {
+        let dir = std::env::temp_dir().join(format!("lore-run-token-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".credentials.json");
+        let write = |token: &str, expires_ms: i64| {
+            std::fs::write(
+                &file,
+                format!(r#"{{"claudeAiOauth":{{"accessToken":"{token}","expiresAt":{expires_ms}}}}}"#),
+            )
+            .unwrap();
+        };
+        let now_ms = unix_now() * 1000;
+        write("fake-run-token-later", now_ms + 3_600_000); // lore:allow-secret (fake test value)
+        remember_run_sign_in(&file);
+        write("fake-run-token-earlier", now_ms + 600_000); // lore:allow-secret (fake test value)
+        remember_run_sign_in(&file);
+        assert_eq!(run_sign_in().unwrap().access_token, "fake-run-token-later");
+        *RUN_TOKEN.lock().unwrap() = None;
+        write("fake-run-token-expired", now_ms - 1000); // lore:allow-secret (fake test value)
+        remember_run_sign_in(&file);
+        assert!(run_sign_in().is_none(), "an expired token is never used");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -592,6 +592,12 @@ impl Run {
     /// written any account's into it).
     async fn after_cli(&mut self, home: &CliHome) {
         self.driver.sweep().await;
+        // Claude Code renewed its access token in this home: kept in memory
+        // only, for reading the usage limits (`limits::remember_run_sign_in`).
+        if self.driver.kind() == Kind::Claude {
+            let _ = sandbox::reclaim(home.path());
+            super::limits::remember_run_sign_in(&home.claude_dir().join(".credentials.json"));
+        }
         if self.spec.kind == RunKind::Chat
             && let Some(name) = self.spec.workdir.clone()
             && let Err(error) = self.driver.keep_transcripts(&name, home)

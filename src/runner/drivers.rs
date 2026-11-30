@@ -309,7 +309,7 @@ impl CliHome {
         self.fresh
     }
 
-    fn claude_dir(&self) -> PathBuf {
+    pub(super) fn claude_dir(&self) -> PathBuf {
         self.path.join(".claude")
     }
 
