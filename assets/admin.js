@@ -31,9 +31,9 @@ const LINK_VISIBILITY = {
   lengthFade: false,
 };
 /* The default framing of the network graph (2D and 3D), and what the fit
-   button returns to: this much closer than the whole cloud, so the web
-   fills the card and runs past its edges (the owner's choice). */
-const FIT_CLOSER = 1.9;
+   button returns to: closer than the whole cloud. It was 1.9; the owner
+   asked for two presses of − further out (× 0.8 twice), so 1.9 × 0.64. */
+const FIT_CLOSER = 1.9 * 0.8 * 0.8;
 const TOOLS = {
   hello: { verb: "opened a session", tone: "write" },
   checkin: { verb: "checked in", tone: "write" },
@@ -475,9 +475,9 @@ function createFileManager(options) {
 
 /* ---------- Graph (flat, 2D canvas) ---------- */
 
-/* How far past the default framing the graph may be zoomed out: one press
-   of the − button (×1.25), in 2D and 3D, with the wheel and pinch alike. */
-const ZOOM_OUT_SLACK = 1.25;
+/* How far past the default framing the graph may be zoomed out: not at
+   all (the owner's choice), in 2D and 3D, with the button, wheel and pinch. */
+const ZOOM_OUT_SLACK = 1;
 
 /* The graph flat on a 2D canvas: the view for browsers without WebGL, and
    the one the 3D/2D button (or /admin?graph=2d) switches to. Its layout
