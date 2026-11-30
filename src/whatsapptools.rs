@@ -797,6 +797,11 @@ impl AssistantHost for Lore {
             })
             .map_err(internal)?;
         let _ = self.db.set_session_token_agent(&session.id, agent);
+        let model = match self.db.whatsapp_settings().map(|s| s.deepseek_model) {
+            Ok(model) if model == "deepseek-v4-pro" => "DeepSeek V4 Pro",
+            _ => "DeepSeek V4 Flash",
+        };
+        let _ = self.db.set_session_model(&session.id, model);
         Ok(session.id)
     }
 

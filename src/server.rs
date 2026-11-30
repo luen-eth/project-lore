@@ -46,7 +46,9 @@ Lore is the user's shared long-term memory across coding agents and sessions.
 Every new chat must begin with `hello`, before any other lore tool. It opens a session \
 for this chat and returns the briefing: how to address the user, the language to reply \
 in, and the rules the user wants followed. Follow the briefing for the whole chat; it \
-is given once per chat and is not repeated on later calls.
+is given once per chat and is not repeated on later calls. Pass `model` to `hello`: the \
+model you run as, the way a person would name it (e.g. `Claude Opus 5.5`); every entry \
+you log shows it.
 
 Pass the `session_id` that `hello` returns to every other lore tool in this chat. Keep \
 the session current: call `checkin` each time you finish a meaningful step, and `bye` \
@@ -326,6 +328,11 @@ pub struct HelloArgs {
     /// The agent starting the chat, e.g. `claude-code`, `codex`, `opencode`.
     /// Ignored when the server identifies the agent from its token.
     pub agent: Option<String>,
+    /// The model you are running as, the way a person would name it, e.g.
+    /// `Claude Opus 5.5`, `GPT 6.2`, `Gemini 3.8 Flash`. Every entry you log
+    /// in this session shows it beside your agent name.
+    #[serde(default)]
+    pub model: Option<String>,
     /// The names of the lore tools you can call, if you know them. The
     /// briefing then says exactly which of lore's tools your app's copy of
     /// the tool list is missing. Optional.
@@ -1695,6 +1702,24 @@ impl Lore {
             this.db
                 .set_session_token_agent(&session.id, &actor)
                 .map_err(internal)?;
+            // The model the agent says it runs as; a built-in agent that
+            // does not say gets the one its settings name.
+            let mut model = crate::db::clean_model(args.model.as_deref().unwrap_or(""));
+            if model.is_empty() {
+                let builtin = scope.as_ref().map(|scope| scope.agent.clone()).unwrap_or_else(|| actor.clone());
+                if let Ok(Some(agent)) = this.db.builtin_agent(&builtin) {
+                    model = if agent.model.trim().is_empty() {
+                        agent.kind.clone()
+                    } else {
+                        agent.model.clone()
+                    };
+                }
+            }
+            if !model.is_empty() {
+                this.db
+                    .set_session_model(&session.id, &model)
+                    .map_err(internal)?;
+            }
             // A run's briefing holds only what the owner set and its task;
             // it delivers and marks nothing.
             match &scope {
@@ -6380,6 +6405,9 @@ fn render(entry: &Entry, matched: Option<&str>, preview: bool, by_run: Option<&S
     if !entry.agent.is_empty() {
         meta.push(format!("agent: {}", entry.agent));
     }
+    if !entry.model.is_empty() {
+        meta.push(format!("model: {}", entry.model));
+    }
     if !entry.tags.is_empty() {
         meta.push(format!("tags: {}", entry.tags));
     }
@@ -8485,6 +8513,48 @@ mod tests {
         )
         .with_task_runner(world.runner.clone());
         (lore, world)
+    }
+
+    /// The model an agent names in `hello` goes onto every entry it logs
+    /// in that session, and shows where entries are read.
+    #[tokio::test]
+    async fn an_entry_carries_the_model_its_session_named() {
+        let lore = test_lore("entry-model");
+        let text = lore
+            .hello(
+                args(json!({
+                    "project": "shop", "path": "/work", "repo": "none", "commit": "none",
+                    "title": "models", "model": "  Claude Opus 5.5\n"
+                })),
+                as_agent(Some("claude")),
+            )
+            .await
+            .unwrap();
+        let session = text.split_whitespace().nth(1).unwrap().to_string();
+        assert_eq!(lore.db.session_model(&session).unwrap(), "Claude Opus 5.5");
+        lore.log(
+            args(json!({
+                "session_id": session, "project": "shop", "kind": "update",
+                "title": "Wrote the model down", "body": "details",
+                "path": "/work", "repo": "none", "commit": "none"
+            })),
+            as_agent(Some("claude")),
+        )
+        .await
+        .unwrap();
+        let entry = lore.db.recent(None, None, 1).unwrap().remove(0);
+        assert_eq!(entry.model, "Claude Opus 5.5");
+        let shown = lore
+            .recent(args(json!({ "session_id": session, "project": "shop" })), as_agent(Some("claude")))
+            .await
+            .unwrap();
+        assert!(shown.contains("model: Claude Opus 5.5"), "{shown}");
+
+        // Without a model the entry says nothing about one.
+        let (other, _) = hello_as(&lore, "codex").await;
+        assert_eq!(lore.db.session_model(&other).unwrap(), "");
+        assert_eq!(crate::db::clean_model("GPT\t6.2 \u{7}"), "GPT 6.2");
+        assert_eq!(crate::db::clean_model(&"x".repeat(100)).len(), 60);
     }
 
     async fn hello_as(lore: &Lore, agent: &str) -> (String, String) {

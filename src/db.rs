@@ -286,7 +286,7 @@ END;
 "#;
 
 const COLUMNS: &str = "id, project, kind, title, body, tags, files, agent, created_at, updated_at, \
-                       path, repo, commit_hash, branch, dirty, session_id";
+                       path, repo, commit_hash, branch, dirty, session_id, model";
 
 /// The columns of a session row, in the order `Session::from_row` reads them.
 const SESSION_COLUMNS: &str = "id, agent, project, path, repo, commit_hash, branch, \
@@ -461,6 +461,10 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("entries", "session_id", "TEXT"),
     ("activity", "session_id", "TEXT"),
     ("sessions", "implicit", "INTEGER NOT NULL DEFAULT 0"),
+    // The model the agent runs as ("Claude Opus 5.5", "GPT 6.2"), from
+    // `hello`, and copied onto each entry logged in the session.
+    ("sessions", "model", "TEXT NOT NULL DEFAULT ''"),
+    ("entries", "model", "TEXT NOT NULL DEFAULT ''"),
     // The mailbox's server and login, in clear: they are sealed into the
     // stored password as associated data. Empty for the HTTP services.
     ("vault", "host", "TEXT NOT NULL DEFAULT ''"),
@@ -556,6 +560,10 @@ pub struct Entry {
     /// The chat session this entry was logged in, when known.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// The model the agent ran as when it logged the entry ("Claude Opus
+    /// 5.5"), as its session reported it; empty when unknown.
+    #[serde(default)]
+    pub model: String,
 }
 
 impl Entry {
@@ -577,6 +585,7 @@ impl Entry {
             branch: row.get(13)?,
             dirty: row.get(14)?,
             session_id: row.get(15)?,
+            model: row.get(16)?,
         })
     }
 
@@ -1498,6 +1507,8 @@ pub struct Neuron {
     pub tags: String,
     pub agent: String,
     pub created_at: String,
+    /// The model the agent ran as, when known.
+    pub model: String,
 }
 
 /// A semantic connection between two entries.
@@ -2009,8 +2020,9 @@ impl Db {
         let project = rename::resolve_alias(&conn, &new.project)?;
         conn.execute(
             "INSERT INTO entries (project, kind, title, body, tags, files, agent,
-                                  path, repo, commit_hash, branch, dirty, session_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                                  path, repo, commit_hash, branch, dirty, session_id, model)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                     COALESCE((SELECT model FROM sessions WHERE id = ?13), ''))",
             params![
                 project,
                 new.kind,
@@ -2336,8 +2348,8 @@ impl Db {
             tx.execute(
                 "INSERT INTO entries (id, project, kind, title, body, tags, files, agent,
                                       created_at, updated_at, path, repo, commit_hash, branch,
-                                      dirty, session_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                                      dirty, session_id, model)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     entry.id,
                     entry.project,
@@ -2354,7 +2366,8 @@ impl Db {
                     entry.commit,
                     entry.branch,
                     entry.dirty,
-                    entry.session_id
+                    entry.session_id,
+                    entry.model
                 ],
             )?;
             if let Some(vector) = reusable.get(&entry.id) {
@@ -2635,8 +2648,8 @@ impl Db {
             tx.execute(
                 "INSERT INTO entries (project, kind, title, body, tags, files, agent,
                                       created_at, updated_at, path, repo, commit_hash, branch,
-                                      dirty, session_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                                      dirty, session_id, model)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     entry.project,
                     entry.kind,
@@ -2652,7 +2665,8 @@ impl Db {
                     entry.commit,
                     entry.branch,
                     entry.dirty,
-                    entry.session_id
+                    entry.session_id,
+                    entry.model
                 ],
             )?;
             if let Some(vector) = reusable.get(&entry.id) {
@@ -2967,6 +2981,26 @@ impl Db {
     /// 24 random hex characters.
     pub fn open_session(&self, new: &NewSession) -> Result<Session> {
         insert_session(&self.lock(), new)
+    }
+
+    /// Records the model a session's agent runs as (one line, at most 60
+    /// characters); entries logged in it carry the model from then on.
+    pub fn set_session_model(&self, id: &str, model: &str) -> Result<()> {
+        self.lock().execute(
+            "UPDATE sessions SET model = ?2 WHERE id = ?1",
+            params![id, clean_model(model)],
+        )?;
+        Ok(())
+    }
+
+    /// The model a session's agent reported, or "".
+    #[cfg(test)]
+    pub fn session_model(&self, id: &str) -> Result<String> {
+        Ok(self
+            .lock()
+            .query_row("SELECT model FROM sessions WHERE id = ?1", params![id], |row| row.get(0))
+            .optional()?
+            .unwrap_or_default())
     }
 
     /// The id of the agent's newest open session that was opened like
@@ -4736,7 +4770,7 @@ impl Db {
         let mut vectors: Vec<(i64, Vec<f32>)> = Vec::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT id, project, kind, title, tags, agent, created_at, embedding
+                "SELECT id, project, kind, title, tags, agent, created_at, embedding, model
                  FROM entries ORDER BY id DESC LIMIT ?1",
             )?;
             let mut rows = stmt.query(params![limit as i64])?;
@@ -4750,6 +4784,7 @@ impl Db {
                     tags: row.get(4)?,
                     agent: row.get(5)?,
                     created_at: row.get(6)?,
+                    model: row.get(8)?,
                 });
                 if let Some(blob) = row.get::<_, Option<Vec<u8>>>(7)? {
                     vectors.push((id, decode_vector(&blob)));
@@ -5668,6 +5703,20 @@ fn refuse_taken(
 }
 
 /// Adds columns introduced after a database was first created.
+/// A model name as agents report it: one line, no control characters, at
+/// most 60 characters.
+pub fn clean_model(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(60)
+        .collect()
+}
+
 fn add_missing_columns(conn: &Connection) -> Result<()> {
     add_columns(conn, ADDED_COLUMNS)
 }

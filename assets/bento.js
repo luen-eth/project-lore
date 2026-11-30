@@ -791,7 +791,8 @@
       const dot = el("span", "dot");
       dot.style.setProperty("--dot", state.colors.get(neuron.project) || "#8a94ad");
       head.append(dot, el("span", "board-title", neuron.title), el("span", "board-id", "#" + neuron.id));
-      const meta = [KIND_LABEL[neuron.kind] || neuron.kind, neuron.project, neuron.agent ? displayName(neuron.agent) : "", since(neuron.created_at)];
+      const by = neuron.agent ? displayName(neuron.agent) + (neuron.model ? ` (${neuron.model})` : "") : "";
+      const meta = [KIND_LABEL[neuron.kind] || neuron.kind, neuron.project, by, since(neuron.created_at)];
       item.append(head, el("div", "board-meta", meta.filter(Boolean).join(" · ")));
       clickable(item, () => {
         const node = graph.byId.get("n:" + neuron.id);

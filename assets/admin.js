@@ -6974,7 +6974,8 @@ graph.onHover = (node, x, y) => {
   } else {
     tip.append(el("div", "", node.data.title),
       el("div", "sub", `${KIND_LABEL[node.data.kind] || node.data.kind} · ${node.data.project}` +
-        (node.data.agent ? ` · ${displayName(node.data.agent)}` : "")));
+        (node.data.agent ? ` · ${displayName(node.data.agent)}` : "") +
+        (node.data.model ? ` (${node.data.model})` : "")));
   }
   tip.hidden = false;
   const box = tip.getBoundingClientRect();
@@ -7042,7 +7043,7 @@ async function openDetail(node) {
   badge.style.color = node.color;
   box.append(badge, el("h3", "", entry.title));
   const meta = [`#${entry.id}`, entry.project, shortDate(entry.created_at)];
-  if (entry.agent) meta.push(`by ${displayName(entry.agent)}`);
+  if (entry.agent) meta.push(`by ${displayName(entry.agent)}${entry.model ? " (" + entry.model + ")" : ""}`);
   if (entry.updated_at) meta.push(`amended ${shortDate(entry.updated_at)}`);
   box.append(el("div", "meta", meta.join(" · ")), el("p", "body", entry.body));
 
