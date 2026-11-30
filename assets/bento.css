@@ -1068,8 +1068,8 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 @media (max-width: 1440px) and (min-width: 761px) {
   #card-stats .stats { gap: 6px; }
   #card-stats .stat {
-    display: flex; flex-direction: row; align-items: center; justify-content: center;
-    gap: 7px; padding: 8px 6px; border-radius: 11px; min-height: 38px;
+    display: flex; flex-direction: row; align-items: center; justify-content: flex-start;
+    gap: 8px; padding: 8px 10px; border-radius: 11px; min-height: 38px;
   }
   #card-stats .stat > svg {
     width: 24px; height: 24px; min-width: 24px; padding: 4.5px; border-radius: 7px;
@@ -1084,8 +1084,8 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 @media (max-width: 760px) {
   #card-stats .stats { gap: 6px; }
   #card-stats .stat {
-    display: flex; flex-direction: row; align-items: center; justify-content: center;
-    gap: 6px; padding: 7px 5px; border-radius: 10px; min-height: 36px;
+    display: flex; flex-direction: row; align-items: center; justify-content: flex-start;
+    gap: 7px; padding: 7px 9px; border-radius: 10px; min-height: 36px;
   }
   #card-stats .stat > svg {
     width: 22px; height: 22px; min-width: 22px; padding: 4px; border-radius: 6px;
