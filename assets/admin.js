@@ -708,10 +708,12 @@ class FlatGraph {
 
   sprite(color) {
     if (this.sprites.has(color)) return this.sprites.get(color);
-    const size = 64, canvas = document.createElement("canvas");
+    // Large enough that a node stays sharp when zoomed in (a 64-pixel
+    // sprite blurred as soon as a glow passed ~64 screen pixels).
+    const size = 256, half = size / 2, canvas = document.createElement("canvas");
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext("2d");
-    const glow = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    const glow = ctx.createRadialGradient(half, half, 0, half, half, half);
     glow.addColorStop(0, "#ffffff");
     glow.addColorStop(0.16, color);
     glow.addColorStop(0.3, color + "66");
@@ -1416,7 +1418,8 @@ class Graph3D {
     // The glow, computed once: alpha is the glow, red how white-hot the
     // core is, green how much of what is behind the core it covers. A
     // neuron reads as a solid bead in a halo, in front of its links.
-    const size = 64, data = new Uint8Array(size * size * 4);
+    // 256 pixels: a glow drawn at its 110-pixel cap stays sharp.
+    const size = 256, data = new Uint8Array(size * size * 4);
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const r = Math.min(Math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) / (size / 2), 1);
@@ -1434,7 +1437,9 @@ class Graph3D {
     gl.bindTexture(gl.TEXTURE_2D, this.sprite);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    // Mipmaps: small, far nodes stay smooth with the larger texture.
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);

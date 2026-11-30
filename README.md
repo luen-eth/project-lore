@@ -1497,11 +1497,13 @@ only visible characters and plain spaces (runs of spaces become one): control
 characters, Unicode format characters (bidi overrides, zero-width characters) and
 other invisible characters are refused.
 
-Every agent has one of ten built-in avatars (`orbit`, `comet`, `nova`, `prism`,
-`wave`, `ember`, `lattice`, `crescent`, `pulsar`, `hexa`), served from the binary at
-`/admin/avatars/<id>.svg` and shown in Connected models, Sessions, the activity feed,
-the Agents panel and the consent page. An agent without a chosen one gets a stable
-default derived from its name. The graph draws agents as before.
+Every agent has one of 25 built-in avatars (`orbit`, `comet`, `nova`, `prism`,
+`wave`, `ember`, `lattice`, `crescent`, `pulsar`, `hexa`, `robot`, `planet`, `spiral`,
+`atom`, `sun`, `rocket`, `satellite`, `bolt`, `gem`, `leaf`, `flame`, `cube`,
+`compass`, `infinity`, `eclipse`), served from the binary at `/admin/avatars/<id>.svg`
+and shown in Connected models, Sessions, the activity feed, the Agents panel and the
+consent page. An agent without a chosen one gets a stable default derived from its
+name, drawn from the first ten only, so adding avatars never changes a default. The graph draws agents as before.
 
 ![An open entry with its commit, tags and related memories](docs/memory.jpg)
 

@@ -17,6 +17,22 @@ pub const AVATARS: &[(&str, &str)] = &[
     ("hexa", include_str!("../assets/avatars/hexa.svg")),
     // Not in the hashed pool, so adding it moved no agent's default.
     ("robot", include_str!("../assets/avatars/robot.svg")),
+    // More to choose from (2026-11-30); outside the hashed pool too, so
+    // no agent's default changes.
+    ("planet", include_str!("../assets/avatars/planet.svg")),
+    ("spiral", include_str!("../assets/avatars/spiral.svg")),
+    ("atom", include_str!("../assets/avatars/atom.svg")),
+    ("sun", include_str!("../assets/avatars/sun.svg")),
+    ("rocket", include_str!("../assets/avatars/rocket.svg")),
+    ("satellite", include_str!("../assets/avatars/satellite.svg")),
+    ("bolt", include_str!("../assets/avatars/bolt.svg")),
+    ("gem", include_str!("../assets/avatars/gem.svg")),
+    ("leaf", include_str!("../assets/avatars/leaf.svg")),
+    ("flame", include_str!("../assets/avatars/flame.svg")),
+    ("cube", include_str!("../assets/avatars/cube.svg")),
+    ("compass", include_str!("../assets/avatars/compass.svg")),
+    ("infinity", include_str!("../assets/avatars/infinity.svg")),
+    ("eclipse", include_str!("../assets/avatars/eclipse.svg")),
 ];
 
 /// How many of `AVATARS`, from the start, a name's default is drawn from.
@@ -74,7 +90,7 @@ mod tests {
 
     #[test]
     fn distinct_avatars_that_are_svg() {
-        assert_eq!(AVATARS.len(), HASHED + 1);
+        assert_eq!(AVATARS.len(), HASHED + 15);
         let mut seen = std::collections::HashSet::new();
         for (id, svg) in AVATARS {
             assert!(seen.insert(*id), "{id} twice");
