@@ -321,9 +321,6 @@
   setChip("");
   const badge = el("span", "term-state", "");
   badge.setAttribute("role", "status");
-  const openBadge = el("span", "browser-open-badge", "OPEN INTERNET");
-  openBadge.title = "Open-internet mode: the browser opens any public website (Browser panel)";
-  openBadge.hidden = true;
   const buttons = el("div", "term-buttons");
   const take = button("Take control", "", () => liveSend({ t: ui.state && controlledByMe(ui.state) ? "give" : "take" }));
   const releaseButton = button("Release", "", () => owner("release"));
@@ -332,7 +329,7 @@
   const hide = button("Hide", "", () => hideWindow());
   hide.title = "Close the window; the browser goes on and the Browser chip brings it back";
   buttons.append(take, releaseButton, stopButton, expand, hide);
-  bar.append(title, openBadge, badge, buttons);
+  bar.append(title, badge, buttons);
   const nav = el("form", "browser-nav");
   const navInput = input("https://… (an allowed host)");
   const navHint = () => { navInput.placeholder = ui.state && ui.state.open_internet ? "https://… (any public website)" : "https://… (an allowed host)"; };
@@ -444,7 +441,6 @@
     badge.textContent = mine ? "You're driving" : state.controller && state.controller !== "agent" ? `controlled by ${state.controller.replace("owner:", "")}` : held ? "Browsing" : "Closed";
     badge.title = mine ? "You control the page: the agent's actions wait" : held ? "The agent is browsing" : "No one holds the browser";
     badge.className = "term-state bw-status " + (mine ? "open" : held ? "connecting" : "ended");
-    openBadge.hidden = !state.open_internet;
     take.textContent = mine ? "Give back" : "Take control";
     take.hidden = !held;
     releaseButton.hidden = !held;
