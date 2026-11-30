@@ -28,6 +28,7 @@ mod security;
 mod servers;
 mod stats;
 mod vaultfiles;
+mod wallets;
 mod whatsapp;
 
 pub use binding::IpBind;
@@ -534,6 +535,7 @@ fn needs_fresh(method: &axum::http::Method, pattern: &str) -> bool {
         .iter()
         .chain(databases::FRESH_ROUTES)
         .chain(whatsapp::FRESH_ROUTES)
+        .chain(wallets::FRESH_ROUTES)
         .any(|(m, path)| *m == method && *path == pattern)
 }
 
@@ -556,6 +558,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
         .chain(browser::ROUTES)
         .chain(databases::ROUTES)
         .chain(whatsapp::ROUTES)
+        .chain(wallets::ROUTES)
         .find(|(m, path, _)| *m == method && *path == pattern)
         .map(|(_, _, access)| *access)
 }
@@ -1229,6 +1232,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .merge(browser::routes())
         .merge(databases::routes())
         .merge(whatsapp::routes())
+        .merge(wallets::routes())
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(admin.clone(), guard))
         // Before the guard: a cross-site write is refused whoever sent it.
@@ -1266,6 +1270,7 @@ fn build_id() -> String {
     (browser::SCRIPT, browser::FLOATWIN).hash(&mut hasher);
     databases::SCRIPT.hash(&mut hasher);
     whatsapp::SCRIPT.hash(&mut hasher);
+    wallets::SCRIPT.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
@@ -3901,9 +3906,22 @@ async fn integrations(State(admin): State<Arc<Admin>>) -> Response {
                 (agent.clone(), serde_json::Value::String(level))
             })
             .collect();
+        // The wallets column: off or full per agent, off by default for
+        // every agent.
+        let wallet_levels: serde_json::Map<String, serde_json::Value> = agents
+            .iter()
+            .map(|agent| {
+                let level = state
+                    .db
+                    .ops_level(agent, db::WALLETS_PROVIDER)
+                    .unwrap_or_else(|_| "off".into());
+                (agent.clone(), serde_json::Value::String(level))
+            })
+            .collect();
         Ok(json!({
             "vault_enabled": state.vault.is_some(),
             "browser_levels": browser_levels,
+            "wallet_levels": wallet_levels,
             "enabled": enabled,
             "leak_scan": leak.scan,
             "allow_public_repos": leak.allow_public,
@@ -4444,6 +4462,12 @@ async fn save_permission(
         .eq_ignore_ascii_case(db::BROWSER_PROVIDER)
     {
         db::BROWSER_PROVIDER
+    } else if form
+        .provider
+        .trim()
+        .eq_ignore_ascii_case(db::WALLETS_PROVIDER)
+    {
+        db::WALLETS_PROVIDER
     } else {
         match ops::Provider::find(&form.provider) {
             Some(provider) => provider.id,
@@ -4458,6 +4482,17 @@ async fn save_permission(
         }
         // Giving an agent the browser needs a recent sign-in, like the
         // allowlist (FRESH_ROUTES).
+        if level == "full"
+            && let Err(refusal) = admin.require_fresh(&headers)
+        {
+            return refusal.into_response();
+        }
+    } else if provider == db::WALLETS_PROVIDER {
+        // Wallets know off and full; letting an agent sign needs a recent
+        // sign-in.
+        if !["off", "full"].contains(&level.as_str()) {
+            return bad_request("the wallets level must be one of: off, full");
+        }
         if level == "full"
             && let Err(refusal) = admin.require_fresh(&headers)
         {
@@ -9979,6 +10014,87 @@ mod tests {
         assert_eq!(body["connection"]["has_password"], false);
     }
 
+    /// Wallets: a key goes in (import) and out (export) only with a fresh
+    /// sign-in, deleting needs one and the typed name, export needs every
+    /// permission and is never cached, and no list or log carries a key.
+    #[tokio::test]
+    async fn wallet_keys_need_a_fresh_sign_in_and_never_leak() {
+        let (base, admin) = serve().await;
+        let hardhat = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"; // lore:allow-secret (fake test value)
+        sign_in(&admin, "admin-w", SignedIn::builtin_admin());
+        // Creating needs no fresh sign-in; the answer has no key.
+        let response = send_as(reqwest::Method::POST, &base, "/admin/api/wallets", "admin-w", json!({"name": "base hot", "chain": "evm"})).await;
+        assert_eq!(response.status(), 200);
+        let created: serde_json::Value = response.json().await.unwrap();
+        let sol = send_as(reqwest::Method::POST, &base, "/admin/api/wallets", "admin-w", json!({"name": "sol", "chain": "solana"})).await;
+        assert_eq!(sol.status(), 200);
+        // A stale session may not import, export or delete, nor switch
+        // agents' signing on.
+        make_stale(&admin, "admin-w");
+        let id = created["wallet"]["id"].as_i64().unwrap();
+        for (method, path, body) in [
+            (reqwest::Method::POST, "/admin/api/wallets/import".to_string(), json!({"name": "hh", "chain": "evm", "secret": hardhat})),
+            (reqwest::Method::POST, format!("/admin/api/wallets/{id}/export"), json!({})),
+            (reqwest::Method::DELETE, format!("/admin/api/wallets/{id}"), json!({"confirm_name": "base hot"})),
+            (reqwest::Method::PUT, "/admin/api/wallets/enabled".to_string(), json!({"enabled": true})),
+        ] {
+            let response = send_as(method.clone(), &base, &path, "admin-w", body).await;
+            assert_eq!(response.status(), 403, "{method} {path}");
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(body["reauth"], true, "{method} {path}");
+        }
+        // Switching off needs none.
+        let off = send_as(reqwest::Method::PUT, &base, "/admin/api/wallets/enabled", "admin-w", json!({"enabled": false})).await;
+        assert_eq!(off.status(), 200);
+        // Fresh again: import, export (no-store), rename, delete.
+        sign_in(&admin, "admin-w", SignedIn::builtin_admin());
+        let imported = send_as(reqwest::Method::POST, &base, "/admin/api/wallets/import", "admin-w", json!({"name": "hh", "chain": "evm", "secret": hardhat})).await;
+        assert_eq!(imported.status(), 200);
+        let imported: serde_json::Value = imported.json().await.unwrap();
+        assert_eq!(imported["wallet"]["address"], "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266");
+        assert!(!imported.to_string().contains(&hardhat[2..]));
+        // The same key twice is refused; a bad key's error does not echo it.
+        let again = send_as(reqwest::Method::POST, &base, "/admin/api/wallets/import", "admin-w", json!({"name": "hh2", "chain": "evm", "secret": hardhat})).await;
+        assert_eq!(again.status(), 409);
+        let bad = send_as(reqwest::Method::POST, &base, "/admin/api/wallets/import", "admin-w", json!({"name": "x", "chain": "evm", "secret": "0x1234deadbeef"})).await; // lore:allow-secret (fake test value)
+        assert_eq!(bad.status(), 400);
+        assert!(!bad.text().await.unwrap().contains("1234deadbeef"));
+        let hh = imported["wallet"]["id"].as_i64().unwrap();
+        let export = send_as(reqwest::Method::POST, &base, &format!("/admin/api/wallets/{hh}/export"), "admin-w", json!({})).await;
+        assert_eq!(export.status(), 200);
+        assert!(export.headers()[header::CACHE_CONTROL].to_str().unwrap().contains("no-store"));
+        let export: serde_json::Value = export.json().await.unwrap();
+        assert_eq!(export["forms"][0]["key"], hardhat);
+        // A user with integrations but not every permission may not export.
+        stored_user(&admin, "ops", &["integrations"], "ops-token");
+        let refused = send_as(reqwest::Method::POST, &base, &format!("/admin/api/wallets/{hh}/export"), "ops-token", json!({})).await;
+        assert_eq!(refused.status(), 403);
+        // Renamed, agents find it by the new name.
+        let renamed = send_as(reqwest::Method::PUT, &base, &format!("/admin/api/wallets/{hh}"), "admin-w", json!({"name": "Treasury"})).await;
+        assert_eq!(renamed.status(), 200);
+        assert_eq!(admin.db.wallet_by_reference("treasury").unwrap().unwrap().info.id, hh);
+        // The list and the log never carry a key.
+        let list = send_as(reqwest::Method::GET, &base, "/admin/api/wallets", "admin-w", json!({})).await.text().await.unwrap();
+        let log = send_as(reqwest::Method::GET, &base, "/admin/api/wallets/events", "admin-w", json!({})).await.text().await.unwrap();
+        for text in [&list, &log] {
+            assert!(!text.contains(&hardhat[2..]), "{text}");
+            assert!(!text.contains("secret"), "{text}");
+        }
+        assert!(log.contains("\"export\""));
+        // Deleting needs the exact name.
+        let wrong = send_as(reqwest::Method::DELETE, &base, &format!("/admin/api/wallets/{hh}"), "admin-w", json!({"confirm_name": "treasury"})).await;
+        assert_eq!(wrong.status(), 400);
+        let gone = send_as(reqwest::Method::DELETE, &base, &format!("/admin/api/wallets/{hh}"), "admin-w", json!({"confirm_name": "Treasury"})).await;
+        assert_eq!(gone.status(), 200);
+        assert!(admin.db.wallet(hh).unwrap().is_none());
+        // A wallets level of full needs a fresh sign-in too; off does not.
+        make_stale(&admin, "admin-w");
+        let level = send_as(reqwest::Method::PUT, &base, "/admin/api/integrations/permissions", "admin-w", json!({"agent": "codex", "provider": "wallets", "level": "full"})).await;
+        assert_eq!(level.status(), 403);
+        let level = send_as(reqwest::Method::PUT, &base, "/admin/api/integrations/permissions", "admin-w", json!({"agent": "codex", "provider": "wallets", "level": "off"})).await;
+        assert_eq!(level.status(), 200);
+    }
+
     #[tokio::test]
     async fn every_fresh_route_asks_to_confirm_and_reauth_makes_it_fresh() {
         let (base, admin) = serve().await;
@@ -9992,6 +10108,7 @@ mod tests {
             .iter()
             .chain(databases::FRESH_ROUTES)
             .chain(whatsapp::FRESH_ROUTES)
+            .chain(wallets::FRESH_ROUTES)
         {
             let path = path.replace("{id}", "1").replace("{name}", "viewer");
             let response = send_as(

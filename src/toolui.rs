@@ -347,6 +347,26 @@ pub const STATUS: &[Status] = &[
         en: ("Running a database query…", "Query run"),
     },
     Status {
+        tool: "wallets",
+        tr: ("Cüzdanlar listeleniyor…", "Cüzdanlar listelendi"),
+        en: ("Listing wallets…", "Wallets listed"),
+    },
+    Status {
+        tool: "wallet_sign",
+        tr: ("Cüzdanla imzalanıyor…", "İmzalandı"),
+        en: ("Signing with a wallet…", "Signed"),
+    },
+    Status {
+        tool: "wallet_balance",
+        tr: ("Cüzdan bakiyesi okunuyor…", "Bakiye okundu"),
+        en: ("Reading a wallet's balance…", "Balance read"),
+    },
+    Status {
+        tool: "wallet_nonce",
+        tr: ("Cüzdanın nonce değeri okunuyor…", "Nonce okundu"),
+        en: ("Reading a wallet's nonce…", "Nonce read"),
+    },
+    Status {
         tool: "vault_files",
         tr: ("Kasa dosyaları listeleniyor…", "Kasa dosyaları listelendi"),
         en: ("Listing vault files…", "Vault files listed"),

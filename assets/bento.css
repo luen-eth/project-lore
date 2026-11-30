@@ -970,7 +970,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 /* Files page: the add-file form opens above the file manager. */
 #files.as-page #files-browse { display: grid; gap: 12px; }
 #files.as-page #file-form { max-width: 720px; }
-#files.as-page .board-scroll, #vault.as-page .board-scroll { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
+#files.as-page .board-scroll, #vault.as-page .board-scroll, #wallets.as-page .board-scroll { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
 #files.as-page #files-browse { flex: 1; min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
 
 /* The memory graph floats in the space between the cards, part of the

@@ -81,6 +81,16 @@ bson = { version = "3", features = ["serde", "serde_json-1"] }
 bytes = "1"
 md5 = "0.8"
 
+# Wallets (src/wallets*): lore keeps EVM and Solana keys and signs for the
+# agents, offline. secp256k1 ECDSA with recoverable signatures (k256, on the
+# ecdsa/elliptic-curve releases already in the tree), Keccak-256 (sha3,
+# already built), Ed25519 (ed25519-dalek, already built through ssh-key),
+# and base58 for Solana addresses, keys and signatures.
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+sha3 = "0.12"
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+bs58 = "0.5"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

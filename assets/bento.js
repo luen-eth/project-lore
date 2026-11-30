@@ -410,11 +410,19 @@
     };
     TAB_OF.vault = "more";
   }
+  if ($("wallets-toggle")) {
+    DESTINATIONS.wallets = {
+      shown: () => !$("wallets").hidden,
+      open: () => $("wallets-toggle").click(),
+      close: () => window.closeWalletsPanel(),
+    };
+    TAB_OF.wallets = "more";
+  }
   DESTINATIONS.notes = { shown: () => !$("notes").hidden, open: () => $("notes-toggle").click(), close: () => window.closeNotes() };
   DESTINATIONS.todo = { shown: () => !$("todo").hidden, open: () => $("todo-toggle").click(), close: () => window.closeTodo() };
   TAB_OF.notes = "more";
   TAB_OF.todo = "more";
-  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", notes: "notes", todo: "todo", vaults: "vault" };
+  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", notes: "notes", todo: "todo", vaults: "vault", wallets: "wallets" };
   function openView(name) {
     closeMenus();
     const destination = VIEW_DESTINATION[name] || "graph";
@@ -432,6 +440,7 @@
     if (shown("notes")) return "notes";
     if (shown("todo")) return "todo";
     if (shown("vault")) return "vaults";
+    if (shown("wallets")) return "wallets";
     if (shown("memories")) return "memories";
     if (shown("graphview")) return "graph";
     if (shown("side")) return "projects";
@@ -453,13 +462,13 @@
   $("graph-full").addEventListener("click", () => openView(currentView() === "graph" ? "overview" : "graph"));
   {
     const watch = new MutationObserver(syncNav);
-    for (const node of [$("side"), $("board"), $("files"), $("notes"), $("todo"), $("vault"), memoriesView].filter(Boolean)) {
+    for (const node of [$("side"), $("board"), $("files"), $("notes"), $("todo"), $("vault"), $("wallets"), memoriesView].filter(Boolean)) {
       watch.observe(node, { attributes: true, attributeFilter: ["hidden", "class"] });
     }
   }
   // Notes, To-do and Vaults tabs only when their section is offered to
   // this user (the Settings menu's own toggles decide).
-  for (const [view, id] of [["vaults", "vault-toggle"], ["notes", "notes-toggle"], ["todo", "todo-toggle"]]) {
+  for (const [view, id] of [["vaults", "vault-toggle"], ["wallets", "wallets-toggle"], ["notes", "notes-toggle"], ["todo", "todo-toggle"]]) {
     const pill = document.querySelector(`#nav [data-view="${view}"]`);
     const toggle = $(id);
     const sync = () => { pill.hidden = !toggle || toggle.hidden; };
@@ -476,7 +485,7 @@
   scrim.hidden = true;
   app.append(scrim);
   // Files and the file vault are pages, like Memories: no scrim, no ×.
-  for (const id of ["files", "notes", "todo", "vault"]) if ($(id)) $(id).classList.add("as-page");
+  for (const id of ["files", "notes", "todo", "vault", "wallets"]) if ($(id)) $(id).classList.add("as-page");
   const POPUPS = "#app > .board:not(.as-page), #app > .profile, #app > .backup";
   function syncScrim() {
     const hide = isPhone() || ![...document.querySelectorAll(POPUPS)].some((node) => !node.hidden);
@@ -505,7 +514,7 @@
   scrim.addEventListener("click", closePopups);
   function closePopups() {
     for (const name of ["closeBoard", "closeFiles", "closeIntegrations", "closeUsers", "closeAgentsPanel", "closeNotes", "closeTodo",
-      "closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeSearchModelPanel"]) {
+      "closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeWalletsPanel", "closeSearchModelPanel"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* the next one */ }
     }
     for (const name of ["backup", "profile"]) {
@@ -695,7 +704,7 @@
     for (const [name, destination] of Object.entries(DESTINATIONS)) {
       if (name !== "searchmodel" && destination.shown()) destination.close();
     }
-    for (const name of ["closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeNotes", "closeTodo"]) {
+    for (const name of ["closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeWalletsPanel", "closeNotes", "closeTodo"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* the next one */ }
     }
     searchPanel.hidden = false;

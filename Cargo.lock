@@ -492,6 +492,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bs58"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4"
+dependencies = [
+ "tinyvec",
+]
+
+[[package]]
 name = "bson"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2274,6 +2283,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "k256"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93f50113171a713f4a4231ef82eb26703607139b35dcb56241f0ceab2ae1f7d8"
+dependencies = [
+ "cpubits",
+ "ecdsa",
+ "elliptic-curve",
+ "primeorder",
+ "sha2 0.11.2",
+ "wnaf",
+]
+
+[[package]]
 name = "keccak"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3414,16 +3437,19 @@ dependencies = [
  "async-imap",
  "axum",
  "base64 0.22.1",
+ "bs58",
  "bson",
  "bytes",
  "chacha20poly1305",
  "ciborium",
  "data-encoding",
+ "ed25519-dalek",
  "fastembed",
  "flate2",
  "futures-util",
  "getrandom 0.3.4",
  "hf-hub",
+ "k256",
  "libc",
  "mail-parser",
  "md5",
@@ -3441,6 +3467,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sha3",
  "subtle",
  "tokio",
  "tokio-postgres",

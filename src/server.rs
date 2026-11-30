@@ -31,6 +31,14 @@ mod accounts;
 mod browsertools;
 #[path = "dbtools.rs"]
 mod dbtools;
+#[path = "wallettools.rs"]
+mod wallettools;
+
+/// The wallet tools, for the run-scope test.
+#[cfg(test)]
+pub(crate) fn wallet_tools_for_tests() -> &'static [&'static str] {
+    wallettools::WALLET_TOOLS
+}
 #[path = "repotools.rs"]
 mod repotools;
 #[path = "servertools.rs"]
@@ -182,6 +190,8 @@ pub struct Lore {
     db_vault: std::sync::Arc<crate::databases::DatabaseVault>,
     /// The WhatsApp bridge and DeepSeek command assistant.
     whatsapp: Option<std::sync::Arc<crate::whatsapp::WhatsappHub>>,
+    /// Wallets: the chain registry, the guarded RPC side, the nonce locks.
+    wallet_hub: std::sync::Arc<crate::wallets::WalletHub>,
 }
 
 /// The tools that exist only with built-in agents.
@@ -890,7 +900,15 @@ impl Lore {
             browser: None,
             db_vault: Default::default(),
             whatsapp: None,
+            wallet_hub: Default::default(),
         }
+    }
+
+    /// Wallets' shared parts: where the chain registry is kept, the RPC
+    /// address rule and the nonce locks.
+    pub fn with_wallets(mut self, hub: std::sync::Arc<crate::wallets::WalletHub>) -> Self {
+        self.wallet_hub = hub;
+        self
     }
 
     /// Shares the agent browser with the admin page.
@@ -4120,6 +4138,62 @@ impl Lore {
     }
 
     #[tool(
+        title = "List wallets",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
+        meta = crate::toolui::meta("wallets"),
+        description = "List the wallets you may sign with through lore (EVM and Solana): id, name, chain and address. lore keeps the keys: you get signatures and signed transactions from `wallet_sign`, never a key. Open only when the owner switched wallets on and gave you access."
+    )]
+    async fn wallets(
+        &self,
+        Parameters(args): Parameters<wallettools::WalletsArgs>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        self.wallets_tool(&parts, args).await
+    }
+
+    #[tool(
+        title = "Sign with a wallet",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false),
+        meta = crate::toolui::meta("wallet_sign"),
+        description = "Sign with one of the owner's wallets (see `wallets`); lore answers the signature or the signed transaction and never the key. `kind`: `evm_transaction` (chain_id or chain, nonce (optional: lore fills it in from the chain's pending count and its own record), to, value in wei, data, gas, and EIP-1559 max_fee_per_gas + max_priority_fee_per_gas, or type 0 with gas_price; answers raw_transaction, tx_hash and from), `evm_message` (EIP-191 personal_sign of `message`, utf8 or hex), `evm_typed_data` (EIP-712 `typed_data` {types, primaryType, domain, message}), `solana_transaction` (base64 legacy or v0 `transaction`; the wallet must be a required signer; answers the base64 transaction with its signature added), `solana_message` (`message`, utf8 or base64). lore does NOT broadcast: send the result with your own RPC access (eth_sendRawTransaction, sendTransaction). Every signature is logged for the owner."
+    )]
+    async fn wallet_sign(
+        &self,
+        Parameters(args): Parameters<wallettools::WalletSignArgs>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        self.wallet_sign_tool(&parts, args).await
+    }
+
+    #[tool(
+        title = "Read a wallet's balance",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = true),
+        meta = crate::toolui::meta("wallet_balance"),
+        description = "Read the native balance of one of the owner's wallets. EVM: name the network with `chain_id` or `chain` (a chainlist name or short name, e.g. eth, base, arb1); lore finds its public HTTPS RPC endpoints in the chainlist registry and answers wei, the formatted amount, the symbol and the RPC host. Solana: `cluster` mainnet-beta (default), devnet or testnet; answers lamports and SOL. `rpc_url` (https) asks another endpoint. Logged for the owner."
+    )]
+    async fn wallet_balance(
+        &self,
+        Parameters(args): Parameters<wallettools::WalletBalanceArgs>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        self.wallet_balance_tool(&parts, args).await
+    }
+
+    #[tool(
+        title = "Read a wallet's nonce",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = true),
+        meta = crate::toolui::meta("wallet_nonce"),
+        description = "For an EVM wallet on one chain (`chain_id` or `chain`, or `rpc_url` with chain_id): the chain's latest and pending transaction counts, the last nonce lore signed for it (with when and the tx hash), and the next nonce `wallet_sign` would use. Logged for the owner."
+    )]
+    async fn wallet_nonce(
+        &self,
+        Parameters(args): Parameters<wallettools::WalletNonceArgs>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        self.wallet_nonce_tool(&parts, args).await
+    }
+
+    #[tool(
         title = "List vault files",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
         meta = crate::toolui::meta("vault_files"),
@@ -5022,7 +5096,14 @@ impl Lore {
         let services = self.usable_services(actor, feed_agent)?;
         let servers = self.servers_briefing(actor, feed_agent)?;
         let databases = self.databases_briefing(actor, feed_agent)?;
-        let browser_line = self.browser_briefing(actor, feed_agent)?;
+        let mut browser_line = self.browser_briefing(actor, feed_agent)?;
+        let wallet_line = self.wallet_briefing(actor, feed_agent)?;
+        if !wallet_line.is_empty() {
+            if !browser_line.is_empty() {
+                browser_line.push_str("\n\n");
+            }
+            browser_line.push_str(&wallet_line);
+        }
         // This lore's built-in agents, for an agent that is not one itself.
         let assistants = match &self.assist {
             Some(runner) if !runner.is_builtin(actor) && !runner.is_builtin(feed_agent) => {
@@ -5298,6 +5379,37 @@ impl Lore {
             it, and type nothing into a page you would not publish."
                 .to_string(),
         )
+    }
+
+    /// The briefing's wallets line: said only while this agent may sign
+    /// (the vault, both switches and its level), naming the open wallets.
+    fn wallet_briefing(&self, token_agent: &str, agent: &str) -> Result<String, String> {
+        if self.vault.is_none()
+            || !self.db.wallets_enabled().map_err(internal)?
+            || !self.db.ops_enabled().map_err(internal)?
+            || ops::effective_level(&self.db, token_agent, agent, crate::db::WALLETS_PROVIDER)
+                .map_err(internal)?
+                != "full"
+        {
+            return Ok(String::new());
+        }
+        let wallets: Vec<String> = self
+            .db
+            .wallets()
+            .map_err(internal)?
+            .into_iter()
+            .filter(|w| w.enabled)
+            .map(|w| format!("{} ({} {})", w.name, w.chain, w.address))
+            .collect();
+        if wallets.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(format!(
+            "Wallets you may sign with through lore: {}. `wallet_sign` answers signatures and \
+             signed transactions (never a key); lore does not broadcast. `wallet_balance` and \
+             `wallet_nonce` read the chain. Every use is logged for the owner.",
+            wallets.join(", ")
+        ))
     }
 
     fn usable_services(&self, token_agent: &str, agent: &str) -> Result<String, String> {
@@ -9843,6 +9955,9 @@ mod tests {
                 "todos",
                 "vault_file_get",
                 "vault_files",
+                "wallet_balance",
+                "wallet_nonce",
+                "wallets",
                 "whatsapp_messages",
             ])
         );
@@ -9867,6 +9982,7 @@ mod tests {
                 "repo_commit",
                 "server_upload",
                 "ssh",
+                "wallet_sign",
                 "whatsapp_send",
                 "whatsapp_send_file",
             ])
@@ -9897,6 +10013,8 @@ mod tests {
                 "server_download",
                 "server_upload",
                 "ssh",
+                "wallet_balance",
+                "wallet_nonce",
                 "whatsapp_send",
                 "whatsapp_send_file",
             ])

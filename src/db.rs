@@ -29,6 +29,8 @@ mod databases;
 pub use databases::*;
 mod whatsapp;
 pub use whatsapp::*;
+mod wallets;
+pub use wallets::*;
 
 pub const KINDS: &[&str] = &["update", "decision", "bug", "note", "todo"];
 
@@ -405,8 +407,10 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// (`db_connections`, `db_access`, `db_queries`, see `db/databases.rs`). 14: `entries.embedding_next` and
 /// `files.embedding_next`, the vectors of the model a runtime switch moves
 /// to (NULL outside a switch; see `EMBEDDING_SWITCH_SCHEMA_VERSION`); an
+/// older binary ignores them. 15: WhatsApp (`db/whatsapp.rs`). 16: wallets
+/// (`wallets`, `wallet_events`, `wallet_nonces`, see `db/wallets.rs`); an
 /// older binary ignores them.
-pub const SCHEMA_VERSION: i64 = WHATSAPP_SCHEMA_VERSION;
+pub const SCHEMA_VERSION: i64 = WALLETS_SCHEMA_VERSION;
 
 /// The schema version that adds the embedding switch's columns.
 pub const EMBEDDING_SWITCH_SCHEMA_VERSION: i64 = 14;
@@ -414,6 +418,7 @@ pub const EMBEDDING_SWITCH_SCHEMA_VERSION: i64 = 14;
 // The newest schema step is the one `SCHEMA_VERSION` names.
 const _: () = assert!(DATABASES_SCHEMA_VERSION < EMBEDDING_SWITCH_SCHEMA_VERSION);
 const _: () = assert!(EMBEDDING_SWITCH_SCHEMA_VERSION < WHATSAPP_SCHEMA_VERSION);
+const _: () = assert!(WHATSAPP_SCHEMA_VERSION < WALLETS_SCHEMA_VERSION);
 
 /// The embedding switch's columns: the next model's vectors while a switch
 /// runs. Added whenever missing, whatever version the database records
@@ -4273,6 +4278,14 @@ impl Db {
                 |row| row.get(0),
             )
             .optional()?;
+        if provider == WALLETS_PROVIDER {
+            // Wallets know off and full; without a row every agent, a
+            // built-in one too, is off: the owner turns each one on.
+            return Ok(match level.as_deref() {
+                Some("full") => "full".into(),
+                _ => "off".into(),
+            });
+        }
         if provider == BROWSER_PROVIDER {
             // The browser knows off and full; without a row a built-in
             // agent has it and every other agent has not.
@@ -4309,7 +4322,7 @@ impl Db {
             anyhow::bail!("level must be one of: {}", OPS_LEVELS.join(", "));
         }
         let conn = self.lock();
-        if provider == BROWSER_PROVIDER {
+        if provider == BROWSER_PROVIDER || provider == WALLETS_PROVIDER {
             // The default depends on the agent, so the level is always
             // stored; `read` means off.
             if level == "read" {
@@ -5249,6 +5262,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(browser::SCHEMA)?;
     databases::migrate(conn)?;
     whatsapp::migrate(conn)?;
+    wallets::migrate(conn)?;
     add_missing_columns(conn)?;
     add_columns(conn, EMBEDDING_SWITCH_COLUMNS)?;
     migrate_fts(conn)?;
@@ -5919,12 +5933,16 @@ fn normalize_file_project(project: &str) -> Result<String> {
 /// HTTP path can never pick up the mailbox's row.
 fn normalize_level_provider(provider: &str) -> Result<String> {
     let provider = provider.trim().to_lowercase();
-    if provider == MAIL_PROVIDER || provider == BROWSER_PROVIDER || provider == WHATSAPP_PROVIDER {
+    if provider == MAIL_PROVIDER
+        || provider == BROWSER_PROVIDER
+        || provider == WHATSAPP_PROVIDER
+        || provider == WALLETS_PROVIDER
+    {
         Ok(provider)
     } else {
         normalize_provider(&provider).map_err(|_| {
             anyhow::anyhow!(
-                "provider must be one of: {}, {MAIL_PROVIDER}, {BROWSER_PROVIDER}, {WHATSAPP_PROVIDER}",
+                "provider must be one of: {}, {MAIL_PROVIDER}, {BROWSER_PROVIDER}, {WHATSAPP_PROVIDER}, {WALLETS_PROVIDER}",
                 PROVIDERS.join(", ")
             )
         })
@@ -7451,7 +7469,7 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
-        assert_eq!(SCHEMA_VERSION, WHATSAPP_SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, WALLETS_SCHEMA_VERSION);
     }
 
     #[test]

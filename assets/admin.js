@@ -5500,6 +5500,9 @@ function renderPermissions(admin) {
   // The agent browser: off or full; on by default for built-in agents.
   const browserLevels = data.browser_levels || null;
   if (browserLevels) head.append(el("th", "", "browser"));
+  // Wallets: off or full; off by default for every agent.
+  const walletLevels = data.wallet_levels || null;
+  if (walletLevels) head.append(el("th", "", "wallets"));
   table.append(head);
   for (const agent of data.agents) {
     const row = el("tr");
@@ -5544,6 +5547,24 @@ function renderPermissions(admin) {
       }
       row.append(cell);
     }
+    if (walletLevels) {
+      const cell = el("td");
+      const level = walletLevels[agent] === "full" ? "full" : "off";
+      if (admin) {
+        const select = el("select");
+        fillSelect(select, LEVELS.filter(([value]) => value === "off" || value === "full"));
+        select.value = level;
+        select.dataset.level = level;
+        select.dataset.agent = agent;
+        select.dataset.provider = "wallets";
+        select.setAttribute("aria-label", `${agent} on wallets (signing)`);
+        select.addEventListener("change", () => savePermission(select));
+        cell.append(select);
+      } else {
+        cell.append(el("span", "pill level-" + level, level));
+      }
+      row.append(cell);
+    }
     table.append(row);
   }
   box.append(table);
@@ -5556,12 +5577,8 @@ async function savePermission(select) {
     level: select.value,
   };
   try {
-    const response = await api("/admin/api/integrations/permissions", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const result = await response.json().catch(() => ({}));
+    // Giving the browser or wallets needs a recent sign-in: sendFresh asks.
+    const { response, body: result } = await sendFresh("/admin/api/integrations/permissions", payload, "PUT");
     if (!response.ok) {
       // The select shows what is stored, not what was refused.
       select.value = select.dataset.level;

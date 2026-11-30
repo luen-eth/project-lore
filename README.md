@@ -113,6 +113,8 @@ Queries take a few tens of milliseconds because everything happens in one proces
 | `server_upload`, `server_download` | Copy a file from the vault to a server, or from a server into the vault |
 | `vault_files`, `vault_file_get` | The files of the file vault you may read, and one of them (inline, or an authenticated download URL; see [The file vault](#the-file-vault)) |
 | `vault_file_save`, `vault_file_upload_url` | Save a file to the vault permanently: small content directly, larger files through a one-time upload URL |
+| `wallets`, `wallet_sign` | The wallets you may sign with, and one signature: an EVM transaction, an EIP-191 message, EIP-712 typed data, a Solana transaction or message; never a key, and lore does not broadcast (see [Wallets](#wallets-signing-through-lore)) |
+| `wallet_balance`, `wallet_nonce` | A wallet's native balance (EVM chains through chainlist, Solana clusters), and an EVM wallet's nonces (the chain's and lore's record) |
 | `assistants`, `delegate`, `ask` | Only with built-in agents: see them, hand one a task, or ask one a question (see [Asking a built-in agent for help](#asking-a-built-in-agent-for-help)) |
 
 **The WhatsApp assistant.** With WhatsApp linked in the admin page, messages
@@ -1257,6 +1259,134 @@ SHA-2 exchange), but queries and results travel unencrypted, so use it only on a
 private network such as `dokploy-network`. Also not supported: MongoDB `mongodb+srv` names and replica-set discovery
 (lore talks to the one host given), Redis Cluster.
 
+## Wallets: signing through lore
+
+Lore can keep EVM and Solana wallets for the owner and **sign for the agents**. An
+agent asks for a signature (a transaction, a message, typed data) and gets the
+signature or the signed transaction back; **it never sees a key**. Lore does not
+broadcast: the agent sends what lore signed through its own RPC access
+(`eth_sendRawTransaction`, Solana's `sendTransaction`). Signing is offline, in
+pure Rust (secp256k1 with `k256`, Keccak-256 with `sha3`, Ed25519 with
+`ed25519-dalek`, RLP written in lore); no external program runs.
+
+Agents use four tools:
+
+- `wallets` — the wallets the caller may use: id, name, chain (`evm` or
+  `solana`) and address. Never a key.
+- `wallet_sign` — `wallet` (its name, id or address) and `kind`:
+  - `evm_transaction`: `chain_id` (or `chain`, a chainlist name or short name such
+    as `base`), `nonce` (optional, see below), `to` (leave out to create a
+    contract), `value` (wei, decimal or `0x` hex), `data` (`0x` hex), `gas` (the gas
+    limit), and either EIP-1559 `max_fee_per_gas` + `max_priority_fee_per_gas`
+    (+ optional `access_list`) — type 2, the default — or `type: 0` with
+    `gas_price` (legacy, EIP-155 replay protection). camelCase names (`chainId`,
+    `maxFeePerGas`, …) work too. Answers `raw_transaction`, `tx_hash`, `from`, the
+    `nonce` used and where it came from.
+  - `evm_message`: EIP-191 `personal_sign` of `message` (`encoding` `utf8`, the
+    default, or `hex`); answers the 65-byte signature (r ‖ s ‖ v, v 27/28).
+  - `evm_typed_data`: EIP-712 `typed_data` (`{types, primaryType, domain,
+    message}`, as `eth_signTypedData_v4` takes it, an object or a string); nested
+    structs, arrays, `bytes`, `bytesN`, `string`, `bool`, `address`, `uintN` and
+    `intN`. A missing field is an error, never a silent zero.
+  - `solana_transaction`: a base64 `transaction`, legacy or v0, as
+    `serialize({requireAllSignatures: false})` / `VersionedTransaction.serialize()`
+    write it. Lore parses the whole message first, refuses it unless the wallet is
+    one of its required signers, signs the message and puts the signature in the
+    wallet's slot; answers the base64 transaction, the signature (base58) and
+    `fully_signed`.
+  - `solana_message`: `message` (`encoding` `utf8` or `base64`); answers a base58
+    signature. Bytes that parse as a transaction message are refused here (sign
+    them as `solana_transaction`, which shows and logs what is signed).
+- `wallet_balance` — the native balance. EVM: `chain_id` or `chain`; lore finds the
+  network in the [chainlist](https://chainlist.org) registry
+  (`https://chainid.network/chains.json`, read at most once a day, its last good
+  copy kept in `LORE_DATA_DIR/wallets/chains.json`), takes its public HTTPS RPC
+  endpoints (never one with an API-key template `${…}`, `http` or `wss`), calls
+  `eth_getBalance(address, "latest")` on up to four in turn and answers `wei`, the
+  amount formatted with the chain's decimals, the symbol, the chain and the RPC host
+  used. Solana: `cluster` `mainnet-beta` (default), `devnet` or `testnet` (the
+  official `api.*.solana.com` endpoints), `getBalance`, answered in lamports and
+  SOL. `rpc_url` (https) asks another endpoint, for a chain chainlist lacks.
+- `wallet_nonce` — for an EVM wallet on one chain: the chain's `latest` and
+  `pending` transaction counts (when an RPC answers), the last nonce lore signed
+  (when, and the tx hash) and the `next_nonce` `wallet_sign` would use.
+
+**Nonces.** Lore keeps a nonce record per wallet and chain id (`wallet_nonces`: the
+last nonce it signed, when, and the tx hash). When an EVM transaction leaves `nonce`
+out, lore asks the chain for `eth_getTransactionCount(address, "pending")` (found
+like `wallet_balance` finds it, or through `rpc_url`) and uses the higher of that
+and one past its own last signed nonce, so transactions signed back to back never
+share a nonce even before the first is mined. If no RPC answers it uses one past
+its last (0 when it never signed there) and says so. Choosing, signing and recording
+a nonce happen under one lock per wallet and chain, so two agents signing at once
+get different nonces. An explicit nonce is always used as given; when it is not
+above the last one lore signed, the answer notes that it replaces that transaction
+(nonce, time, hash) — a deliberate speed-up or cancel. The answer always states the
+nonce used.
+
+### Gate and security model
+
+- **Off by default, twice.** The owner's switch *Agents may use wallets* (on the
+  Wallets page) is off on a new install, and each agent's level on `wallets` (the
+  *wallets* column of the Integrations panel: `off` or `full`) is off for every
+  agent, built-in agents included. Turning either on needs a fresh sign-in. The
+  level that counts is the stricter of the token's agent and the agent its session
+  names; for a run another agent asked for, that agent needs the level too.
+- **The order of the checks:** a real session; never a conversation (`ask` is
+  read-only; task runs may sign); in a built-in terminal, its *Services in the
+  terminal* cap (`off` refuses every wallet tool, `read` allows `wallets`,
+  `wallet_balance` and `wallet_nonce` only); `LORE_VAULT_KEY`; the switch and the
+  kill switch *Agents may operate services*; the level. Then the wallet (by name, id
+  or address; a wallet the owner switched off is refused), and only for signing is
+  its key decrypted, for that one signature.
+- **No per-transaction approval.** The owner decided agents may sign what they
+  ask for; everything is logged and visible instead. Give the level only to agents
+  you trust with the funds, and keep in wallets only what they should be able to
+  spend.
+- **Keys.** A key is made from the operating system's random source (or imported by
+  the owner) and stored only encrypted with `LORE_VAULT_KEY` (XChaCha20-Poly1305,
+  bound to the wallet's id, chain and address: a row moved or edited no longer
+  opens, and an opened key must still give the stored address). In memory it is
+  wiped after use (`zeroize`); its `Debug` says `[redacted]`. No tool answer, log
+  line, event, error or JSON backup carries it (the full database backup carries it
+  encrypted). A key leaves lore only through the owner's **export**.
+- **Reading chains is guarded.** `wallet_balance`, `wallet_nonce` and the nonce
+  lookup make outbound HTTPS calls to URLs from the registry or from an agent, so
+  lore resolves each host itself and connects only to public addresses (never
+  loopback, private, link-local, shared, reserved, lore's own addresses or the agent
+  networks), pinned to the addresses it checked, with no redirects, no proxy, a
+  6-second timeout and a 256 KiB cap per answer (32 MiB for the registry). Errors
+  and the log name only the host, never an `rpc_url`'s path or query.
+- **Logging.** Every `wallet_sign` (also refused or failed), balance and nonce query
+  writes a row in `wallet_events`: time, wallet, agent, session, action
+  (`sign_evm_tx`, `sign_evm_message`, `sign_evm_typed_data`, `sign_solana_tx`,
+  `sign_solana_message`, `balance`, `nonce`), network, nonce and tx hash (or
+  signature) for transactions, a short summary (recipient, value, calldata size and
+  selector; the EIP-712 primary type and domain; Solana programs and fee payer) and
+  the outcome. The owner's `create`, `import`, `export`, `rename`, `enable`,
+  `disable` and `delete` are logged there too, and every use goes to the activity
+  feed.
+
+### The Wallets page
+
+**Wallets** in the top bar (next to Vaults) and in the Settings menu, for users with
+the `integrations` permission. It shows the switch with what it means, each wallet
+(name, EVM/Solana badge, address with a copy button, origin, on/off, last uses,
+the last nonce per chain for EVM wallets) and the signing log.
+
+- **New wallet**: a name (what agents use; it can be changed later with **Rename**)
+  and a chain; lore generates the key.
+- **Import a key**: name, chain and the key in a password field, cleared as soon as
+  it is sent; it needs a fresh sign-in. EVM: 64 hex digits, with or without `0x`.
+  Solana: base58 of the 64-byte keypair (Phantom, Solflare), base58 of the 32-byte
+  seed, or the JSON array of 64 numbers of a `solana-keygen` file. The same key
+  twice is refused.
+- **Export key**: needs every permission and a fresh sign-in; the answer is never
+  cached (`Cache-Control: no-store`) and the page shows the key (EVM `0x` hex;
+  Solana base58 and the JSON array) with a copy button until **Hide**.
+- **Delete** removes the key from lore for good (fresh sign-in, and the wallet's name
+  must be typed); the signing log keeps its rows.
+
 ## The admin view
 
 ![The same memory graph in 3D](docs/graph3d.jpg)
@@ -1727,7 +1857,7 @@ Every admin route is mapped to exactly one access level in a table in
 | `PUT`, `DELETE` | `/admin/api/rules/{id}` | `settings` |
 | `PUT`, `DELETE` | `/admin/api/integrations/{provider}` | `integrations` |
 | `POST` | `/admin/api/integrations/{provider}/test` | `integrations` |
-| `PUT` | `/admin/api/integrations/permissions` (fresh when it gives an agent the browser) | `integrations` |
+| `PUT` | `/admin/api/integrations/permissions` (fresh when it gives an agent the browser or wallets) | `integrations` |
 | `PUT` | `/admin/api/integrations/enabled` | `integrations` |
 | `PUT` | `/admin/api/integrations/leakscan` | `integrations` |
 | `GET` | `/admin/servers.js`, `/admin/vaults.css`, `/admin/vaultfiles.js` | nothing |
@@ -1752,6 +1882,12 @@ Every admin route is mapped to exactly one access level in a table in
 | `DELETE` | `/admin/api/browser/allow/{id}` | `agents` |
 | `POST` | `/admin/api/browser/release`, `/stop`, `/open` | `agents` |
 | `GET` | `/admin/api/browser/live` (WebSocket; `Origin` must be the page's own) | `agents` |
+| `GET` | `/admin/wallets.js` | nothing |
+| `GET` | `/admin/api/wallets` (wallets, nonce records, last uses, the switch, the agents' levels; never a key), `/admin/api/wallets/events?wallet=&before=` | `integrations` |
+| `POST` | `/admin/api/wallets` (`{name, chain}`: a new key), `/admin/api/wallets/import` (`{name, chain, secret}`; fresh) | `integrations` |
+| `PUT` | `/admin/api/wallets/{id}` (`{name?, enabled?}`), `/admin/api/wallets/enabled` (`{enabled}`; fresh to turn on) | `integrations` |
+| `DELETE` | `/admin/api/wallets/{id}` (`{confirm_name}`; fresh) | `integrations` |
+| `POST` | `/admin/api/wallets/{id}/export` (fresh; `Cache-Control: no-store`) | every permission |
 | `GET` | `/admin/api/users` | `users` |
 | `POST` | `/admin/api/users` (fresh) | `users` |
 | `PUT` | `/admin/api/users/{id}` (fresh when it sets a password, permissions or the disabled flag) | `users` |

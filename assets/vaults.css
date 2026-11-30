@@ -39,7 +39,7 @@
 .vault-progress progress { width: 100%; }
 .vault-link-url { font: 12px var(--mono); overflow-wrap: anywhere; }
 .vault-link.dead { opacity: 0.55; }
-#servers > p:empty, #vault > p:empty { display: none; }
+#servers > p:empty, #vault > p:empty, #wallets > p:empty { display: none; }
 
 /* The vault as a file manager: usage on top, the manager, and a file's panel on its right. */
 .vault-manager { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; flex: 1; min-height: 0; }
@@ -47,3 +47,24 @@
 .vault-manager > .vault-detail { overflow: auto; max-height: 100%; }
 .vault-uploads { display: grid; gap: 6px; margin: 4px 0 8px; }
 @media (max-width: 1100px) { .vault-manager.with-detail { grid-template-columns: minmax(0, 1fr); } }
+
+/* Wallets (wallets.js): the switch, a wallet's card with its chain badge,
+   address and copy button, the nonce record, and an exported key. */
+.wallet-switch {
+  display: grid; gap: 6px; margin: 4px 0 10px; padding: 10px 12px; border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line);
+}
+.wallet-switch p { margin: 0; }
+.wallet-switch-row { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.wallet-switch-title { font-size: 12px; font-weight: 620; letter-spacing: 0.12em; text-transform: uppercase; }
+.wallet-card h4 { margin: 6px 0 2px; font-size: 11px; font-weight: 620; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.wallet-card.wallet-off { opacity: 0.7; }
+.pill.wallet-evm { color: var(--accent); }
+.pill.wallet-solana { color: var(--violet); }
+.wallet-address { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; }
+.wallet-address code { font-size: 12px; overflow-wrap: anywhere; padding: 4px 8px; border-radius: 8px; background: rgba(0, 0, 0, 0.3); }
+.wallet-nonces, .wallet-recent { margin: 0; padding-left: 16px; display: grid; gap: 2px; }
+.wallet-export { display: grid; gap: 8px; }
+.wallet-export h4 { margin: 0; font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; }
+.wallet-key-row { display: grid; gap: 4px; }
+.wallet-key { user-select: all; color: var(--text); }

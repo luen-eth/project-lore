@@ -204,6 +204,11 @@ const BROWSER_RUN_TOOLS: &[&str] = &[
     "browser_close",
 ];
 
+/// Wallets: in task and delegated runs (the owner gives each agent the
+/// level, off by default), never in a conversation; the tools check the
+/// rest themselves.
+const WALLET_RUN_TOOLS: &[&str] = &["wallets", "wallet_sign", "wallet_balance", "wallet_nonce"];
+
 /// What a conversation may call besides the read tools.
 const CHAT_RUN_TOOLS: &[&str] = &["hello", "bye"];
 
@@ -561,6 +566,9 @@ impl RunScope {
         // The agent browser: previews are what task runs use it for; the
         // tools check the rest themselves.
         if BROWSER_RUN_TOOLS.contains(&tool) {
+            return Ok(());
+        }
+        if WALLET_RUN_TOOLS.contains(&tool) {
             return Ok(());
         }
         if tool == "task_update" {
@@ -1183,6 +1191,21 @@ mod tests {
                 assert!(why.contains("databases"), "{tool}: {why}");
             }
         }
+    }
+
+    #[test]
+    fn task_runs_may_use_wallets_and_conversations_never() {
+        let chat = RunScope {
+            read_only: true,
+            task_id: None,
+            ..scope()
+        };
+        for tool in WALLET_RUN_TOOLS {
+            assert!(scope().check_tool(tool, None).is_ok(), "{tool}");
+            let why = chat.check_tool(tool, None).unwrap_err();
+            assert!(why.contains("may only read"), "{tool}: {why}");
+        }
+        assert_eq!(WALLET_RUN_TOOLS, crate::server::wallet_tools_for_tests());
     }
 
     #[test]

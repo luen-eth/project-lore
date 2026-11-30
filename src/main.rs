@@ -31,6 +31,7 @@ mod toolui;
 mod totp;
 mod users;
 mod vault;
+mod wallets;
 mod webauthn;
 mod whatsapp;
 
@@ -292,10 +293,14 @@ async fn run() -> Result<()> {
         Ok(count) => tracing::warn!(count, "database queries were interrupted by the last stop"),
         Err(error) => tracing::warn!(%error, "marking interrupted database queries failed"),
     }
+    // Wallets: the chain registry's last good copy lives in the data
+    // directory; the RPC address rule gains the agent networks below.
+    let wallet_hub = wallets::WalletHub::shared(Some(data_dir.join("wallets")));
     let lore = lore
         .with_server_vault(server_vault.clone())
         .with_file_vault(file_vault.clone())
-        .with_db_vault(db_vault.clone());
+        .with_db_vault(db_vault.clone())
+        .with_wallets(wallet_hub.clone());
     let admin = match admin_password()? {
         Some(password) => {
             let viewer_password = viewer_password(&password)?;
@@ -414,6 +419,7 @@ async fn run() -> Result<()> {
         }
         server_vault.deny_also(&ranges);
         db_vault.deny_also(&ranges);
+        wallet_hub.rpc.deny_also(&ranges);
     }
     // The database query log, pruned like the command log
     // (LORE_DB_LOG_DAYS; 0, the default, keeps every row).
