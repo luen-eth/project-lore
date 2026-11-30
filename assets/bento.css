@@ -802,6 +802,18 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   .bento { grid-template-rows: minmax(480px, 66fr) minmax(250px, 34fr); }
   .recent-projects li { min-height: 26px; }
 }
+/* A short window (a laptop at 640-860 px of height): the two rows' floors
+   (480 + 250) no longer fit under the top bar, so the page scrolled and the
+   Agents and Clusters cards were cut off at the bottom. Lower floors let
+   both rows share the window; the cards' lists scroll inside them. */
+@media (min-width: 1181px) and (max-height: 860px) {
+  .bento { grid-template-rows: minmax(300px, 64fr) minmax(170px, 36fr); }
+}
+/* Shorter still: no room for Recent projects under the stats, so the
+   heading is not left alone without its list. */
+@media (min-width: 1181px) and (max-height: 690px) {
+  #card-stats .card-sub, #card-stats .recent-projects { display: none; }
+}
 .feed-list { overflow-x: hidden; }
 .feed-list .line > .when { display: none; }
 .feed-list .line > .who { margin-right: 5px; }

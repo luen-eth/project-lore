@@ -7005,9 +7005,29 @@ graph.onHover = (node, x, y) => {
   tip.style.top = Math.min(y + 14, window.innerHeight - box.height - 8) + "px";
 };
 
+/* What the last click on the graph picked (its key): a second click on the
+   same entry, project or agent lets go of it and goes back to the whole
+   view, as the fit button does. */
+let graphPicked = null;
+
+function graphOverview() {
+  if (!graph) return;
+  if (graph.refit) { graph.refit(); return; }
+  graph.touched = false;
+  if (graph.camera) { graph.fit(false); if (graph.invalidate) graph.invalidate(); } else graph.fit();
+}
+
 graph.onSelect = (node) => {
   if (state.decorative) return;
   if (!node) { closeDetail(); return; }
+  if (graphPicked === node.key) {
+    if (node.kind === "hub" && isFilter("project", node.label)) toggleFilter("project", node.label);
+    if (node.kind === "agent" && isFilter("agent", node.name)) toggleFilter("agent", node.name);
+    closeDetail();
+    graphOverview();
+    return;
+  }
+  graphPicked = node.key;
   if (node.kind === "hub") { toggleFilter("project", node.label); return; }
   if (node.kind === "agent") { toggleFilter("agent", node.name); return; }
   openDetail(node);
@@ -7016,7 +7036,14 @@ graph.onSelect = (node) => {
 function closeDetail() {
   $("detail").hidden = true;
   graph.selected = null;
+  graphPicked = null;
 }
+/* However the drawer is closed (its button, Escape, another panel taking
+   its place), the graph lets go of the selection with it: no ring is left
+   on the graph for an entry nobody is looking at. */
+new MutationObserver(() => {
+  if ($("detail").hidden && graph && graph.selected) { graph.selected = null; if (graph.invalidate) graph.invalidate(); }
+}).observe($("detail"), { attributes: true, attributeFilter: ["hidden"] });
 $("detail-close").addEventListener("click", closeDetail);
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
