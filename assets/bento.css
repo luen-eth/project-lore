@@ -1255,3 +1255,6 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 /* Folders with nothing in them (a project without files) stay, but quietly. */
 .fm-node.dim .fm-node-label, .fm-entry.dim { opacity: 0.5; }
 .fm-node.dim .fm-node-label:hover, .fm-entry.dim:hover, .fm-entry.dim.selected { opacity: 0.9; }
+
+/* The Agents menu: a built-in agent's own name beside its display name. */
+.menu-item .menu-tech { margin-left: 6px; font-size: 11px; font-weight: 500; color: var(--muted); letter-spacing: 0; text-transform: none; }

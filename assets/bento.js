@@ -645,7 +645,11 @@
         image.alt = "";
         const text = el("span");
         const running = terminals.running(agent, "cli");
-        text.append(el("strong", "", agent.display_name || agent.name),
+        // The display name, and the agent's own name beside it (what the
+        // tokens, runs and logs call it) when the two differ.
+        const name = el("strong", "", agent.display_name || agent.name);
+        if (agent.display_name && agent.display_name !== agent.name) name.append(el("span", "menu-tech", agent.name));
+        text.append(name,
           el("small", "", !agent.connected ? "not connected" : running ? "terminal running · resume" : agent.signed_in ? "signed in · open terminal" : "not signed in · open terminal"));
         item.append(image, text, icon(ICONS.terminal, 16));
         item.title = agent.name;
