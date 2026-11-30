@@ -232,7 +232,8 @@ RUN set -eu \
     && ln -s /opt/dotnet/dotnet /usr/local/bin/dotnet \
     && mkdir -p /etc/dotnet \
     && echo /opt/dotnet > /etc/dotnet/install_location \
-    && DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 HOME=/tmp/dotnet-home dotnet --info \
+    && mkdir -p /tmp/dotnet-home \
+    && DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 HOME=/tmp/dotnet-home DOTNET_CLI_HOME=/tmp/dotnet-home dotnet --info \
     && rm -rf /tmp/dotnet-home
 
 # MongoDB: the server (mongod, mongos) from MongoDB's release tarball, and
