@@ -138,6 +138,9 @@ h2 {
 a { color: var(--accent); }
 .muted { color: var(--muted); }
 .small-text { font-size: 12px; }
+/* An empty status line takes no room: in a panel's grid it would add an
+   empty row and two gaps above the content. */
+p.small-text[role="status"]:empty { display: none; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap;
