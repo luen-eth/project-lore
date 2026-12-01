@@ -558,7 +558,10 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
   .nav-pill span { display: none; }
   .nav-pill { padding: 0 11px; }
   .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: none; }
-  #bento-left { grid-column: 1 / -1; grid-row: 1; display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
+  #bento-left { grid-column: 1 / -1; grid-row: 1; display: grid; grid-template-columns: 1fr 1fr; align-items: stretch; }
+  /* Stats and Server sit side by side here: Recent projects would make the
+     stats card far taller than the Server card, so it is left out. */
+  #card-stats .card-sub, #card-stats .recent-projects { display: none; }
   #card-graph { grid-column: 1 / -1; grid-row: 2; height: 560px; min-height: 0; }
   .bento > #feed { grid-column: 1; grid-row: 3; height: 440px; }
   #card-agents { grid-column: 2; grid-row: 3; height: 440px; }
