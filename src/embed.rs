@@ -42,9 +42,9 @@ pub enum Model {
     E5Small,
     E5Base,
     E5Large,
-    #[default]
     BgeM3,
     /// Google's EmbeddingGemma 300M, the 4-bit ONNX export.
+    #[default]
     Gemma300m,
     BekkoA25m,
     BekkoA8m,

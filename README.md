@@ -2092,8 +2092,9 @@ The built-in coding agents are optional and start only with their own compose fi
 (`docker-compose.agents.yml`); see [Built-in coding agents](#built-in-coding-agents).
 
 The MCP endpoint is `http://localhost:8080/mcp` and the admin view is
-`http://localhost:8080/admin`. On first start the embedding model (about 2 GB) is
-downloaded into the data volume; search is keyword-only until that finishes.
+`http://localhost:8080/admin`. On first start Lore downloads the default
+embedding model, EmbeddingGemma 300M (about 215 MB), into the data volume.
+Search uses keywords until the model is ready.
 
 For real use, put it behind a reverse proxy that terminates TLS. The admin session
 cookie is marked `Secure`, so the admin view needs HTTPS (or `localhost`).
@@ -4198,7 +4199,7 @@ only ask less, never more, than before.
 | `LORE_VAULT_INLINE_MAX_KIB` | `1024` | Largest content `vault_file_get` returns inline (non-text) and `vault_file_save` accepts |
 | `LORE_VAULT_LINK_MAX_HOURS` | `720` | Longest public link lifetime |
 | `LORE_DOKPLOY_PROTECTED` | | Comma-separated Dokploy ids of lore's own deployment (each at least 8 characters of `A-Z a-z 0-9 _ -`). Agents may read them but no non-GET `dokploy` call naming one is sent. Anything else refuses to start. |
-| `LORE_EMBEDDING_MODEL` | `bge-m3` | `bge-m3`, `e5-large`, `e5-base`, `e5-small`, `embeddinggemma-300m` (also `embeddinggemma`, `gemma-300m`), `bekko-a25m` or `bekko-a8m`. The default until a model is chosen on the admin page (see *Search model*); changing it switches models in the background, keeping the old vectors until the new ones are ready. |
+| `LORE_EMBEDDING_MODEL` | `embeddinggemma-300m` | `embeddinggemma-300m` (also `embeddinggemma`, `gemma-300m`), `bge-m3`, `e5-large`, `e5-base`, `e5-small`, `bekko-a25m` or `bekko-a8m`. The default until a model is chosen on the admin page (see *Search model*); changing it switches models in the background, keeping the old vectors until the new ones are ready. |
 | `LORE_EMBEDDINGS` | `on` | `off` gives keyword-only search with no model download. |
 | `LORE_MIN_SIMILARITY` | per model | Similarity below which a meaning-only match is dropped; when set, it replaces every model's own value. |
 | `LORE_MAIL_SMTP_HOST` | the mailbox's host | SMTP server `mail_reply` and `mail_send` send through (implicit TLS), when it is not the IMAP host (for Gmail: `smtp.gmail.com`). A plain host name; it must resolve to a public address. |
@@ -4291,9 +4292,9 @@ back, and a run that was going is marked interrupted, as after any restart.
 
 ### Memory use
 
-The default model, BGE-M3, gives the best recall across languages and needs about
-2 GB of RAM. On a small server choose a lighter one; `LORE_EMBEDDINGS=off` gives
-keywords only. Measured on a mixed Turkish/English benchmark of lore-like notes
+The default model, EmbeddingGemma 300M, uses about 0.3–0.5 GB of RAM.
+Set `LORE_EMBEDDINGS=off` for keyword-only search. The following measurements
+come from a mixed Turkish/English benchmark of lore-like notes
 (196 notes, 110 queries; resident memory of the loaded model, time per note on
 4 CPUs):
 
