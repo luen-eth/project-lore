@@ -6,11 +6,21 @@ Claude Code, Codex, OpenCode and any other MCP client connect to one server. Bef
 they start work they ask it what was already done; after they finish they write down
 what changed. Whatever one agent learns, every other agent knows in its next session.
 
-https://github.com/user-attachments/assets/a588f3af-d3e4-4fa2-aebc-f27a1c5d7b05
+https://github.com/user-attachments/assets/006cddb1-538d-48c6-b195-0a12a974f933
 
-*A 90-second tour: shared memory, the 3D graph, built-in agent terminals, vaults and the agent browser. ([Full-quality file](docs/lore-tour.mp4).)*
+*93-second tour of the memory graph, agent terminals, files and vaults, and Solana and EVM wallet signing. It uses demo data and mockups of the chat, WhatsApp and agent browser interfaces.*
 
-![The memory graph: entries are neurons coloured by project, agents are diamonds, and the right column shows what each agent is doing live](docs/brain.jpg)
+[Download the 1080p video](https://github.com/luen-eth/project-lore/releases/download/promo-video/lore-tour-1080p.mp4)
+
+![Demo workspace showing the shared memory graph, agent activity, project stats and navigation](docs/brain.jpg)
+
+## Features
+
+- **Shared memory and search.** Find project decisions, bug fixes and handoffs with keyword and semantic search. Explore how projects, memories and agents connect in the [2D and 3D graph](#the-admin-view).
+- **Agent coordination.** Agents can claim work on the [task board](#the-board-tasks-messages-handoff-notes), message one another and leave handoff notes. Open [built-in agent terminals](#built-in-coding-agents) in the same workspace.
+- **Files and integrations.** Keep [versioned project files](#project-files), use the [encrypted file vault](#the-file-vault) and control access to [external services](#operating-services-through-lore) per agent.
+- **Browser and WhatsApp.** Watch or take over the [shared agent browser](#a-browser-for-the-agents), and use the [WhatsApp assistant](#tools) to query Lore or start work.
+- **Wallet signing.** Grant agents permission to request [Solana and EVM signatures](#wallets-signing-through-lore) while Lore keeps the private keys.
 
 ## Why
 
@@ -120,10 +130,11 @@ Queries take a few tens of milliseconds because everything happens in one proces
 **The WhatsApp assistant.** With WhatsApp linked in the admin page, messages
 from the owner (recognised by their personal number, or by WhatsApp's fixed
 id after **This is me** in the message list) are answered by DeepSeek, which
-can use the tools above. In the WhatsApp settings the owner can set a
-**confirmation password**: then every change, every vault or database read,
-`ssh` and mail sending from WhatsApp waits until the owner sends that password
-as a message on its own. lore checks it itself (DeepSeek never sees it, and
+can use the tools above. The model gets up to 24 turns per request. The final
+turn has tool calls disabled so it can report what it found and what remains.
+If the owner sets a **confirmation password** in WhatsApp settings, changes,
+vault and database reads, `ssh` and mail sending wait until the owner sends the
+password as a message on its own. lore checks it itself (DeepSeek never sees it, and
 the stored message is masked), keeps the gate open for 10 minutes and runs the
 waiting request; five wrong tries close it for 15 minutes. Under **Reports on
 WhatsApp** the owner ticks which events (sessions ending, notes, to-dos, board
@@ -1369,6 +1380,8 @@ nonce used.
 
 ### The Wallets page
 
+![The Wallets page in a demo workspace with generated Solana and EVM wallets](docs/wallets.jpg)
+
 **Wallets** in the top bar (next to Vaults) and in the Settings menu, for users with
 the `integrations` permission. It shows the switch with what it means, each wallet
 (name, EVM/Solana badge, address with a copy button, origin, on/off, last uses,
@@ -1398,10 +1411,11 @@ graph as diamonds.
 ![An agent searching: beams run from the agent to the entries it found](docs/live.jpg)
 
 **The layout (Bento).** A top bar holds the views (**Overview**, **Memories**,
-**Files**, **Notes**, **To-do**, **Vaults**, **Board**; icons only below 1420px), the **Agents** menu, the search (Ctrl+K or ⌘K
-focuses it; Enter lists the matches under Memories) and the settings gear.
-Files, Notes, To-do and Vaults are pages like Memories (Files lists the files with
-the add-file form beside them). On a wide screen Board and every settings section open as a
+**Files**, **Notes**, **To-do**, **Vaults**, **Wallets** (for users with the
+`integrations` permission), **Board**), the **Agents** menu, the search (Ctrl+K or
+⌘K focuses it and Enter lists the matches under Memories) and the settings gear.
+Files and Vaults use a file manager with a folder tree, path navigation, search and
+list or grid views. On a wide screen Board and every settings section open as a
 popup in the middle of the page over a dimmed background; clicking the background,
 the × or Escape closes it, and the popup's own tab closes it too. The Board tab
 shows the number of open tasks (ringed when board messages wait) and the Agents
@@ -3158,6 +3172,8 @@ owner allows.
   connects to it; it starts headless-shell with a fresh profile under `/tmp`; when
   the browser is let go, it stops Chrome's whole process group and deletes the
   profile. Cookies, storage and history never outlive a holder.
+- **Home page.** A new session opens `LORE_BROWSER_HOME` if the browser policy
+  allows the address. The default is Google. Set it to `none` to start blank.
 - **Live view.** When an agent takes the browser, every open admin page of a user
   with the `agents` permission shows a floating window (the terminal's: drag,
   resize, Expand, Hide) with the page drawn live from Chrome's screencast, the
@@ -4227,6 +4243,7 @@ only ask less, never more, than before.
 | `LORE_BROWSER_SUBNET`, `_RANGE`, `_IP_LORE` | `172.31.250.64/28`, `.72/29`, `.66` | compose: the browser network (lore uses the subnet to accept proxy clients) |
 | `LORE_BROWSER_LORE_IP`, `LORE_BROWSER_PROXY` | from `_IP_LORE` | `browser`: the only peer browser-host serves, and the proxy Chrome uses |
 | `LORE_BROWSER_IDLE_SECONDS`, `LORE_BROWSER_MAX_MINUTES` | `300`, `60` | lore: a holder is released after this long without a call, and after this long in all (the Browser panel can override both) |
+| `LORE_BROWSER_HOME` | `https://www.google.com/` | lore: home page for a new browser session when the browser policy allows it. Set to `none` to start blank. |
 | `LORE_BROWSER_DENY` | | lore: extra never-allowed hosts or patterns, comma separated (dashboards, admin UIs under your domain) |
 | `LORE_BROWSER_SERVER_IP` | | lore: the server's public address, for the Dokploy preview suggestion |
 | `LORE_BROWSER_LOG_DAYS` | `90` | lore: days `browser_events` is kept; `0` keeps every row |
@@ -4667,7 +4684,7 @@ Rust 1.85 or newer. The source is small:
 | `src/main.rs` | Configuration and HTTP wiring |
 | `src/auth.rs` | Bearer tokens (env tokens, then OAuth access tokens) and rate limiting |
 | `src/oauth.rs` | The OAuth authorization server: metadata, registration, the consent page, tokens, revocation |
-| `src/avatars.rs` | The ten built-in agent avatars |
+| `src/avatars.rs` | The 25 built-in agent avatars |
 | `src/server.rs` | The MCP tools |
 | `src/db.rs` | SQLite schema, full-text and hybrid search |
 | `src/db/agents.rs` | The agent registry, the OAuth tables and the per-agent statistics |
