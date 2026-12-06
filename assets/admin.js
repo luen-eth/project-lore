@@ -2651,41 +2651,6 @@ function decorativeGraph() {
   return { nodes, links };
 }
 
-/* ---------- Scene ---------- */
-
-/* Stars are drawn once; CSS moves and twinkles the layer. */
-function drawStars() {
-  const canvas = $("stars");
-  const ratio = Math.min(window.devicePixelRatio || 1, 2);
-  const width = window.innerWidth * 1.08, height = window.innerHeight * 1.08;
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  const tints = ["#ffffff", "#cfe2ff", "#b9c8ff", "#ffe9c4", "#d9c2ff"];
-  // A fixed seed keeps the sky the same on every visit.
-  let seed = 1337;
-  const random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-  const count = Math.round((width * height) / 5200);
-  for (let i = 0; i < count; i++) {
-    const depth = random();
-    const radius = depth > 0.97 ? 1.5 + random() * 0.9 : 0.35 + depth * 0.75;
-    const px = random() * width, py = random() * height;
-    ctx.globalAlpha = 0.25 + depth * 0.6;
-    ctx.fillStyle = tints[Math.floor(random() * tints.length)];
-    ctx.beginPath(); ctx.arc(px, py, radius, 0, Math.PI * 2); ctx.fill();
-    if (radius > 1.5) {
-      const halo = ctx.createRadialGradient(px, py, 0, px, py, radius * 6);
-      halo.addColorStop(0, "rgba(190, 215, 255, 0.35)");
-      halo.addColorStop(1, "rgba(190, 215, 255, 0)");
-      ctx.globalAlpha = 0.6; ctx.fillStyle = halo;
-      ctx.beginPath(); ctx.arc(px, py, radius * 6, 0, Math.PI * 2); ctx.fill();
-    }
-  }
-}
-drawStars();
-window.addEventListener("resize", drawStars);
-
 /* ---------- App ---------- */
 
 // 3D or 2D: /admin?graph=2d (or 3d) asks for one, otherwise the last choice
@@ -2794,7 +2759,7 @@ function setFeedHidden(hidden, remember) {
 }
 $("feed-hide").addEventListener("click", () => setFeedHidden(!graph.feedHidden, true));
 
-/* The scene follows the camera: far layers move less than near ones. */
+/* Move the backdrop slightly as the graph camera pans and zooms. */
 {
   const scene = document.querySelector(".scene");
   let last = "";

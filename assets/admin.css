@@ -31,60 +31,18 @@ html, body {
 
 [hidden] { display: none !important; }
 
-/* The scene behind the graph: image, light clouds, stars, vignette. Each
-   layer follows the camera at its own speed (--pan-x/--pan-y, set from the
-   graph), which is what gives the page depth. */
+/* The backdrop follows the graph camera behind a fixed vignette. */
 .scene { position: fixed; inset: 0; overflow: hidden; background: var(--bg); --pan-x: 0px; --pan-y: 0px; --zoom: 1; }
 .scene > * { position: absolute; }
 .backdrop {
   inset: -6%;
-  background: url("/admin/backdrop.jpg") 60% 50% / cover no-repeat;
+  background: url("/admin/backdrop.jpg") center / cover no-repeat;
   transform: translate(calc(var(--pan-x) * 0.35), calc(var(--pan-y) * 0.35)) scale(var(--zoom));
-  animation: breathe 16s ease-in-out infinite alternate;
-  will-change: transform, filter;
-}
-@keyframes breathe {
-  from { filter: blur(2px) brightness(0.24) saturate(1.05); }
-  to { filter: blur(2px) brightness(0.33) saturate(1.2); }
-}
-.aurora {
-  width: 60vmax; height: 60vmax; border-radius: 50%;
-  filter: blur(90px); mix-blend-mode: screen; opacity: 0.5;
   will-change: transform;
-}
-.aurora.one {
-  left: 34%; top: -22%;
-  background: radial-gradient(circle, rgba(64, 120, 255, 0.34), rgba(64, 120, 255, 0) 62%);
-  animation: drift-one 38s ease-in-out infinite alternate;
-}
-.aurora.two {
-  left: 48%; top: 34%;
-  background: radial-gradient(circle, rgba(170, 90, 255, 0.26), rgba(170, 90, 255, 0) 60%);
-  animation: drift-two 46s ease-in-out infinite alternate;
-}
-@keyframes drift-one {
-  from { transform: translate(-6%, 0) scale(1); }
-  to { transform: translate(10%, 12%) scale(1.18); }
-}
-@keyframes drift-two {
-  from { transform: translate(4%, 6%) scale(1.1); }
-  to { transform: translate(-12%, -8%) scale(0.92); }
-}
-.stars {
-  inset: -4%; width: 108%; height: 108%;
-  transform: translate(calc(var(--pan-x) * 0.8), calc(var(--pan-y) * 0.8));
-  animation: twinkle 7s ease-in-out infinite alternate;
-  will-change: transform, opacity;
-}
-@keyframes twinkle {
-  from { opacity: 0.55; }
-  to { opacity: 1; }
 }
 .vignette {
   inset: 0;
-  background:
-    radial-gradient(ellipse 62% 58% at 56% 47%, rgba(3, 5, 11, 0) 0%, rgba(3, 5, 11, 0.5) 68%, rgba(3, 5, 11, 0.93) 100%),
-    linear-gradient(90deg, rgba(3, 5, 11, 0.72) 0%, rgba(3, 5, 11, 0) 26%, rgba(3, 5, 11, 0) 78%, rgba(3, 5, 11, 0.6) 100%);
+  background: radial-gradient(ellipse 85% 80% at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.18) 100%);
 }
 
 #graph {
@@ -1219,7 +1177,7 @@ a.button-link:hover { background: rgba(255, 255, 255, 0.11); }
 @media (prefers-reduced-motion: reduce) {
   .boot-mark span, .boot-mark i, .skeleton, .list li.skeleton, .feed-list li.skeleton, #app.loading #activity-bars { animation: none; }
   .boot { transition: none; }
-  .backdrop, .aurora, .stars, .live i, .avatar.online::after, .feed-list li.fresh, .agents li.flash, .stat.bump b { animation: none; }
+  .live i, .avatar.online::after, .feed-list li.fresh, .agents li.flash, .stat.bump b { animation: none; }
 }
 
 /* Passkeys and the second step of a sign-in */

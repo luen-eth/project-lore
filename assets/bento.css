@@ -4,7 +4,7 @@
    stylesheet; it changes no id or class the scripts use. */
 
 :root {
-  --bg: #0b1120;
+  --bg: #0b0b0b;
   --panel: rgba(22, 30, 50, 0.46);
   --panel-solid: #141c2e;
   --card: rgba(16, 22, 38, 0.58);
@@ -26,21 +26,7 @@
   --font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
 }
 
-html, body {
-  background:
-    radial-gradient(ellipse 70% 55% at 0% 0%, rgba(58, 76, 140, 0.07), transparent 70%),
-    radial-gradient(ellipse 60% 50% at 100% 100%, rgba(92, 64, 150, 0.06), transparent 70%),
-    var(--bg);
-  font-feature-settings: "tnum" 0;
-}
-
-/* The scene: the original sky again (backdrop.jpg, the owner's choice):
-   the nebula photo, its slow breathing, the aurora and the stars, under
-   the glass cards. */
-.scene { background: transparent; }
-.scene .vignette {
-  background: radial-gradient(ellipse 85% 80% at 50% 45%, transparent 55%, rgba(2, 3, 8, 0.3) 100%);
-}
+html, body { font-feature-settings: "tnum" 0; }
 
 /* ---------- Glass ---------- */
 
@@ -529,7 +515,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 
 /* ---------- Sign-in ---------- */
 
-.login { background: radial-gradient(ellipse at 50% 40%, rgba(40, 54, 100, 0.12), transparent 60%); }
+.login { background: radial-gradient(ellipse at 50% 40%, rgba(60, 60, 60, 0.12), transparent 60%); }
 .login-card {
   width: min(380px, 100%); padding: 34px 30px 26px; border-radius: 20px; gap: 12px;
   background: rgba(12, 17, 28, 0.86);
