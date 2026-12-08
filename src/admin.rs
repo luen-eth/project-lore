@@ -23,6 +23,7 @@ mod browser;
 mod builtin;
 mod databases;
 mod factors;
+mod gateway;
 mod notes;
 mod security;
 mod servers;
@@ -562,6 +563,7 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
         .chain(servers::ROUTES)
         .chain(vaultfiles::ROUTES)
         .chain(browser::ROUTES)
+        .chain(gateway::ROUTES)
         .chain(databases::ROUTES)
         .chain(whatsapp::ROUTES)
         .chain(wallets::ROUTES)
@@ -593,6 +595,7 @@ struct AuthEpoch(u64);
 
 pub struct Admin {
     pub db: Db,
+    gateway: Option<Arc<lore_gateway::node::Node>>,
     pub password: String,
     /// A second password that signs in as the watch-only `viewer`.
     pub viewer_password: Option<String>,
@@ -706,6 +709,7 @@ impl Admin {
         let stats = crate::stats::Stats::new(db.data_dir());
         Self {
             db,
+            gateway: None,
             password,
             viewer_password,
             recaptcha,
@@ -751,6 +755,14 @@ impl Admin {
             db_vault: Arc::default(),
             whatsapp: None,
         }
+    }
+
+    pub fn with_gateway(mut self) -> Self {
+        match gateway::start(&self.db) {
+            Ok(gateway) => self.gateway = Some(gateway),
+            Err(_) => tracing::warn!("could not open the Lore Gateway state database"),
+        }
+        self
     }
 
     /// Shares the WhatsApp hub with the MCP tools.
@@ -1279,6 +1291,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .merge(servers::routes())
         .merge(vaultfiles::routes())
         .merge(browser::routes())
+        .merge(gateway::routes())
         .merge(databases::routes())
         .merge(whatsapp::routes())
         .merge(wallets::routes())
@@ -1403,6 +1416,9 @@ async fn guard(State(admin): State<Arc<Admin>>, mut request: Request, next: Next
         return forbidden(&format!("this needs the {} permission", perm.id()));
     }
     if access == Access::Everything && !user.perms.is_all() {
+        if pattern.starts_with("/admin/gateway") {
+            return forbidden("this needs the Lore administrator's permissions");
+        }
         return forbidden(
             "restoring a full database needs every permission: the file brings its own users, \
              permissions and tokens, so it is as much as being the administrator",
