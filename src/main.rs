@@ -460,6 +460,15 @@ async fn run() -> Result<()> {
     }
     let trusted_proxies = auth::parse_trusted_proxies(&env_or("LORE_TRUSTED_PROXIES", ""))?;
     let trusted_hosts = auth::parse_trusted_proxy_hosts(&env_or("LORE_TRUSTED_PROXY_HOSTS", ""))?;
+    let cloudflare = auth::parse_trusted_proxies(&env_or("LORE_CLOUDFLARE_PROXIES", ""))
+        .context("invalid LORE_CLOUDFLARE_PROXIES")?;
+    if !cloudflare.is_empty()
+        && (!trust_proxy || (trusted_proxies.is_empty() && trusted_hosts.is_empty()))
+    {
+        bail!(
+            "LORE_CLOUDFLARE_PROXIES requires LORE_TRUST_PROXY and an explicitly trusted reverse proxy"
+        );
+    }
     if trust_proxy {
         let never = builtin::agent_networks(&agent_addresses);
         let trust = if !trusted_proxies.is_empty() || !trusted_hosts.is_empty() {
@@ -476,6 +485,7 @@ async fn run() -> Result<()> {
             };
             auth::ProxyTrust::Listed {
                 trusted: trusted_proxies,
+                cloudflare,
                 hosts,
                 never,
             }

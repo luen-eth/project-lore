@@ -239,6 +239,8 @@ pub enum ProxyTrust {
     /// networks.
     Listed {
         trusted: Vec<Cidr>,
+        /// Cloudflare edge networks immediately upstream of the named or listed proxy.
+        cloudflare: Vec<Cidr>,
         hosts: Option<Arc<HostTrust>>,
         never: Vec<Cidr>,
     },
@@ -579,6 +581,7 @@ pub fn peer_may_forward(trust: &ProxyTrust, peer: Option<SocketAddr>) -> bool {
             trusted,
             hosts,
             never,
+            ..
         } => {
             !never.iter().any(|net| net.contains(ip))
                 && (trusted.iter().any(|net| net.contains(ip))
@@ -594,10 +597,11 @@ pub fn peer_may_forward(trust: &ProxyTrust, peer: Option<SocketAddr>) -> bool {
 /// the last `X-Forwarded-For` hop (the one our proxy appended) is used instead,
 /// when the peer is one that may forward ([`ProxyTrust`]).
 pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>, trust_proxy: bool) -> String {
-    let trusted_peer = peer_may_forward(PROXY_TRUST.get().unwrap_or(&ProxyTrust::Any), peer);
+    let trust = PROXY_TRUST.get().unwrap_or(&ProxyTrust::Any);
+    let trusted_peer = peer_may_forward(trust, peer);
     if trust_proxy
         && trusted_peer
-        && let Some(ip) = last_forwarded(headers)
+        && let Some(ip) = forwarded_client(trust, headers)
     {
         return ip.to_string();
     }
@@ -605,13 +609,29 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>, trust_proxy: boo
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// The last `X-Forwarded-For` hop: the one our own proxy appended.
-fn last_forwarded(headers: &HeaderMap) -> Option<IpAddr> {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.rsplit(',').next())
-        .and_then(|v| v.trim().parse::<IpAddr>().ok())
+/// Called only for a trusted direct peer. The proxy appends its immediate
+/// upstream to X-Forwarded-For. A configured Cloudflare edge overwrites
+/// CF-Connecting-IP with the visitor address before forwarding the request.
+fn forwarded_client(trust: &ProxyTrust, headers: &HeaderMap) -> Option<IpAddr> {
+    let hop: IpAddr = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()?
+        .to_str()
+        .ok()?
+        .rsplit(',')
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    if let ProxyTrust::Listed { cloudflare, .. } = trust
+        && cloudflare.iter().any(|range| range.contains(hop))
+    {
+        let mut values = headers.get_all("cf-connecting-ip").iter();
+        let visitor = values.next()?.to_str().ok()?.trim().parse().ok()?;
+        return values.next().is_none().then_some(visitor);
+    }
+    Some(hop)
 }
 
 /// The client address an admin session is bound to: the address
@@ -643,7 +663,7 @@ pub fn session_client_ip_with(
 ) -> Option<IpAddr> {
     let peer = peer?;
     if trust_proxy && peer_may_forward(trust, Some(peer)) {
-        if let Some(ip) = last_forwarded(headers) {
+        if let Some(ip) = forwarded_client(trust, headers) {
             return Some(unmapped(ip));
         }
         if matches!(trust, ProxyTrust::Listed { .. }) {
@@ -1110,10 +1130,44 @@ mod tests {
     }
 
     #[test]
+    fn cloudflare_visitors_keep_the_same_session_address_across_edges() {
+        let proxy = "192.0.2.1:443".parse().unwrap();
+        let visitor: IpAddr = "2001:db8::1".parse().unwrap();
+        let trust = ProxyTrust::Listed {
+            trusted: parse_trusted_proxies("192.0.2.1").unwrap(),
+            cloudflare: parse_trusted_proxies("198.51.100.0/24").unwrap(),
+            hosts: None,
+            never: Vec::new(),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", "2001:db8::1".parse().unwrap());
+        for edge in ["198.51.100.1", "198.51.100.2"] {
+            headers.insert("x-forwarded-for", edge.parse().unwrap());
+            assert_eq!(
+                session_client_ip_with(&trust, &headers, Some(proxy), true),
+                Some(visitor)
+            );
+        }
+        let direct = "203.0.113.1:1234".parse::<SocketAddr>().unwrap();
+        assert_eq!(
+            session_client_ip_with(&trust, &headers, Some(direct), true),
+            Some(direct.ip())
+        );
+        headers.insert("x-forwarded-for", "203.0.113.1".parse().unwrap());
+        assert_eq!(forwarded_client(&trust, &headers), Some(direct.ip()));
+        headers.insert("x-forwarded-for", "198.51.100.1".parse().unwrap());
+        headers.append("cf-connecting-ip", "192.0.2.2".parse().unwrap());
+        assert_eq!(forwarded_client(&trust, &headers), None);
+        headers.remove("cf-connecting-ip");
+        assert_eq!(forwarded_client(&trust, &headers), None);
+    }
+
+    #[test]
     fn forwarded_addresses_are_believed_only_from_trusted_peers() {
         let peer = |ip: &str| Some(SocketAddr::new(ip.parse().unwrap(), 4000));
         let agents = vec![Cidr::parse("172.31.250.0/28").unwrap()];
         let listed = ProxyTrust::Listed {
+            cloudflare: Vec::new(),
             trusted: parse_trusted_proxies("10.0.1.0/24, 127.0.0.1").unwrap(),
             hosts: None,
             never: agents.clone(),
@@ -1152,6 +1206,7 @@ mod tests {
         ));
         assert_eq!(hosts.names(), ["dokploy-traefik", "other-proxy"]);
         let trust = ProxyTrust::Listed {
+            cloudflare: Vec::new(),
             trusted: Vec::new(),
             hosts: Some(hosts.clone()),
             never: vec![Cidr::parse("172.31.250.0/28").unwrap()],
@@ -1272,6 +1327,7 @@ mod tests {
 
         // Together with ranges: either one trusts.
         let both = ProxyTrust::Listed {
+            cloudflare: Vec::new(),
             trusted: parse_trusted_proxies("127.0.0.1").unwrap(),
             hosts: Some(hosts.clone()),
             never: Vec::new(),
@@ -1303,6 +1359,7 @@ mod tests {
         let ip = |text: &str| text.parse::<IpAddr>().unwrap();
         let peer = |text: &str| Some(text.parse::<SocketAddr>().unwrap());
         let listed = ProxyTrust::Listed {
+            cloudflare: Vec::new(),
             trusted: parse_trusted_proxies("10.0.1.9/32").unwrap(),
             hosts: None,
             never: Vec::new(),

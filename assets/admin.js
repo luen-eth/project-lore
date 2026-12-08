@@ -1251,17 +1251,6 @@ void main() {
   gl_FragColor = vec4(vColor.rgb * a, a);
 }`;
 
-const colorCache = new Map();
-function rgb(hex) {
-  let value = colorCache.get(hex);
-  if (!value) {
-    const n = parseInt(String(hex || "#ffffff").slice(1, 7), 16);
-    value = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-    colorCache.set(hex, value);
-  }
-  return value;
-}
-
 function perspective(out, fovy, aspect, near, far) {
   const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
   out.fill(0);
@@ -1280,6 +1269,17 @@ function multiply(out, a, b) {
 }
 
 class Graph3D {
+  static #colorCache = new Map();
+  static #rgb(hex) {
+    let value = Graph3D.#colorCache.get(hex);
+    if (!value) {
+      const n = parseInt(String(hex || "#ffffff").slice(1, 7), 16);
+      value = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+      Graph3D.#colorCache.set(hex, value);
+    }
+    return value;
+  }
+
   constructor(canvas) {
     const options = { alpha: true, premultipliedAlpha: true, antialias: true, depth: false, stencil: false, powerPreference: "high-performance" };
     const gl = canvas.getContext("webgl2", options) || canvas.getContext("webgl", options);
@@ -1664,7 +1664,7 @@ class Graph3D {
   uploadStatic() {
     const gl = this.gl;
     for (const node of this.nodes) {
-      const c = rgb(node.color), o = node.i * 3;
+      const c = Graph3D.#rgb(node.color), o = node.i * 3;
       this.nodeColor[o] = c[0]; this.nodeColor[o + 1] = c[1]; this.nodeColor[o + 2] = c[2];
     }
     // Links: alphas from LINK_VISIBILITY; +2 keeps a link's alpha at any
@@ -1674,7 +1674,7 @@ class Graph3D {
       const kind = this.linkKind[l];
       const a = this.nodes[this.linkA[l]], b = this.nodes[this.linkB[l]];
       const source = kind === LINK_CODE.synapse ? b : a;
-      const c = rgb(source.color);
+      const c = Graph3D.#rgb(source.color);
       const V = LINK_VISIBILITY;
       if (kind === LINK_CODE.hub) this.linkBase[l] = V.hub;
       else if (kind === LINK_CODE.agent) this.linkBase[l] = 2 + V.agent;
@@ -2097,7 +2097,7 @@ class Graph3D {
       if (this.fxLineCount >= 64) break;
       const head = Math.min(beam.t, 1), tail = Math.max(0, head - 0.35);
       const alphaFade = beam.t > 1 ? Math.max(0, 1 - (beam.t - 1) * 3) : 1;
-      const a = beam.a.i * 3, b = beam.b.i * 3, c = rgb(beam.color);
+      const a = beam.a.i * 3, b = beam.b.i * 3, c = Graph3D.#rgb(beam.color);
       const o = this.fxLineCount * 16;
       for (let v = 0; v < 2; v++) {
         const s = ease(v ? head : tail);
@@ -2190,7 +2190,7 @@ class Graph3D {
 
   pushMark(i, color, alpha, radius, shape, angle, extra) {
     if ((this.markCount + 1) * 11 > this.marks.length) return;
-    const o = this.markCount++ * 11, m = this.marks, c = rgb(color);
+    const o = this.markCount++ * 11, m = this.marks, c = Graph3D.#rgb(color);
     m[o] = this.pos[i * 3]; m[o + 1] = this.pos[i * 3 + 1]; m[o + 2] = this.pos[i * 3 + 2];
     m[o + 3] = c[0]; m[o + 4] = c[1]; m[o + 5] = c[2]; m[o + 6] = alpha;
     m[o + 7] = radius; m[o + 8] = shape; m[o + 9] = angle; m[o + 10] = extra;

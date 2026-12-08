@@ -115,7 +115,8 @@ const CONSENT_STYLE: &str = include_str!("../assets/consent.css");
 
 /// The page's Content Security Policy; the OAuth consent page uses it too.
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self' https://www.google.com/recaptcha/ \
-https://www.gstatic.com/recaptcha/; worker-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; \
+https://www.gstatic.com/recaptcha/; worker-src 'self'; style-src 'self'; img-src 'self' data:; \
+connect-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/; \
 frame-src 'self' https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -11731,6 +11732,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_bound_admin_session_survives_cloudflare_edge_rotation() {
+        let proxy = crate::auth::ProxyTrust::Listed {
+            trusted: crate::auth::parse_trusted_proxies("127.0.0.1").unwrap(),
+            cloudflare: crate::auth::parse_trusted_proxies("198.51.100.0/24").unwrap(),
+            hosts: None,
+            never: Vec::new(),
+        };
+        let (base, _) = serve_bound(IpBind::Exact, Some(proxy)).await;
+        let client = reqwest::Client::new();
+        let visitor = "2001:db8::7";
+        let login = client
+            .post(format!("{base}/admin/api/login"))
+            .header("x-forwarded-for", "198.51.100.1")
+            .header("cf-connecting-ip", visitor)
+            .json(&json!({ "password": "admin-password" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), 200);
+        let cookie = format!("{COOKIE}={}", session_token_of(&login).unwrap());
+        let profile = |address: &str| {
+            client
+                .get(format!("{base}/admin/api/profile"))
+                .header(header::COOKIE, &cookie)
+                .header("x-forwarded-for", "198.51.100.2")
+                .header("cf-connecting-ip", address)
+                .send()
+        };
+        assert_eq!(profile(visitor).await.unwrap().status(), 200);
+        let changed = profile("2001:db8::8").await.unwrap();
+        assert_eq!(changed.status(), 401);
+        let body: serde_json::Value = changed.json().await.unwrap();
+        assert_eq!(body["signed_out"], "address");
+    }
+
+    #[tokio::test]
     async fn a_session_used_from_another_address_ends() {
         let (base, admin) = serve_bound(IpBind::Exact, None).await;
         let a = "203.0.113.5";
@@ -11944,6 +11981,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_address_is_never_a_match_and_ends_nothing() {
         let proxy = crate::auth::ProxyTrust::Listed {
+            cloudflare: Vec::new(),
             trusted: crate::auth::parse_trusted_proxies("127.0.0.1").unwrap(),
             hosts: None,
             never: Vec::new(),
@@ -11990,6 +12028,7 @@ mod tests {
 
         // With the binding off, the same proxy still lets one sign in.
         let proxy = crate::auth::ProxyTrust::Listed {
+            cloudflare: Vec::new(),
             trusted: crate::auth::parse_trusted_proxies("127.0.0.1").unwrap(),
             hosts: None,
             never: Vec::new(),

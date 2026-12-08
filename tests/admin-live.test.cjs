@@ -8,6 +8,10 @@ const vm = require("node:vm");
 const test = require("node:test");
 
 const source = fs.readFileSync(path.join(__dirname, "../assets/admin.js"), "utf8");
+test("admin script can load when the page already defines rgb", () => {
+  new vm.Script("const rgb = 0;\n" + source);
+});
+
 const start = source.indexOf("function connectStream() {");
 const end = source.indexOf("function tickClock() {", start);
 assert(start >= 0 && end > start, "live-update controller is present");
