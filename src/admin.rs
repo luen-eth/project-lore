@@ -1355,10 +1355,9 @@ async fn security_headers(request: Request, next: Next) -> Response {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("no-referrer"));
     // Nothing is stored, except what says otherwise (the avatars).
     headers
         .entry(header::CACHE_CONTROL)
@@ -10053,6 +10052,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gateway_forms_keep_their_same_origin_header() {
+        let (base, _) = serve().await;
+        for (path, expected) in [("/admin", "no-referrer"), ("/admin/gateway", "same-origin")] {
+            let response = get_as(&base, path, "admin-token").await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::REFERRER_POLICY], expected);
+        }
+    }
+
+    #[tokio::test]
     async fn every_write_route_refuses_a_cross_site_request() {
         let (base, _admin) = serve().await;
         let http = reqwest::Client::new();
@@ -10060,6 +10069,7 @@ mod tests {
             .iter()
             .chain(builtin::ROUTES)
             .chain(aistatus::ROUTES)
+            .chain(gateway::ROUTES)
             .chain(whatsapp::ROUTES)
         {
             if *method == "GET" {
