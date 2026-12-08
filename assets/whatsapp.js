@@ -644,7 +644,7 @@
   }
 
   function renderContactsSection() {
-    const wrap = el("div");
+    const wrap = el("div", "wa-contacts");
     if (mayWrite()) {
       const formCard = el("section", "board-item");
       const editing = ui.editingContact;

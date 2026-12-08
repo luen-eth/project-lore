@@ -605,6 +605,13 @@ button:focus-visible, [tabindex]:focus-visible {
   scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
 }
 .board-scroll section { display: grid; gap: 12px; }
+/* Servers, Databases and WhatsApp put their forms and cards directly in
+   the scroller; space the groups as well as the fields inside each card. */
+.servers > .board-scroll {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start;
+}
+.servers > .board-scroll > * { margin: 0; }
+.servers > .board-scroll > button { justify-self: start; }
 
 .board-form { display: grid; gap: 8px; padding: 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.04); }
 .board-form h4 {
@@ -1266,9 +1273,11 @@ button.link:hover { color: var(--text); }
   justify-items: start;
   margin: 10px 0;
 }
-/* The send box, the filters and the list each stand apart. */
-.wa-messages { display: grid; gap: 14px; }
-.wa-messages > * { margin: 0; }
+/* Message and contact forms stand apart from their filters and lists. */
+.wa-messages, .wa-contacts {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start;
+}
+.wa-messages > *, .wa-contacts > * { margin: 0; }
 .wa-filters { padding-top: 4px; }
 .wa-note { margin: 0; }
 .wa-box { display: grid; gap: 8px; margin-top: 14px; }
