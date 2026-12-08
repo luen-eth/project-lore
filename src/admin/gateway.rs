@@ -11,11 +11,16 @@ const PAGE: &str = "/admin/gateway";
 const MAP: &str = "/admin/gateway/map";
 const ACTION: &str = "/admin/gateway/action";
 const STYLE_PATH: &str = "/admin/gateway.css";
+const SCRIPT_PATH: &str = "/admin/gateway.js";
+pub(super) const STYLE: &str = include_str!("../../assets/gateway.css");
+pub(super) const SCRIPT: &str = include_str!("../../assets/gateway.js");
 
 pub(super) const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", PAGE, Access::Everything),
     ("GET", MAP, Access::SignedIn),
-    ("GET", STYLE_PATH, Access::SignedIn),
+    // Static shell assets contain no Gateway data, like the other admin assets.
+    ("GET", STYLE_PATH, Access::Public),
+    ("GET", SCRIPT_PATH, Access::Public),
     ("POST", ACTION, Access::Everything),
 ];
 
@@ -25,12 +30,11 @@ pub(super) fn routes() -> Router<Arc<Admin>> {
         .route(MAP, get(map))
         .route(
             STYLE_PATH,
-            get(|| async {
-                asset(
-                    "text/css; charset=utf-8",
-                    include_str!("../../assets/gateway.css"),
-                )
-            }),
+            get(|| async { asset("text/css; charset=utf-8", STYLE) }),
+        )
+        .route(
+            SCRIPT_PATH,
+            get(|| async { asset("text/javascript; charset=utf-8", SCRIPT) }),
         )
         .route(ACTION, post(action).layer(DefaultBodyLimit::max(8192)))
 }
@@ -95,13 +99,14 @@ async fn map(State(admin): State<Arc<Admin>>, Extension(user): Extension<SignedI
 }
 
 fn page(title: &str, content: &str) -> Response {
-    let mut response = Html(format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><link rel="stylesheet" href="{STYLE_PATH}"><body><main><header><a href="/admin">Lore</a><nav><a href="{MAP}">Map</a><a href="{PAGE}#notifications">Notifications</a><a href="{PAGE}">Settings</a></nav></header><h1>{title}</h1>{content}</main></body></html>"#
-    )).into_response();
-    response.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+    // Deep links and native form responses use the exact same Lore shell.
+    // The panel controller also reads this slot for in-page navigation.
+    let panel = format!(
+        r#"<div data-gateway-page="{}">{content}</div>"#,
+        escaped(title)
     );
+    let mut response = Html(super::PAGE.replacen("<!-- gateway-content -->", &panel, 1))
+        .into_response();
     // Native form POSTs need their Origin for the admin write check.
     // The default no-referrer policy would make the browser send Origin: null.
     response.headers_mut().insert(

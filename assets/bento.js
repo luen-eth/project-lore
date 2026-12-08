@@ -435,6 +435,7 @@
 
   function currentView() {
     const shown = (name) => DESTINATIONS[name] && DESTINATIONS[name].shown();
+    if (shown("gateway")) return "gateway";
     if (shown("board")) return "board";
     if (shown("files")) return "files";
     if (shown("notes")) return "notes";
@@ -462,7 +463,7 @@
   $("graph-full").addEventListener("click", () => openView(currentView() === "graph" ? "overview" : "graph"));
   {
     const watch = new MutationObserver(syncNav);
-    for (const node of [$("side"), $("board"), $("files"), $("notes"), $("todo"), $("vault"), $("wallets"), memoriesView].filter(Boolean)) {
+    for (const node of [$("side"), $("board"), $("files"), $("notes"), $("todo"), $("vault"), $("wallets"), $("gateway"), memoriesView].filter(Boolean)) {
       watch.observe(node, { attributes: true, attributeFilter: ["hidden", "class"] });
     }
   }
@@ -514,7 +515,7 @@
   scrim.addEventListener("click", closePopups);
   function closePopups() {
     for (const name of ["closeBoard", "closeFiles", "closeIntegrations", "closeUsers", "closeAgentsPanel", "closeNotes", "closeTodo",
-      "closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeWalletsPanel", "closeSearchModelPanel"]) {
+      "closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeWalletsPanel", "closeSearchModelPanel", "closeGatewayPanel"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* the next one */ }
     }
     for (const name of ["backup", "profile"]) {

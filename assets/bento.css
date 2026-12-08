@@ -441,7 +441,8 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 }
 #app[data-view="projects"] .bento, #app[data-view="memories"] .bento,
 #app[data-view="files"] .bento, #app[data-view="vaults"] .bento,
-#app[data-view="notes"] .bento, #app[data-view="todo"] .bento { visibility: hidden; }
+#app[data-view="notes"] .bento, #app[data-view="todo"] .bento,
+#app[data-view="gateway"] .bento { visibility: hidden; }
 #memories-search { flex: 1; min-width: 180px; padding: 7px 12px; }
 #memories-project, #memories-kind { padding: 6px 9px; font-size: 13px; max-width: 240px; }
 .memories-list { overflow-y: auto; min-height: 0; align-content: start; }

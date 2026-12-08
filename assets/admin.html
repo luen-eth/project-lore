@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="/admin/stats.css">
 <link rel="stylesheet" href="/admin/vaults.css">
 <link rel="stylesheet" href="/admin/bento.css">
+<link rel="stylesheet" href="/admin/gateway.css">
 </head>
 <body>
 <div class="scene" aria-hidden="true">
@@ -136,9 +137,9 @@
       <button id="notes-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="notes">Notes</button>
       <button id="files-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="files">Files</button>
       <button id="integrations-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="integrations">Integrations</button>
-      <a role="menuitem" href="/admin/gateway">Lore Gateway</a>
-      <a role="menuitem" href="/admin/gateway/map">Discover Lore</a>
-      <a role="menuitem" href="/admin/gateway#notifications">Gateway notifications</a>
+      <a id="gateway-toggle" role="menuitem" href="/admin/gateway" data-gateway-manage aria-controls="gateway" aria-expanded="false" hidden>Lore Gateway</a>
+      <a role="menuitem" href="/admin/gateway/map" data-gateway-map aria-controls="gateway" aria-expanded="false">Discover Lore</a>
+      <a role="menuitem" href="/admin/gateway#notifications" data-gateway-manage aria-controls="gateway" aria-expanded="false" hidden>Gateway notifications</a>
       <button id="profile-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="profile">Profile and rules</button>
       <button id="agents-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="agents-panel" hidden>Agents</button>
       <button id="users-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="users" hidden>Users</button>
@@ -900,6 +901,22 @@
     </div>
   </div>
 
+  <section id="gateway" class="board as-page gateway" role="region" aria-labelledby="gateway-title" hidden>
+    <div class="board-head">
+      <h2 id="gateway-title" tabindex="-1">Lore Gateway</h2>
+      <button id="gateway-close" class="ghost small" type="button">Back to overview</button>
+    </div>
+    <nav class="board-tabs gateway-tabs" aria-label="Gateway sections">
+      <a class="board-tab" href="/admin/gateway/map" data-gateway-map>Discover Lore</a>
+      <a class="board-tab" href="/admin/gateway#notifications" data-gateway-manage hidden>Notifications</a>
+      <a class="board-tab" href="/admin/gateway" data-gateway-manage hidden>Connection and sharing</a>
+    </nav>
+    <p id="gateway-status" class="small-text muted" role="status" aria-live="polite" hidden></p>
+    <div id="gateway-scroll" class="board-scroll">
+      <div id="gateway-content"><!-- gateway-content --></div>
+    </div>
+  </section>
+
   <aside id="detail" class="detail" hidden>
     <button id="detail-close" class="ghost close" type="button" aria-label="Close">Close</button>
     <div id="detail-body"></div>
@@ -942,6 +959,9 @@
     <button id="more-todo" class="ghost" type="button" role="menuitem">To-do list</button>
     <button id="more-notes" class="ghost" type="button" role="menuitem">Notes</button>
     <button id="more-integrations" class="ghost" type="button" role="menuitem">Integrations</button>
+    <a class="ghost" role="menuitem" href="/admin/gateway" data-gateway-manage aria-controls="gateway" aria-expanded="false" hidden>Lore Gateway</a>
+    <a class="ghost" role="menuitem" href="/admin/gateway/map" data-gateway-map aria-controls="gateway" aria-expanded="false">Discover Lore</a>
+    <a class="ghost" role="menuitem" href="/admin/gateway#notifications" data-gateway-manage aria-controls="gateway" aria-expanded="false" hidden>Gateway notifications</a>
     <button id="more-profile" class="ghost" type="button" role="menuitem">Profile and rules</button>
     <button id="more-agents" class="ghost" type="button" role="menuitem" hidden>Agents</button>
     <button id="more-users" class="ghost" type="button" role="menuitem" hidden>Users</button>
@@ -968,6 +988,7 @@
 <script src="/admin/databases.js"></script>
 <script src="/admin/whatsapp.js"></script>
 <script src="/admin/wallets.js"></script>
+<script src="/admin/gateway.js"></script>
 <script src="/admin/bento.js"></script>
 </body>
 </html>

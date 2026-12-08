@@ -1,39 +1,46 @@
-:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#080b17;color:#edf0ff}
-*{box-sizing:border-box}
-body{margin:0}
-main{width:min(100% - 2rem,74rem);margin:auto;padding-bottom:4rem}
-header,.section-head{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
-header{min-height:4.5rem;border-bottom:1px solid #2d3459}
-header>a{font-size:1.2rem;font-weight:750}
-nav{display:flex;gap:1rem;flex-wrap:wrap}
-a{color:#a7ceff}
-h1{font-size:clamp(2.4rem,6vw,4.25rem);letter-spacing:-.06em;font-weight:620;margin:1.25rem 0}
-h2,h3,p{margin:.3rem 0 .8rem}
-p{color:#cdd5f0}
-code{overflow-wrap:anywhere}
-.panel{padding:clamp(1rem,3vw,2rem);background:#10162a;border:1px solid #2d3459;border-radius:.9rem;margin:1rem 0}
-article{padding:1rem 0;border-top:1px solid #2d3459;margin-top:1rem}
-form{display:grid;gap:.55rem;margin:.75rem 0;max-width:38rem}
-label{display:grid;gap:.2rem}
-label.check{display:flex;align-items:center;gap:.5rem}
-input,select,textarea,button{font:inherit;color:inherit;background:#131a32;border:1px solid #53638e;border-radius:.35rem;padding:.4rem .65rem}
-button{justify-self:start;background:#21365b;cursor:pointer;font-weight:650}
-button:hover{background:#2e4b78}
-fieldset{border:1px solid #53638e;border-radius:.35rem}
-.record{white-space:pre-wrap}
-.sky{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));align-items:start;gap:2rem;min-height:25rem;padding:3rem 2rem;border:1px solid #2b3658;border-radius:1.3rem;background:radial-gradient(ellipse at 70% 25%,#32255285,transparent 60%),radial-gradient(ellipse at 20% 75%,#163a548c,transparent 60%),#070b1a}
-.star{align-self:start;text-align:center;z-index:0}
-.star:nth-child(3n+2){margin-top:3rem}
-.star:nth-child(4n+3){margin-top:1.25rem}
-.star summary{display:grid;justify-items:center;gap:.7rem;min-height:3.5rem;cursor:pointer;list-style:none}
-.star summary::-webkit-details-marker{display:none}
-.point{margin:.35rem;width:.6rem;height:.6rem;border-radius:50%;background:#eaf6ff;box-shadow:0 0 .5rem .25rem #a9e8f6,0 0 1.75rem .45rem #6998df}
-.star:nth-child(3n+2) .point{box-shadow:0 0 .5rem .25rem #e1b8fb,0 0 1.75rem .45rem #a270e5}
-.system{padding:.7rem;margin-top:.5rem;border:1px solid #47567e;border-radius:.6rem;background:#141c37;text-align:left}
-.system label{display:grid;grid-template-columns:5rem 1fr auto;align-items:center;gap:.3rem;margin:.3rem 0}
-meter{width:100%;min-width:0}
-.system a{display:inline-block;margin-top:.45rem}
-@media(max-width:34rem){.sky{padding:1.3rem;gap:1rem}.star:nth-child(n){margin-top:0}}
-
-.connection-fields{display:grid;gap:.55rem}
-.connection:not(:has(input[name="enabled"]:checked)) .connection-fields{display:none}
+/* Gateway inherits Lore's frame, type, controls and theme. Keep every rule
+   scoped so its forms and map cannot restyle another admin section. */
+#gateway { gap: 12px; }
+#gateway .board-head { flex-wrap: wrap; }
+#gateway .board-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+#gateway .gateway-tabs { flex-wrap: wrap; max-width: none; align-self: flex-start; }
+#gateway .gateway-tabs a { text-decoration: none; text-align: center; }
+#gateway .gateway-tabs a[aria-current="page"] { color: var(--text); background: rgba(111, 182, 255, .12); }
+#gateway-status { margin: 0; }
+#gateway-content { max-width: 1180px; width: 100%; margin: 0 auto; }
+#gateway-content h2 { color: var(--text); font-size: 12px; margin: 0 0 12px; }
+#gateway-content h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+#gateway-content p { color: var(--muted); margin: 6px 0 12px; }
+#gateway-content p[role="alert"] { color: var(--danger); }
+#gateway-content a { color: var(--accent); }
+#gateway-content code { overflow-wrap: anywhere; font-family: var(--mono); }
+#gateway-content .panel { margin: 0 0 16px; padding: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+#gateway-content article { padding: 14px 0; border-top: 1px solid var(--line); }
+#gateway-content form { display: grid; gap: 12px; margin: 12px 0; max-width: 680px; }
+#gateway-content label { display: grid; gap: 6px; min-width: 0; }
+#gateway-content label.check { display: flex; align-items: center; gap: 10px; }
+#gateway-content input:not([type="checkbox"]),
+#gateway-content select, #gateway-content textarea { width: 100%; min-width: 0; }
+#gateway-content input[type="checkbox"] { flex: none; }
+#gateway-content button { justify-self: start; }
+#gateway-content fieldset { display: grid; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+#gateway-content legend { color: var(--muted); padding: 0 5px; }
+#gateway-content .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+#gateway-content .record { white-space: pre-wrap; overflow-wrap: anywhere; }
+#gateway-content .connection-fields { display: grid; gap: 12px; }
+#gateway-content .connection:not(:has(input[name="enabled"]:checked)) .connection-fields { display: none; }
+#gateway-content .sky { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); align-items: start; gap: 16px; padding: 12px 0; }
+#gateway-content .star { padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+#gateway-content .star summary { display: flex; align-items: center; gap: 10px; min-height: 30px; cursor: pointer; overflow-wrap: anywhere; }
+#gateway-content .point { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px rgba(111, 182, 255, .35); }
+#gateway-content .system { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+#gateway-content .system label { display: grid; grid-template-columns: 70px 1fr auto; align-items: center; gap: 8px; margin: 8px 0; font-size: 12px; }
+#gateway-content .system meter { width: 100%; min-width: 0; accent-color: var(--accent); }
+#gateway-content .system a { display: inline-block; margin-top: 8px; }
+#more a[aria-controls="gateway"] { display: flex; align-items: center; min-height: 44px; padding: 10px 12px; color: var(--text); text-decoration: none; }
+@media (max-width: 760px) {
+  #gateway .gateway-tabs { align-self: stretch; }
+  #gateway .gateway-tabs a { flex: 1 1 auto; min-height: 44px; display: flex; align-items: center; justify-content: center; padding: 8px 10px; }
+  #gateway-content .panel { padding: 14px; }
+  #gateway-content button { min-height: 44px; }
+}

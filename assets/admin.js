@@ -7200,6 +7200,11 @@ const isPhone = () => PHONE.matches;
 
 /* Each destination: whether it is showing, and how to show or hide it. */
 const DESTINATIONS = {
+  gateway: {
+    shown: () => !$("gateway").hidden,
+    open: () => { $("gateway").hidden = false; },
+    close: () => window.closeGatewayPanel(),
+  },
   side: {
     shown: () => $("side").classList.contains("open"),
     open: () => { $("side").classList.add("open"); $("side-toggle").setAttribute("aria-expanded", "true"); },
@@ -7247,7 +7252,7 @@ const DESTINATIONS = {
   },
 };
 /* Profile, Users, Agents, Integrations and Backup live behind the More tab. */
-const TAB_OF = { side: "side", feed: "feed", board: "board", files: "files", integrations: "more", profile: "more", users: "more", agents: "more", backup: "more" };
+const TAB_OF = { side: "side", feed: "feed", board: "board", files: "files", integrations: "more", profile: "more", users: "more", agents: "more", backup: "more", gateway: "more" };
 
 function moreOpen() { return !$("more").hidden; }
 
@@ -7264,7 +7269,7 @@ function closeMore() {
 }
 
 function currentDestination() {
-  for (const name of ["integrations", "profile", "users", "agents", "backup", "notes", "todo", "board", "files", "side", "feed", "memories", "graphview"]) {
+  for (const name of ["gateway", "integrations", "profile", "users", "agents", "backup", "notes", "todo", "board", "files", "side", "feed", "memories", "graphview"]) {
     if (DESTINATIONS[name] && DESTINATIONS[name].shown()) return name;
   }
   return "graph";
@@ -7288,7 +7293,7 @@ function showDestination(name) {
     if (other !== name && destination.shown()) destination.close();
   }
   if (name !== "graph" && !DESTINATIONS[name].shown()) DESTINATIONS[name].open();
-  for (const sheet of [$("side"), $("feed"), $("board"), $("files"), $("integrations"), $("profile"), $("users"), $("agents-panel"), $("backup")]) sheet.scrollTop = 0;
+  for (const sheet of [$("side"), $("feed"), $("board"), $("files"), $("integrations"), $("profile"), $("users"), $("agents-panel"), $("backup"), $("gateway")]) sheet.scrollTop = 0;
   syncTabs();
 }
 
@@ -7315,7 +7320,7 @@ $("more-logout").addEventListener("click", () => { closeMore(); $("logout").clic
 /* On a phone only one panel shows at a time: whichever opened last wins,
    whatever code path opened it. */
 {
-  const panels = { side: $("side"), feed: $("feed"), board: $("board"), files: $("files"), integrations: $("integrations"), profile: $("profile"), users: $("users"), agents: $("agents-panel"), backup: $("backup"), notes: $("notes"), todo: $("todo") };
+  const panels = { side: $("side"), feed: $("feed"), board: $("board"), files: $("files"), integrations: $("integrations"), profile: $("profile"), users: $("users"), agents: $("agents-panel"), backup: $("backup"), notes: $("notes"), todo: $("todo"), gateway: $("gateway") };
   const observer = new MutationObserver((records) => {
     if (isPhone()) {
       // The last record is the newest change; the panel it opened stays.
