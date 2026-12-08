@@ -584,7 +584,7 @@
   // A pick in the Settings menu (a section, Sign out) closes it; the
   // graph mode stays open to show the choice.
   menus.settings.menu.addEventListener("click", (event) => {
-    if (event.target.closest("button") && !event.target.closest("#graph-mode-choice")) closeMenus();
+    if (event.target.closest("button, a[href]") && !event.target.closest("#graph-mode-choice")) closeMenus();
   });
   for (const item of menus.agents.menu.querySelectorAll(".menu-item")) item.addEventListener("click", () => closeMenus());
   $("agents-menu-manage").addEventListener("click", () => showDestination("agents"));

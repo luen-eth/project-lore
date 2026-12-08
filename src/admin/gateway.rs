@@ -102,6 +102,12 @@ fn page(title: &str, content: &str) -> Response {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
     );
+    // Native form POSTs need their Origin for the admin write check.
+    // The default no-referrer policy would make the browser send Origin: null.
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     response
 }
 
