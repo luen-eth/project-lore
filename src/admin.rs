@@ -77,10 +77,16 @@ const NEIGHBOURS: usize = 3;
 const RECAPTCHA_ACTION: &str = "login";
 /// Actions shown in the feed when the page opens.
 const FEED_LENGTH: usize = 60;
-/// Largest backup file accepted for import.
-const MAX_BACKUP_BYTES: usize = 512 * 1024 * 1024;
+/// JSON is expanded into owned records while importing. Larger stores
+/// should use the full SQLite backup, which is streamed from disk.
+const MAX_BACKUP_BYTES: usize = 64 * 1024 * 1024;
+const JSON_UPLOAD_IDLE: Duration = Duration::from_secs(30);
+const JSON_UPLOAD_TOTAL: Duration = Duration::from_secs(5 * 60);
 /// Largest full database backup accepted for restore: 2 GiB.
 const MAX_FULL_RESTORE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// A stalled upload must not monopolise the backup/restore slot.
+const RESTORE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const RESTORE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Largest profile or rule edit accepted.
 const MAX_JSON_BYTES: usize = 64 * 1024;
 /// Largest file upload accepted: a 2 MiB file as base64, inside its JSON.
@@ -580,6 +586,11 @@ pub struct SignInOptions {
     pub session_ip_bind: IpBind,
 }
 
+/// Credentials and in-flight authentication proofs belong to one restore
+/// generation. A request captures it before reading any credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AuthEpoch(u64);
+
 pub struct Admin {
     pub db: Db,
     pub password: String,
@@ -599,6 +610,9 @@ pub struct Admin {
     /// lore's own secrets, redacted from the Test button's answer too.
     guard: ops::Guard,
     sessions: Mutex<HashMap<String, AdminSession>>,
+    /// Serializes authentication publication with restore invalidation.
+    /// Always acquired before the sessions, pending or ceremony locks.
+    auth_epoch: Mutex<AuthEpoch>,
     /// Tokens of sessions ended because they were used from another
     /// address, and when: the page says why it was signed out.
     ended_by_address: Mutex<HashMap<String, Instant>>,
@@ -624,9 +638,9 @@ pub struct Admin {
     /// takes 19 MiB and a core, so a flood of sign-ins is answered 429
     /// rather than queued.
     argon: Arc<tokio::sync::Semaphore>,
-    /// Set while a full backup is being written or a full restore runs:
+    /// Set while a backup is being written or a restore runs:
     /// one at a time.
-    busy: AtomicBool,
+    busy: Arc<AtomicBool>,
     http: reqwest::Client,
     /// Where reCAPTCHA tokens are verified: Google, except in the tests.
     recaptcha_verify_url: String,
@@ -663,9 +677,9 @@ pub struct Admin {
 const TERMINAL_RECHECK: Duration = Duration::from_secs(30);
 
 /// Clears `Admin::busy` when the work that set it ends, however it ends.
-struct BusyGuard<'a>(&'a AtomicBool);
+struct BusyGuard(Arc<AtomicBool>);
 
-impl Drop for BusyGuard<'_> {
+impl Drop for BusyGuard {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
@@ -703,6 +717,7 @@ impl Admin {
             vault,
             guard,
             sessions: Mutex::new(HashMap::new()),
+            auth_epoch: Mutex::new(AuthEpoch(0)),
             ended_by_address: Mutex::new(HashMap::new()),
             #[cfg(test)]
             proxy_trust: None,
@@ -717,7 +732,7 @@ impl Admin {
             // Five wrong attempts lock the address out for fifteen minutes.
             logins: RateLimiter::new(5, Duration::from_secs(15 * 60)),
             argon: Arc::new(tokio::sync::Semaphore::new(ARGON_PERMITS)),
-            busy: AtomicBool::new(false),
+            busy: Arc::new(AtomicBool::new(false)),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(8))
                 .build()
@@ -855,6 +870,27 @@ impl Admin {
         self.ceremonies.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn auth_epoch(&self) -> AuthEpoch {
+        *self.auth_epoch.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Keep this guard until a session, pending sign-in or challenge has
+    /// been inserted. Restore either clears that insertion afterwards,
+    /// or changes the generation first and refuses the stale proof here.
+    fn publish_auth(&self, expected: AuthEpoch) -> Option<std::sync::MutexGuard<'_, AuthEpoch>> {
+        let epoch = self.auth_epoch.lock().unwrap_or_else(|e| e.into_inner());
+        (*epoch == expected).then_some(epoch)
+    }
+
+    /// Invalidates completed and in-flight authentication together.
+    /// No authentication map may be held before entering this method.
+    fn invalidate_auth_state(&self) {
+        let mut epoch = self.auth_epoch.lock().unwrap_or_else(|e| e.into_inner());
+        epoch.0 = epoch.0.wrapping_add(1);
+        self.sessions().clear();
+        self.clear_sign_in_state();
+    }
+
     /// Forgets every pending sign-in and WebAuthn challenge, after a full
     /// restore replaced the credentials they were made for.
     fn clear_sign_in_state(&self) {
@@ -911,6 +947,16 @@ impl Admin {
         Some(token)
     }
 
+    fn rotate_session_at(
+        &self,
+        old: &str,
+        reauthenticated: bool,
+        epoch: AuthEpoch,
+    ) -> Option<String> {
+        let _publication = self.publish_auth(epoch)?;
+        self.rotate_session(old, reauthenticated)
+    }
+
     /// Seconds the session a request carries stays fresh; 0 when it is not
     /// fresh or not signed in.
     fn fresh_for(&self, headers: &HeaderMap) -> u64 {
@@ -934,12 +980,13 @@ impl Admin {
         }
     }
 
-    /// One full backup or restore at a time.
-    fn try_busy(&self) -> Option<BusyGuard<'_>> {
+    /// One backup or restore at a time. The job owns the guard, so a
+    /// disconnected HTTP caller cannot release its slot early.
+    fn try_busy(&self) -> Option<BusyGuard> {
         self.busy
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .ok()
-            .map(|_| BusyGuard(&self.busy))
+            .map(|_| BusyGuard(self.busy.clone()))
     }
 }
 
@@ -1137,7 +1184,9 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .route("/admin/api/export", get(export))
         .route(
             "/admin/api/import",
-            post(import).layer(DefaultBodyLimit::max(MAX_BACKUP_BYTES)),
+            // The handler reserves its slot before reading, streams to
+            // disk with a byte/time cap, then parses off the async workers.
+            post(import).layer(DefaultBodyLimit::disable()),
         )
         .route("/admin/api/backup/full", get(full_backup))
         // The upload is streamed to disk with its own cap.
@@ -1308,6 +1357,7 @@ async fn security_headers(request: Request, next: Next) -> Response {
 /// for reads, the route's permission for everything else. The signed-in
 /// user is handed to the handler as a request extension.
 async fn guard(State(admin): State<Arc<Admin>>, mut request: Request, next: Next) -> Response {
+    request.extensions_mut().insert(admin.auth_epoch());
     let pattern = request
         .extensions()
         .get::<MatchedPath>()
@@ -1652,6 +1702,7 @@ async fn check_builtin_login(admin: &Arc<Admin>, username: &str, password: Strin
 
 async fn login(
     State(admin): State<Arc<Admin>>,
+    Extension(epoch): Extension<AuthEpoch>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(form): Json<LoginForm>,
@@ -1733,6 +1784,7 @@ async fn login(
         );
         return finish_sign_in(
             &admin,
+            epoch,
             &ip,
             address,
             user,
@@ -1751,10 +1803,13 @@ async fn login(
     })
     .await;
     match factors {
-        Ok(Ok(factors)) if factors.any => security::start_pending(&admin, &ip, user, factors),
+        Ok(Ok(factors)) if factors.any => {
+            security::start_pending(&admin, epoch, &ip, user, factors)
+        }
         Ok(Ok(_)) => {
             finish_sign_in(
                 &admin,
+                epoch,
                 &ip,
                 address,
                 user,
@@ -1849,8 +1904,13 @@ const LIMIT_SUPPRESSED: &str = "suppressed";
 
 /// Starts the session of a completed sign-in, whichever way it went, and
 /// answers like a successful `/login`: a new token, the session cookie.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one shared completion path for all sign-in methods"
+)]
 async fn finish_sign_in(
     admin: &Arc<Admin>,
+    epoch: AuthEpoch,
     ip: &str,
     address: Option<IpAddr>,
     user: SignedIn,
@@ -1881,7 +1941,15 @@ async fn finish_sign_in(
     let session_token = token.clone();
     let detail = methods.join("+");
     let started = tokio::task::spawn_blocking(move || {
-        start_session_with(&state, &session_token, user, methods, break_glass, address)
+        start_session_with(
+            &state,
+            epoch,
+            &session_token,
+            user,
+            methods,
+            break_glass,
+            address,
+        )
     })
     .await;
     let user = match started {
@@ -1940,6 +2008,7 @@ fn expired_cookie(name: &str) -> String {
 fn start_session(admin: &Admin, token: &str, user: SignedIn) -> anyhow::Result<Option<SignedIn>> {
     start_session_with(
         admin,
+        admin.auth_epoch(),
         token,
         user,
         vec!["password"],
@@ -1952,16 +2021,20 @@ fn start_session(admin: &Admin, token: &str, user: SignedIn) -> anyhow::Result<O
 /// under the sessions lock: a change made while the password was being
 /// checked (disabled, deleted, other permissions) either shows here or
 /// ends this session right after, because `end_sessions_of` needs the same
-/// lock. A built-in user still needs its environment variable. `None` when
-/// the user is gone or disabled.
+/// lock. A built-in user still needs its environment variable. A proof
+/// from before a restore is refused even when the user ID and name match.
 fn start_session_with(
     admin: &Admin,
+    epoch: AuthEpoch,
     token: &str,
     mut user: SignedIn,
     methods: Vec<&'static str>,
     break_glass: bool,
     address: Option<IpAddr>,
 ) -> anyhow::Result<Option<SignedIn>> {
+    let Some(_publication) = admin.publish_auth(epoch) else {
+        return Ok(None);
+    };
     let mut sessions = admin.sessions();
     match user.user_id {
         Some(id) => match admin.db.user(id)? {
@@ -2493,6 +2566,7 @@ async fn full_backup(State(admin): State<Arc<Admin>>) -> Response {
     };
     let db = admin.db.clone();
     let snapshot = tokio::task::spawn_blocking(move || -> anyhow::Result<(std::fs::File, u64)> {
+        let _busy = busy;
         let path = db.temp_path("backup")?;
         let opened = db.snapshot_to(&path).and_then(|()| {
             let file = std::fs::File::open(&path)?;
@@ -2505,7 +2579,6 @@ async fn full_backup(State(admin): State<Arc<Admin>>) -> Response {
         opened
     })
     .await;
-    drop(busy);
     let (file, length) = match snapshot {
         Ok(Ok(pair)) => pair,
         Ok(Err(error)) => {
@@ -2557,7 +2630,7 @@ async fn full_backup(State(admin): State<Arc<Admin>>) -> Response {
 fn conflict() -> Response {
     (
         StatusCode::CONFLICT,
-        Json(json!({ "error": "a full backup or restore is already running; try again shortly" })),
+        Json(json!({ "error": "a backup or restore is already running; try again shortly" })),
     )
         .into_response()
 }
@@ -2573,8 +2646,9 @@ fn refused(check: &str, message: &str) -> Response {
 /// Replaces the whole database with an uploaded `.sqlite` full backup.
 /// The upload is streamed to a temporary file and checked before anything
 /// is touched; a safety copy of the current database is written; then the
-/// backup is loaded all or nothing. Any refusal leaves the live database
-/// as it was and names the check that failed.
+/// prepared backup is installed and verified under the maintenance lock.
+/// Validation refusals leave the live database unchanged; a failed
+/// installation verification attempts recovery and reports its outcome.
 async fn full_restore(
     State(admin): State<Arc<Admin>>,
     Extension(me): Extension<SignedIn>,
@@ -2588,7 +2662,7 @@ async fn full_restore(
     if declared.is_some_and(|length| length > MAX_FULL_RESTORE_BYTES) {
         return too_large();
     }
-    let Some(_busy) = admin.try_busy() else {
+    let Some(busy) = admin.try_busy() else {
         return conflict();
     };
     // Owns the temporary file from before the first byte arrives: however
@@ -2607,22 +2681,12 @@ async fn full_restore(
         Err(Upload::Failed(reason)) => refused("upload", &reason),
         Ok(0) => refused("upload", "the upload was empty"),
         Ok(_) => {
-            let state = admin.clone();
             // The blocking work owns the file now: if the client leaves
             // while it runs, the file is removed when it ends, not before.
-            let outcome = tokio::task::spawn_blocking(move || {
-                let temp = temp;
-                restore_prepared(&state, &me, &temp.0)
-            })
-            .await;
-            // A full database brings its own browser allowlist (a full
-            // restore needs every permission).
-            if let Some(browser) = &admin.browser {
-                browser.refresh_policy();
-            }
+            let outcome = start_full_restore_job(admin, me, busy, temp).await;
             match outcome {
                 Ok(Ok(value)) => Json(value).into_response(),
-                Ok(Err(refusal)) if refusal.check == "after-load" => (
+                Ok(Err(refusal)) if matches!(refusal.check, "after-load" | "rolled-back") => (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": refusal.message, "check": refusal.check })),
                 )
@@ -2638,6 +2702,27 @@ async fn full_restore(
             }
         }
     }
+}
+
+fn start_full_restore_job(
+    admin: Arc<Admin>,
+    me: SignedIn,
+    busy: BusyGuard,
+    temp: TempFile,
+) -> tokio::task::JoinHandle<Result<serde_json::Value, db::Refusal>> {
+    let work = crate::shutdown::Work::start();
+    tokio::task::spawn_blocking(move || {
+        let (_work, _busy, temp) = (work, busy, temp);
+        let outcome = restore_prepared(&admin, &me, &temp.0);
+        // These updates belong to the job, not to the HTTP waiter.
+        if let Some(browser) = &admin.browser {
+            browser.refresh_policy();
+        }
+        if let Err(refusal) = &outcome {
+            tracing::warn!(check = refusal.check, reason = %refusal.message, "full restore job failed");
+        }
+        outcome
+    })
 }
 
 /// A temporary database file, removed (with its journal files) when this
@@ -2666,13 +2751,22 @@ enum Upload {
 /// Streams a request body to `path`, never holding more than one chunk in
 /// memory. Returns the byte count.
 async fn receive_upload(body: Body, path: &std::path::Path) -> Result<u64, Upload> {
+    tokio::time::timeout(RESTORE_UPLOAD_TIMEOUT, receive_upload_chunks(body, path))
+        .await
+        .map_err(|_| Upload::Failed("the upload exceeded the 15 minute time limit".into()))?
+}
+
+async fn receive_upload_chunks(body: Body, path: &std::path::Path) -> Result<u64, Upload> {
     use tokio::io::AsyncWriteExt;
     let mut file = tokio::fs::File::create(path)
         .await
         .map_err(|error| Upload::Failed(format!("the upload could not be stored: {error}")))?;
     let mut stream = body.into_data_stream();
     let mut total: u64 = 0;
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = tokio::time::timeout(RESTORE_IDLE_TIMEOUT, stream.next())
+        .await
+        .map_err(|_| Upload::Failed("the upload stalled for more than 30 seconds".into()))?
+    {
         let chunk = chunk.map_err(|_| Upload::Failed("the upload was interrupted".into()))?;
         total += chunk.len() as u64;
         if total > MAX_FULL_RESTORE_BYTES {
@@ -2699,36 +2793,39 @@ fn restore_prepared(
 ) -> Result<serde_json::Value, db::Refusal> {
     db::check_full_backup(path)?;
     db::prepare_full_backup(path)?;
-    let snapshot = admin
-        .db
-        .write_safety_snapshot()
-        .map_err(|error| db::Refusal {
+    let (counts, snapshot) = admin.db.load_full_backup(path).map_err(|error| match error {
+        db::LoadError::Snapshot(error) => db::Refusal {
             check: "snapshot",
             message: format!(
                 "the safety copy of the current database could not be written: {error}"
             ),
-        })?;
-    let counts = admin.db.load_full_backup(path).map_err(|error| match error {
+        },
         db::LoadError::Unchanged(error) => db::Refusal {
             check: "load",
             message: format!("the backup could not be loaded; nothing changed: {error}"),
         },
+        db::LoadError::RolledBack(error) => {
+            invalidate_restored_sessions(admin);
+            tracing::error!(%error, "full restore failed; the previous database was recovered");
+            note_activity(admin, "restore", "A full restore failed verification; the previous database was recovered. Sign in again.");
+            db::Refusal {
+                check: "rolled-back",
+                message: format!("The restore failed verification and was rolled back: {error}. Sign in again."),
+            }
+        }
         db::LoadError::Replaced(error) => {
-            tracing::error!(%error, snapshot = %snapshot, "a full restore failed after the database was replaced");
-            // The sessions follow what the database now holds.
-            keep_sessions_of_existing_users(admin);
-            admin.clear_sign_in_state();
+            tracing::error!(%error, "a full restore failed and needs recovery from its safety copy");
+            invalidate_restored_sessions(admin);
             db::Refusal {
                 check: "after-load",
                 message: format!(
-                    "the backup replaced the database, but a later step failed: {error}. The \
-                     database may now be the backup without lore's latest schema changes; \
-                     restart lore, which runs them again. The database as it was before the \
-                     restore is in the safety copy {snapshot} in the data directory."
+                    "The restore and its automatic recovery failed: {error}. Stop writes and \
+                     recover the named safety copy from the data directory before using lore."
                 ),
             }
         }
     })?;
+    invalidate_restored_sessions(admin);
     // Derived state: vectors from another model are dropped and computed
     // again in the background, like after a JSON restore.
     // The worker also takes up the restored choice of model, and a switch
@@ -2739,10 +2836,6 @@ fn restore_prepared(
         tracing::warn!(%error, "checking the embedding model after a restore failed");
     }
     admin.embedder.wake();
-    keep_sessions_of_existing_users(admin);
-    // Pending sign-ins and challenges were made for the replaced
-    // credentials.
-    admin.clear_sign_in_state();
     let entries = counts
         .iter()
         .find(|(table, _)| table == "entries")
@@ -2757,29 +2850,17 @@ fn restore_prepared(
         .into_iter()
         .map(|(table, count)| (table, json!(count)))
         .collect();
-    Ok(json!({ "ok": true, "tables": tables, "snapshot": snapshot }))
+    Ok(json!({ "ok": true, "tables": tables, "snapshot": snapshot, "sign_in_again": true }))
 }
 
-/// After a full restore, a stored user's session stays only when the
-/// restored database has that user, enabled, with the same permissions.
-fn keep_sessions_of_existing_users(admin: &Admin) {
-    let users: HashMap<i64, db::User> = match admin.db.users() {
-        Ok(list) => list.into_iter().map(|user| (user.id, user)).collect(),
-        Err(error) => {
-            tracing::warn!(%error, "listing users after a restore failed; ending their sessions");
-            HashMap::new()
-        }
-    };
-    admin
-        .sessions()
-        .retain(|_, session| match session.user.user_id {
-            None => true,
-            Some(id) => users.get(&id).is_some_and(|user| {
-                user.username == session.user.username
-                    && !user.disabled
-                    && user.perms() == session.user.perms
-            }),
-        });
+/// Names, IDs and permissions are not proof that credentials survived a
+/// restore. Built-in users also have database-backed password/MFA state.
+/// Every account must authenticate again against the restored credentials.
+fn invalidate_restored_sessions(admin: &Admin) {
+    admin.invalidate_auth_state();
+    if let Some(oauth) = &admin.oauth {
+        oauth.clear_pending();
+    }
 }
 
 /// Everything the visualisation draws.
@@ -2828,6 +2909,7 @@ async fn pulse(State(admin): State<Arc<Admin>>) -> Response {
 async fn events(
     State(admin): State<Arc<Admin>>,
     Extension(me): Extension<SignedIn>,
+    headers: HeaderMap,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     // A run's output (its lines, and the summary of its end) needs the
     // `agents` permission; everyone signed in sees that a run started and
@@ -2888,7 +2970,30 @@ async fn events(
             .merge(browser)
             .merge(embedding),
     );
+    let token = cookie(&headers, COOKIE).unwrap_or_default();
+    let (watch_admin, watch_token, watch_user) = (admin.clone(), token.clone(), me.clone());
+    // Recheck before every event as well as while idle. An already open
+    // stream must stop when a restore, sign-out or permission edit ends
+    // the session, including in hidden tabs that do not run JS timers.
+    let ended = async move {
+        while event_session_is_live(&watch_admin, &watch_token, &watch_user) {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    };
+    let stream = futures_util::StreamExt::take_while(stream, move |_| {
+        std::future::ready(event_session_is_live(&admin, &token, &me))
+    });
+    let stream = futures_util::StreamExt::take_until(stream, Box::pin(ended));
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
+}
+
+fn event_session_is_live(admin: &Admin, token: &str, expected: &SignedIn) -> bool {
+    admin.sessions().get(token).is_some_and(|session| {
+        session.expires > Instant::now()
+            && session.user.user_id == expected.user_id
+            && session.user.username == expected.username
+            && session.user.perms == expected.perms
+    })
 }
 
 /// A run event as a user without the `agents` permission gets it: no
@@ -2904,37 +3009,77 @@ fn run_event_for_viewers(mut run: serde_json::Value) -> Option<serde_json::Value
     Some(run)
 }
 
-/// Downloads the whole store as one JSON file.
+/// Downloads the store as JSON. Only one backup job runs at a time; both
+/// reading the records and serialising them happen off the async workers.
+/// Spooling avoids retaining a second, full-size serialised byte buffer.
 async fn export(State(admin): State<Arc<Admin>>) -> Response {
+    let Some(busy) = admin.try_busy() else {
+        return conflict();
+    };
     let db = admin.db.clone();
-    match tokio::task::spawn_blocking(move || db.export()).await {
-        Ok(Ok(backup)) => {
-            let stamp: String = backup
-                .exported_at
-                .chars()
-                .filter(|c| c.is_ascii_digit())
-                .collect();
-            let name = format!("attachment; filename=\"project-lore-backup-{stamp}.json\"");
-            match serde_json::to_vec(&backup) {
-                Ok(body) => (
-                    [
-                        (header::CONTENT_TYPE, "application/json".to_string()),
-                        (header::CONTENT_DISPOSITION, name),
-                    ],
-                    body,
-                )
-                    .into_response(),
+    let snapshot = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        use std::io::Write;
+        let _busy = busy;
+        let temp = TempFile(db.temp_path_with("json-export", "json")?);
+        let backup = db.export()?;
+        let stamp: String = backup
+            .exported_at
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
+        let file = std::fs::File::create(&temp.0)?;
+        let mut writer = std::io::BufWriter::new(file);
+        serde_json::to_writer(&mut writer, &backup)?;
+        writer.flush()?;
+        drop(writer);
+        drop(backup);
+        let file = std::fs::File::open(&temp.0)?;
+        let length = file.metadata()?.len();
+        // The open handle keeps the snapshot alive after its name goes.
+        Ok((file, length, stamp))
+    })
+    .await;
+    let (mut file, length, stamp) = match snapshot {
+        Ok(Ok(snapshot)) => snapshot,
+        other => {
+            tracing::error!(?other, "export failed");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut buffer = vec![0u8; 256 * 1024];
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    if sender
+                        .blocking_send(Ok(Bytes::copy_from_slice(&buffer[..read])))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 Err(error) => {
-                    tracing::error!(%error, "serialising the backup failed");
-                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    let _ = sender.blocking_send(Err(error));
+                    break;
                 }
             }
         }
-        other => {
-            tracing::error!(?other, "export failed");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"project-lore-backup-{stamp}.json\""),
+            ),
+            (header::CONTENT_LENGTH, length.to_string()),
+        ],
+        Body::from_stream(ReceiverStream::new(receiver)),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -2943,16 +3088,54 @@ struct ImportOptions {
     mode: String,
 }
 
+enum JsonUpload {
+    TooLarge,
+    TimedOut,
+    Failed,
+}
+
+/// JSON uploads are spooled before they are parsed, so raw input and the
+/// expanded records never need to be held together in memory.
+async fn receive_json_backup(body: Body, path: &std::path::Path) -> Result<(), JsonUpload> {
+    use tokio::io::AsyncWriteExt;
+    let mut file = tokio::fs::File::create(path)
+        .await
+        .map_err(|_| JsonUpload::Failed)?;
+    let mut stream = body.into_data_stream();
+    let mut received = 0usize;
+    loop {
+        let chunk = tokio::time::timeout(JSON_UPLOAD_IDLE, stream.next())
+            .await
+            .map_err(|_| JsonUpload::TimedOut)?;
+        let Some(chunk) = chunk else { break };
+        let chunk = chunk.map_err(|_| JsonUpload::Failed)?;
+        if chunk.len() > MAX_BACKUP_BYTES.saturating_sub(received) {
+            return Err(JsonUpload::TooLarge);
+        }
+        received += chunk.len();
+        file.write_all(&chunk)
+            .await
+            .map_err(|_| JsonUpload::Failed)?;
+    }
+    file.flush().await.map_err(|_| JsonUpload::Failed)
+}
+
+fn json_backup_too_large() -> Response {
+    (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        Json(json!({ "error": "JSON backups may be at most 64 MiB; use a full SQLite backup for a larger store" })),
+    )
+        .into_response()
+}
+
 /// Loads a backup: either merged into what is here or replacing it.
 async fn import(
     State(admin): State<Arc<Admin>>,
     Extension(me): Extension<SignedIn>,
     Query(options): Query<ImportOptions>,
-    Json(mut backup): Json<Backup>,
+    headers: HeaderMap,
+    body: Body,
 ) -> Response {
-    // The browser allowlist widens what the agent browser reaches: only a
-    // user who may change it on the page (`agents`) imports it.
-    backup.keep_browser_allow = !me.perms.contains(Perm::Agents);
     let replace = match options.mode.as_str() {
         "replace" => true,
         "merge" => false,
@@ -2964,13 +3147,74 @@ async fn import(
                 .into_response();
         }
     };
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .is_some_and(|value| {
+            let value = value.to_ascii_lowercase();
+            value == "application/json"
+                || (value.starts_with("application/") && value.ends_with("+json"))
+        });
+    if !is_json {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(json!({ "error": "use Content-Type: application/json" })),
+        )
+            .into_response();
+    }
+    if headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > MAX_BACKUP_BYTES as u64)
+    {
+        return json_backup_too_large();
+    }
+    let Some(busy) = admin.try_busy() else {
+        return conflict();
+    };
+    let temp = match admin.db.temp_path_with("json-import", "json") {
+        Ok(path) => TempFile(path),
+        Err(error) => {
+            tracing::error!(%error, "no temporary file for the JSON import");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    match tokio::time::timeout(JSON_UPLOAD_TOTAL, receive_json_backup(body, &temp.0)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(JsonUpload::TooLarge)) => return json_backup_too_large(),
+        Err(_) | Ok(Err(JsonUpload::TimedOut)) => {
+            return (
+                StatusCode::REQUEST_TIMEOUT,
+                Json(json!({ "error": "the JSON upload timed out; nothing changed" })),
+            )
+                .into_response();
+        }
+        Ok(Err(JsonUpload::Failed)) => {
+            return bad_request("the JSON upload could not be stored; nothing changed");
+        }
+    }
     let state = admin.clone();
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        // The slot and spool belong to the job, even if the HTTP request
+        // ends while parsing, importing or refreshing process state.
+        let _busy = busy;
+        let temp = temp;
+        let reader = std::io::BufReader::new(std::fs::File::open(&temp.0)?);
+        let mut backup: Backup = serde_json::from_reader(reader)?;
+        // The browser allowlist widens what the agent browser reaches:
+        // only someone with the agents permission may import it.
+        backup.keep_browser_allow = !me.perms.contains(Perm::Agents);
         let (added, present) = if replace {
             (state.db.restore(&backup)?, 0)
         } else {
             state.db.merge(&backup)?
         };
+        if let Some(browser) = &state.browser {
+            browser.refresh_policy();
+        }
         let (tool, summary) = if replace {
             ("restore", format!("{added} entries restored"))
         } else {
@@ -3011,9 +3255,6 @@ async fn import(
         Ok(json!({ "added": added, "present": present, "replaced": replace }))
     })
     .await;
-    if let Some(browser) = &admin.browser {
-        browser.refresh_policy();
-    }
     match result {
         Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(error)) => (
@@ -5062,6 +5303,147 @@ fn random_token() -> Result<String, getrandom::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn json_backup_slot_is_reserved_before_a_body_is_read() {
+        let (_base, admin) = serve().await;
+        let busy = admin.try_busy().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        let body = Body::from_stream(tokio_stream::pending::<Result<Bytes, std::io::Error>>());
+        let response = tokio::time::timeout(
+            Duration::from_millis(200),
+            import(
+                State(admin.clone()),
+                Extension(SignedIn::builtin_admin()),
+                Query(ImportOptions {
+                    mode: "merge".into(),
+                }),
+                headers,
+                body,
+            ),
+        )
+        .await
+        .expect("a busy import must refuse without waiting for its body");
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            export(State(admin.clone())).await.status(),
+            StatusCode::CONFLICT
+        );
+        drop(busy);
+        assert!(admin.try_busy().is_some());
+    }
+
+    #[tokio::test]
+    async fn oversized_json_is_refused_before_upload_and_failed_json_cleans_up() {
+        let (_base, admin) = serve().await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        headers.insert(
+            header::CONTENT_LENGTH,
+            (MAX_BACKUP_BYTES + 1).to_string().parse().unwrap(),
+        );
+        let response = tokio::time::timeout(
+            Duration::from_millis(200),
+            import(
+                State(admin.clone()),
+                Extension(SignedIn::builtin_admin()),
+                Query(ImportOptions {
+                    mode: "merge".into(),
+                }),
+                headers.clone(),
+                Body::from_stream(tokio_stream::pending::<Result<Bytes, std::io::Error>>()),
+            ),
+        )
+        .await
+        .expect("a declared oversized body must not be read");
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        headers.remove(header::CONTENT_LENGTH);
+        let response = import(
+            State(admin.clone()),
+            Extension(SignedIn::builtin_admin()),
+            Query(ImportOptions {
+                mode: "merge".into(),
+            }),
+            headers,
+            Body::from("not JSON"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(admin.try_busy().is_some());
+        assert!(
+            !std::fs::read_dir(admin.db.data_dir())
+                .unwrap()
+                .flatten()
+                .any(|item| {
+                    item.file_name()
+                        .to_string_lossy()
+                        .starts_with(".lore-tmp-json-")
+                })
+        );
+    }
+
+    #[tokio::test]
+    async fn disk_spooled_json_export_and_import_round_trip() {
+        let (_base, admin) = serve().await;
+        admin
+            .db
+            .set_profile(&ProfileInput {
+                address: "Backup test".into(),
+                language: "English".into(),
+                agents: vec![],
+            })
+            .unwrap();
+        let response = export(State(admin.clone())).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        let bytes = axum::body::to_bytes(response.into_body(), MAX_BACKUP_BYTES)
+            .await
+            .unwrap();
+        let backup: Backup = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(backup.profile.address, "Backup test");
+        admin
+            .db
+            .set_profile(&ProfileInput {
+                address: "Changed".into(),
+                language: "English".into(),
+                agents: vec![],
+            })
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        let response = import(
+            State(admin.clone()),
+            Extension(SignedIn::builtin_admin()),
+            Query(ImportOptions {
+                mode: "replace".into(),
+            }),
+            headers,
+            Body::from(bytes),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(admin.db.profile().unwrap().address, "Backup test");
+        assert!(
+            !std::fs::read_dir(admin.db.data_dir())
+                .unwrap()
+                .flatten()
+                .any(|item| {
+                    item.file_name()
+                        .to_string_lossy()
+                        .starts_with(".lore-tmp-json-")
+                })
+        );
+    }
 
     fn test_vault_key() -> VaultKey {
         VaultKey::from_env_value(&"ab".repeat(32)).unwrap().unwrap()
@@ -7230,7 +7612,10 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(list["manage"], false);
-        assert_eq!(list["avatars"].as_array().unwrap().len(), crate::avatars::AVATARS.len());
+        assert_eq!(
+            list["avatars"].as_array().unwrap().len(),
+            crate::avatars::AVATARS.len()
+        );
         let claude = &list["agents"][0];
         assert_eq!(claude["name"], "claude");
         assert_eq!(claude["env_token"], true);
@@ -8006,6 +8391,126 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_restore_generation_rejects_delayed_session_and_reauth_results() {
+        let (_base, admin) = serve().await;
+        let stored = admin
+            .db
+            .add_user(&NewUser {
+                username: "restore-user".into(),
+                email: None,
+                password_hash: "before-restore".into(),
+                permissions: Perms::parse(&["write"]).unwrap(),
+                created_by: "admin".into(),
+            })
+            .unwrap();
+        let checked = SignedIn {
+            username: stored.username,
+            user_id: Some(stored.id),
+            perms: Perms::parse(&["write"]).unwrap(),
+        };
+        let before = admin.auth_epoch();
+        admin
+            .db
+            .update_user(
+                stored.id,
+                &UserPatch {
+                    password_hash: Some("after-restore".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        admin.invalidate_auth_state();
+        for user in [checked, SignedIn::builtin_admin()] {
+            assert!(
+                start_session_with(
+                    &admin,
+                    before,
+                    "late-proof",
+                    user,
+                    vec!["password"],
+                    false,
+                    None,
+                )
+                .unwrap()
+                .is_none()
+            );
+        }
+        assert!(admin.sessions().is_empty());
+        assert!(
+            start_session(&admin, "fresh-proof", SignedIn::builtin_admin())
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            admin
+                .rotate_session_at("fresh-proof", true, before)
+                .is_none()
+        );
+        assert!(
+            admin
+                .rotate_session_at("fresh-proof", true, admin.auth_epoch())
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restore_generation_rejects_delayed_pending_signins_and_challenges() {
+        let (_base, admin) = serve().await;
+        let before = admin.auth_epoch();
+        let ceremony = |epoch| security::Ceremony {
+            epoch,
+            challenge: [0; 32],
+            kind: security::CeremonyKind::Passwordless,
+            bound_to: "test-browser".into(),
+            account: None,
+            rp: RelyingParty {
+                id: "example.com".into(),
+                origin: "https://example.com".into(),
+            },
+            user_verification: true,
+            allowed: Vec::new(),
+            expires: Instant::now() + Duration::from_secs(60),
+        };
+        let existing = security::insert_ceremony(&admin, ceremony(before)).unwrap();
+        admin.invalidate_auth_state();
+        let pending = security::start_pending(
+            &admin,
+            before,
+            "test-address",
+            SignedIn::builtin_admin(),
+            security::SecondFactors {
+                any: true,
+                totp: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(pending.status(), StatusCode::UNAUTHORIZED);
+        assert!(admin.pending_map().is_empty());
+        assert!(security::insert_ceremony(&admin, ceremony(before)).is_none());
+        assert!(
+            security::take_ceremony(&admin, &existing, Some("test-browser"), |_| true).is_none()
+        );
+        let current = admin.auth_epoch();
+        assert!(security::insert_ceremony(&admin, ceremony(current)).is_some());
+        let pending = security::start_pending(
+            &admin,
+            current,
+            "test-address",
+            SignedIn::builtin_admin(),
+            security::SecondFactors {
+                any: true,
+                totp: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(pending.status(), StatusCode::OK);
+        assert_eq!(admin.pending_map().len(), 1);
+        admin.invalidate_auth_state();
+        assert!(admin.pending_map().is_empty());
+        assert!(admin.ceremony_map().is_empty());
+    }
+
     /// H11: a write from another site (a sibling subdomain included) is
     /// refused before anything happens, even with the session cookie; the
     /// page itself (same origin) and non-browser clients (no Origin) pass.
@@ -8261,12 +8766,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_restore_that_fails_after_the_load_says_so_and_names_the_safety_copy() {
+    async fn a_restore_that_fails_verification_rolls_back_and_names_the_safety_copy() {
         let (base, admin) = serve().await;
         let file = admin.db.temp_path("upload-source").unwrap();
         admin.db.snapshot_to(&file).unwrap();
         let bytes = std::fs::read(&file).unwrap();
         db::remove_database_files(&file);
+        admin
+            .db
+            .insert(&crate::db::NewEntry {
+                project: "recovery".into(),
+                kind: "note".into(),
+                title: "Written after the uploaded backup".into(),
+                body: "must survive a failed restore".into(),
+                ..Default::default()
+            })
+            .unwrap();
         admin
             .db
             .fail_after_load
@@ -8280,7 +8795,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), 500);
         let answer: serde_json::Value = response.json().await.unwrap();
-        assert_eq!(answer["check"], "after-load");
+        assert_eq!(answer["check"], "rolled-back");
         let message = answer["error"].as_str().unwrap();
         assert!(!message.contains("nothing changed"), "{message}");
         let snapshot = std::fs::read_dir(admin.db.data_dir())
@@ -8290,6 +8805,112 @@ mod tests {
             .find(|name| name.starts_with("pre-restore-"))
             .unwrap();
         assert!(message.contains(&snapshot), "{message}");
+        assert_eq!(
+            admin.db.recent(Some("recovery"), None, 1).unwrap()[0].title,
+            "Written after the uploaded backup"
+        );
+        assert!(!has_session(&admin, "admin-token"));
+        assert!(!has_session(&admin, "viewer-token"));
+    }
+
+    #[tokio::test]
+    async fn a_restore_ends_sessions_even_when_user_identity_and_permissions_match() {
+        let (_base, admin) = serve().await;
+        let user = stored_user(&admin, "unchanged-name", &["users"], "same-user-token");
+        let file = admin.db.temp_path("same-user-restore").unwrap();
+        admin.db.snapshot_to(&file).unwrap();
+        admin
+            .db
+            .update_user(
+                user.id,
+                &UserPatch {
+                    password_hash: Some(
+                        users::hash_password("a-different-fixture-password").unwrap(),
+                    ),
+                    ..UserPatch::default()
+                },
+            )
+            .unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        db::remove_database_files(&file);
+        let response = full_restore(
+            State(admin.clone()),
+            Extension(SignedIn::builtin_admin()),
+            HeaderMap::new(),
+            Body::from(bytes),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            admin.db.user(user.id).unwrap().unwrap().perms(),
+            user.perms()
+        );
+        assert!(!has_session(&admin, "same-user-token"));
+        assert!(!has_session(&admin, "admin-token"));
+        assert!(!has_session(&admin, "viewer-token"));
+        assert!(!event_session_is_live(
+            &admin,
+            "same-user-token",
+            &SignedIn {
+                username: user.username.clone(),
+                user_id: Some(user.id),
+                perms: user.perms(),
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_detached_restore_keeps_its_slot_until_security_state_is_updated() {
+        let (_base, admin) = serve().await;
+        let path = admin.db.temp_path("detached-restore").unwrap();
+        admin.db.snapshot_to(&path).unwrap();
+        let marker = admin
+            .db
+            .insert(&crate::db::NewEntry {
+                project: "after-backup".into(),
+                kind: "note".into(),
+                title: "Only in the current database".into(),
+                body: "fixture".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        // Hold finalization after the real SQLite replacement, then drop
+        // its HTTP-style waiter. The job must still own the busy slot.
+        let sessions = admin.sessions();
+        let job = start_full_restore_job(
+            admin.clone(),
+            SignedIn::builtin_admin(),
+            admin.try_busy().unwrap(),
+            TempFile(path.clone()),
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while admin.db.get(marker.id).unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(job);
+        assert!(admin.try_busy().is_none());
+        drop(sessions);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while admin.busy.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!path.exists());
+        assert!(!has_session(&admin, "admin-token"));
+        assert!(
+            admin
+                .db
+                .activity(10)
+                .unwrap()
+                .iter()
+                .any(|item| item.tool == "restore")
+        );
+        assert!(admin.try_busy().is_some());
     }
 
     #[tokio::test]
@@ -8511,9 +9132,12 @@ mod tests {
             target_admin.db.recent(None, None, 5).unwrap()[0].title,
             "Kept"
         );
-        // The restoring user no longer exists; the built-in sessions stay.
+        // Every account must authenticate against the restored credentials,
+        // including built-in users with database-backed password/MFA state.
         assert!(!has_session(&target_admin, "gone-token"));
-        assert!(has_session(&target_admin, "admin-token"));
+        assert!(!has_session(&target_admin, "admin-token"));
+        assert!(!has_session(&target_admin, "viewer-token"));
+        assert_eq!(result["sign_in_again"], true);
         assert!(
             target_admin
                 .db
@@ -9837,10 +10461,18 @@ mod tests {
                 .db
                 .record_whatsapp_message(&crate::db::NewWhatsappMessage {
                     msg_id: msg_id.into(),
-                    chat_jid: if phone.is_empty() { lid.into() } else { format!("{}@s.whatsapp.net", &phone[1..]) },
+                    chat_jid: if phone.is_empty() {
+                        lid.into()
+                    } else {
+                        format!("{}@s.whatsapp.net", &phone[1..])
+                    },
                     phone: phone.into(),
                     direction: direction.into(),
-                    sender_phone: if direction == "in" { phone.into() } else { String::new() },
+                    sender_phone: if direction == "in" {
+                        phone.into()
+                    } else {
+                        String::new()
+                    },
                     sender_lid: lid.into(),
                     push_name: "Ben".into(),
                     is_group: false,
@@ -9853,7 +10485,10 @@ mod tests {
                 .unwrap();
             admin
                 .db
-                .whatsapp_messages(&crate::db::WhatsappMessageFilter { limit: 50, ..Default::default() })
+                .whatsapp_messages(&crate::db::WhatsappMessageFilter {
+                    limit: 50,
+                    ..Default::default()
+                })
                 .unwrap()
                 .into_iter()
                 .find(|m| m.msg_id == msg_id)

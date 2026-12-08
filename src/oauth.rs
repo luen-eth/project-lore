@@ -237,6 +237,12 @@ impl OAuth {
         self.pending().get(id).cloned()
     }
 
+    /// A full restore replaces clients and authorizations. Consent
+    /// requests issued before that boundary must be started again too.
+    pub fn clear_pending(&self) {
+        self.pending().clear();
+    }
+
     /// Hands out the one-time token for a consent request, bound to the
     /// admin session that will send it back. A new one replaces the old.
     pub fn issue_csrf(&self, id: &str, session: &str) -> Option<String> {

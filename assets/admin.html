@@ -372,6 +372,7 @@
     <h2>Backup and restore</h2>
     <p class="muted small-text backup-note">JSON holds the memories, the board, the files and the profile: portable, and it can be merged into another lore. The full database is everything, an exact copy.</p>
     <h4>JSON backup</h4>
+    <p class="muted small-text backup-note">JSON imports accept up to 64 MiB. Use the full SQLite backup for a larger store. Only one backup or restore can run at a time.</p>
     <button id="backup-export" class="ghost" type="button"><b>Export backup</b><span>Download everything as one JSON file: every memory with its search index, the sessions, the profile, the rules and the agent records.</span></button>
     <button id="backup-import" class="ghost" type="button"><b>Import and merge</b><span>Add the entries, sessions and rules from a backup that are not here yet. Nothing is removed.</span></button>
     <button id="backup-restore" class="ghost danger" type="button"><b>Restore from backup</b><span>Replace everything here with the contents of a backup file.</span></button>
@@ -379,7 +380,7 @@
     <button id="full-download" class="ghost" type="button"><b>Download</b><span>The whole database exactly as stored: memories, sessions, activity, board, every file version, profile, rules, the encrypted credentials, service levels, the operations log, the users with their password hashes, passkeys (public keys only), the authenticator-app secrets (encrypted with LORE_VAULT_KEY), recovery-code hashes, the sign-in log, the servers (keys encrypted), the SSH command log, the database connections (passwords encrypted) and query log, and the vault's file list. Keep it private.</span></button>
     <p class="muted small-text backup-note">Vault file contents are not in the database backup: back up the data volume, or the <code>vault/</code> folder in it, to keep them. They are encrypted with LORE_VAULT_KEY.</p>
     <div id="full-restore-box" class="full-restore">
-      <p class="small-text">Restoring replaces everything here with the uploaded database, its users, passwords, permissions and agent tokens included, so it is only for users who hold every permission. Restoring an older backup brings back deleted users and old passwords; its passkeys, authenticator apps and recovery codes replace today's, and a backup from before these existed removes every second step and lets the built-in users in with the environment passwords again. A safety copy of the current database is kept on the server first.</p>
+      <p class="small-text">Restoring replaces everything here with the uploaded database, its users, passwords, permissions and agent tokens included, so it is only for users who hold every permission. Restoring an older backup brings back deleted users and old passwords; its passkeys, authenticator apps and recovery codes replace today's, and a backup from before these existed removes every second step and lets the built-in users in with the environment passwords again. A safety copy of the current database is kept on the server first. All signed-in sessions end after a restore, and OAuth clients must be authorized again.</p>
       <label class="board-field"><span>Type RESTORE to enable it</span>
         <input id="full-confirm" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="RESTORE">
       </label>

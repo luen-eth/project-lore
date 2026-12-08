@@ -1503,7 +1503,7 @@ pub struct AgentSummary {
 }
 
 /// An entry as drawn in the admin graph (no body).
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Neuron {
     pub id: i64,
     pub project: String,
@@ -1517,14 +1517,14 @@ pub struct Neuron {
 }
 
 /// A semantic connection between two entries.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Synapse {
     pub source: i64,
     pub target: i64,
     pub similarity: f32,
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Brain {
     pub total_entries: i64,
     pub neurons: Vec<Neuron>,
@@ -1545,6 +1545,16 @@ pub struct Hit {
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
+    /// Readers on independent WAL connections may not observe a restore
+    /// between installing its pages and finishing verification/rollback.
+    /// Always acquire this gate before `conn` when both are needed.
+    restore_gate: Arc<std::sync::RwLock<()>>,
+    /// One content-addressed graph result. Holding this separate lock
+    /// while computing also coalesces requests for the same snapshot;
+    /// the SQLite connection is never held during that calculation.
+    brain_cache: Arc<Mutex<Option<([u8; 32], Brain)>>>,
+    #[cfg(test)]
+    brain_calculations: Arc<std::sync::atomic::AtomicUsize>,
     /// The database file; its directory holds the temporary files and the
     /// safety copies of the full backup and restore.
     path: Arc<PathBuf>,
@@ -1552,6 +1562,31 @@ pub struct Db {
     /// were replaced.
     #[cfg(test)]
     pub fail_after_load: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Disk-backed searches use their own read transaction. WAL lets writers
+/// proceed while ranking reads a consistent snapshot, including the model
+/// and the final entry rows. Private in-memory databases cannot be opened
+/// by another connection, so those retain the original locking behaviour.
+struct SearchSnapshot<'a> {
+    conn: SearchConnection<'a>,
+    _restore: std::sync::RwLockReadGuard<'a, ()>,
+}
+
+enum SearchConnection<'a> {
+    File(Connection),
+    Memory(std::sync::MutexGuard<'a, Connection>),
+}
+
+impl std::ops::Deref for SearchSnapshot<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        match &self.conn {
+            SearchConnection::File(conn) => conn,
+            SearchConnection::Memory(conn) => conn,
+        }
+    }
 }
 
 /// A stored user as the admin view lists it: no password hash.
@@ -1657,8 +1692,9 @@ impl User {
     }
 }
 
-/// Why a full database restore was refused: the check that failed, and a
-/// sentence for the page. Nothing was changed when this is returned.
+/// Why a full database restore did not complete: the check that failed,
+/// and a sentence for the page. `rolled-back` and `after-load` distinguish
+/// recovery outcomes from refusals that never changed the live database.
 #[derive(Debug)]
 pub struct Refusal {
     pub check: &'static str,
@@ -1678,10 +1714,15 @@ impl Refusal {
 /// already been replaced when it did.
 #[derive(Debug)]
 pub enum LoadError {
+    /// The recovery copy could not be made; the live database is intact.
+    Snapshot(anyhow::Error),
     /// Nothing was changed.
     Unchanged(anyhow::Error),
-    /// The backup's pages replaced the live database, then a later step
-    /// (the migration, the counts) failed.
+    /// Verification failed, and the recovery copy was put back under the
+    /// same connection lock before any other database operation could run.
+    RolledBack(anyhow::Error),
+    /// Verification and automatic recovery both failed. The error names
+    /// the durable recovery copy; the operator must intervene.
     Replaced(anyhow::Error),
 }
 
@@ -1698,6 +1739,10 @@ impl Db {
         migrate(&conn)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            restore_gate: Arc::default(),
+            brain_cache: Arc::default(),
+            #[cfg(test)]
+            brain_calculations: Arc::default(),
             path: Arc::new(path.to_path_buf()),
             #[cfg(test)]
             fail_after_load: Arc::default(),
@@ -1769,21 +1814,18 @@ impl Db {
     /// copied. The copy uses a rollback journal, so it is one
     /// self-contained file.
     pub fn snapshot_to(&self, dest: &Path) -> Result<()> {
-        let mut out = Connection::open(dest)
-            .with_context(|| format!("creating the snapshot {}", dest.display()))?;
-        {
-            let conn = self.lock();
-            let backup = rusqlite::backup::Backup::new(&conn, &mut out)?;
-            run_backup(&backup)?;
-        }
-        out.pragma_update(None, "journal_mode", "DELETE")?;
-        Ok(())
+        snapshot_from(&self.lock(), dest)
     }
 
     /// Writes a safety copy of the database as
     /// `pre-restore-YYYYMMDD-HHMMSS.sqlite` in the data directory and keeps
     /// only the newest three. Returns the file name.
+    #[cfg(test)]
     pub fn write_safety_snapshot(&self) -> Result<String> {
+        self.write_safety_snapshot_from(&self.lock())
+    }
+
+    fn write_safety_snapshot_from(&self, conn: &Connection) -> Result<String> {
         let dir = self.data_dir();
         let stamp = utc_stamp();
         let mut name = format!("{SNAPSHOT_PREFIX}{stamp}.sqlite");
@@ -1795,48 +1837,90 @@ impl Db {
         // Written under a temporary name first, so a half-written copy is
         // never mistaken for a safety copy.
         let temp = self.temp_path("snapshot")?;
-        let written = self
-            .snapshot_to(&temp)
+        let written = snapshot_from(conn, &temp)
+            .and_then(|()| Ok(std::fs::File::open(&temp)?.sync_all()?))
             .and_then(|()| Ok(std::fs::rename(&temp, dir.join(&name))?));
         if let Err(error) = written {
             remove_database_files(&temp);
             return Err(error);
         }
+        // Persist the directory entry too: the recovery file must remain
+        // named after a power loss before the live database is replaced.
+        std::fs::File::open(&dir)?.sync_all()?;
         prune_snapshots(&dir, SNAPSHOTS_KEPT)?;
         Ok(name)
     }
 
-    /// Replaces the live database with a prepared full backup through the
-    /// SQLite online backup API, all or nothing, then runs the start-up
-    /// migration and returns the row count of every table. The error says
-    /// whether the live pages were already replaced when it happened.
+    /// Installs an already migrated and checked backup. The safety copy,
+    /// page replacement, verification and any rollback share one lock, so
+    /// concurrent writes cannot fall between the snapshot and the swap.
+    /// No migration or counting is deferred until after the replacement.
     pub fn load_full_backup(
         &self,
         source: &Path,
-    ) -> std::result::Result<Vec<(String, i64)>, LoadError> {
+    ) -> std::result::Result<(Vec<(String, i64)>, String), LoadError> {
         let src = Connection::open_with_flags(
             source,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .and_then(|conn| harden(&conn).map(|()| conn))
         .map_err(|error| LoadError::Unchanged(error.into()))?;
+        let counts = (|| -> Result<Vec<(String, i64)>> {
+            anyhow::ensure!(
+                schema_version(&src)? == SCHEMA_VERSION,
+                "the full backup has not been prepared for this schema"
+            );
+            check_database_integrity(&src)?;
+            check_database_relations(&src)?;
+            table_counts(&src)
+        })()
+        .map_err(LoadError::Unchanged)?;
+        // Search uses independent WAL readers. They must see either the
+        // verified new database or the recovered old one, never the
+        // intermediate pages while a restore is being verified.
+        let _restore = self.restore_gate.write().unwrap_or_else(|e| e.into_inner());
         let mut conn = self.lock();
+        let snapshot = self
+            .write_safety_snapshot_from(&conn)
+            .map_err(LoadError::Snapshot)?;
         {
             let backup = rusqlite::backup::Backup::new(&src, &mut conn)
                 .map_err(|error| LoadError::Unchanged(error.into()))?;
             run_backup(&backup).map_err(LoadError::Unchanged)?;
         }
-        #[cfg(test)]
-        if self
-            .fail_after_load
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(LoadError::Replaced(anyhow::anyhow!(
-                "a failure injected by a test"
-            )));
+        let verified = (|| -> Result<()> {
+            #[cfg(test)]
+            if self
+                .fail_after_load
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                anyhow::bail!("a failure injected by a test");
+            }
+            check_database_integrity(&conn)
+        })();
+        if let Err(error) = verified {
+            let rollback = (|| -> Result<()> {
+                let previous = Connection::open_with_flags(
+                    self.data_dir().join(&snapshot),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )?;
+                harden(&previous)?;
+                {
+                    let backup = rusqlite::backup::Backup::new(&previous, &mut conn)?;
+                    run_backup(&backup)?;
+                }
+                check_database_integrity(&conn)
+            })();
+            return match rollback {
+                Ok(()) => Err(LoadError::RolledBack(anyhow::anyhow!(
+                    "{error}; the previous database was restored from safety copy {snapshot}"
+                ))),
+                Err(recovery) => Err(LoadError::Replaced(anyhow::anyhow!(
+                    "{error}; automatic recovery failed: {recovery}; safety copy: {snapshot}"
+                ))),
+            };
         }
-        migrate(&conn).map_err(LoadError::Replaced)?;
-        table_counts(&conn).map_err(LoadError::Replaced)
+        Ok((counts, snapshot))
     }
 
     /// The row count of every table, by name.
@@ -2017,6 +2101,38 @@ impl Db {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn search_snapshot(&self) -> Result<SearchSnapshot<'_>> {
+        let restore = self.restore_gate.read().unwrap_or_else(|e| e.into_inner());
+        let conn = self.lock();
+        // SQLite reports an empty main filename for both :memory: and
+        // temporary databases; their contents belong to this connection.
+        let path: String = conn.query_row(
+            "SELECT file FROM pragma_database_list WHERE name = 'main'",
+            [],
+            |row| row.get(0),
+        )?;
+        if path.is_empty() {
+            return Ok(SearchSnapshot {
+                conn: SearchConnection::Memory(conn),
+                _restore: restore,
+            });
+        }
+        drop(conn);
+        let reader = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        harden(&reader)?;
+        reader.busy_timeout(std::time::Duration::from_millis(5000))?;
+        // The first read pins the snapshot. Closing the connection rolls
+        // back this read-only transaction on success and every error path.
+        reader.execute_batch("BEGIN DEFERRED")?;
+        Ok(SearchSnapshot {
+            conn: SearchConnection::File(reader),
+            _restore: restore,
+        })
     }
 
     pub fn insert(&self, new: &NewEntry) -> Result<Entry> {
@@ -3003,7 +3119,11 @@ impl Db {
     pub fn session_model(&self, id: &str) -> Result<String> {
         Ok(self
             .lock()
-            .query_row("SELECT model FROM sessions WHERE id = ?1", params![id], |row| row.get(0))
+            .query_row(
+                "SELECT model FROM sessions WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
             .optional()?
             .unwrap_or_default())
     }
@@ -3972,43 +4092,47 @@ impl Db {
         min_similarity: f32,
         limit: usize,
     ) -> Result<Vec<FileHit>> {
-        let terms = file_search_terms(query);
-        let mut candidates: Vec<(FileInfo, Option<Vec<u8>>)> = Vec::new();
-        let vector;
-        {
-            let conn = self.lock();
-            // A query vector of another model than the stored ones' is not
-            // comparable: the search is by text only then.
-            vector = comparable(&conn, query_vector)?;
-            let mut sql = format!(
-                "SELECT {FILE_COLUMNS}, embedding FROM files f
-                 WHERE version = (SELECT MAX(version) FROM files g
-                                  WHERE g.project = f.project AND g.path = f.path)"
-            );
-            let mut args: Vec<Value> = Vec::new();
-            if let Some(project) = project {
-                sql.push_str(" AND project = ?");
-                args.push(Value::Text(project.to_string()));
-            }
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params_from_iter(args), |row| {
-                Ok((FileInfo::from_row(row)?, row.get::<_, Option<Vec<u8>>>(13)?))
-            })?;
-            for row in rows {
-                candidates.push(row?);
-            }
+        if limit == 0 {
+            return Ok(Vec::new());
         }
-        // (text score, similarity, hit)
+        let terms = file_search_terms(query);
+        let conn = self.search_snapshot()?;
+        // A query vector of another model than the stored ones' is not
+        // comparable: the search is by text only then. In that path SQLite
+        // never reads the embedding BLOB, even when the file has one.
+        let vector = comparable(&conn, query_vector)?;
+        if terms.is_empty() && vector.is_none() {
+            return Ok(Vec::new());
+        }
+        let embedding = if vector.is_some() { ", embedding" } else { "" };
+        let mut sql = format!(
+            "SELECT {FILE_COLUMNS}{embedding} FROM files f
+             WHERE version = (SELECT MAX(version) FROM files g
+                              WHERE g.project = f.project AND g.path = f.path)"
+        );
+        let mut args: Vec<Value> = Vec::new();
+        if let Some(project) = project {
+            sql.push_str(" AND project = ?");
+            args.push(Value::Text(project.to_string()));
+        }
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(args))?;
+        // (text score, similarity, hit). Only the best `limit` rows live
+        // beyond this iteration; neither the full inventory nor its BLOBs
+        // are collected. Keep substring/Unicode case-folding semantics.
         let mut scored: Vec<(usize, f32, FileHit)> = Vec::new();
-        for (file, blob) in candidates {
+        while let Some(row) = rows.next()? {
+            let file = FileInfo::from_row(row)?;
             let haystack = format!("{}\n{}", file.path, file.description).to_lowercase();
             let text = terms
                 .iter()
                 .filter(|term| haystack.contains(term.as_str()))
                 .count();
-            let similarity = match (vector, &blob) {
-                (Some(vector), Some(blob)) => similarity(vector, blob),
-                _ => None,
+            let similarity = match vector {
+                Some(vector) => row
+                    .get::<_, Option<Vec<u8>>>(13)?
+                    .and_then(|blob| similarity(vector, &blob)),
+                None => None,
             };
             let semantic = similarity.is_some_and(|s| s >= min_similarity);
             if text == 0 && !semantic {
@@ -4019,26 +4143,26 @@ impl Db {
                 (true, false) => "text",
                 _ => "semantic",
             };
-            scored.push((
-                text,
-                similarity.unwrap_or(0.0),
-                FileHit {
-                    file,
-                    matched,
-                    similarity,
+            keep_ranked(
+                &mut scored,
+                (
+                    text,
+                    similarity.unwrap_or(0.0),
+                    FileHit {
+                        file,
+                        matched,
+                        similarity,
+                    },
+                ),
+                limit,
+                |a, b| {
+                    b.0.cmp(&a.0)
+                        .then(b.1.total_cmp(&a.1))
+                        .then(b.2.file.id.cmp(&a.2.file.id))
                 },
-            ));
+            );
         }
-        scored.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then(b.1.total_cmp(&a.1))
-                .then(b.2.file.id.cmp(&a.2.file.id))
-        });
-        Ok(scored
-            .into_iter()
-            .take(limit)
-            .map(|(_, _, hit)| hit)
-            .collect())
+        Ok(scored.into_iter().map(|(_, _, hit)| hit).collect())
     }
 
     /// Removes one file version and returns it as it was.
@@ -4775,7 +4899,11 @@ impl Db {
     /// entry is connected to its `neighbours` most similar entries above
     /// `min_similarity`.
     pub fn brain(&self, limit: usize, neighbours: usize, min_similarity: f32) -> Result<Brain> {
-        let conn = self.lock();
+        use sha2::{Digest, Sha256};
+
+        let conn = self.search_snapshot()?;
+        let embedding_model = meta_opt(&conn, "embedding_model")?;
+        let mut digest = Sha256::new();
         let total_entries: i64 =
             conn.query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))?;
 
@@ -4800,6 +4928,10 @@ impl Db {
                     model: row.get(8)?,
                 });
                 if let Some(blob) = row.get::<_, Option<Vec<u8>>>(7)? {
+                    // Hash the bytes as read, not rounded float strings.
+                    digest.update(id.to_le_bytes());
+                    digest.update((blob.len() as u64).to_le_bytes());
+                    digest.update(&blob);
                     vectors.push((id, decode_vector(&blob)));
                 }
             }
@@ -4819,10 +4951,35 @@ impl Db {
         }
         drop(conn);
 
+        // The cache version describes the actual snapshot. This also
+        // invalidates after a full restore (whose page copy does not bump
+        // SQLite's total_changes), an embedding switch, a project rename,
+        // edits, and the activity window moving to a new day. Unrelated
+        // session/operations writes do not invalidate an unchanged graph.
+        digest.update(serde_json::to_vec(&(
+            limit,
+            neighbours,
+            min_similarity.to_bits(),
+            embedding_model,
+            total_entries,
+            &neurons,
+            &activity,
+        ))?);
+        let version: [u8; 32] = digest.finalize().into();
+        let mut cache = self.brain_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_version, brain)) = cache.as_ref()
+            && *cached_version == version
+        {
+            return Ok(brain.clone());
+        }
+
         // Every pair's similarity once (the matrix is symmetric), spread
         // over up to four cores: this is most of what the page's first
         // load waits for (about 1.4 billion multiplications for 1200
         // entries of 1024 dimensions).
+        #[cfg(test)]
+        self.brain_calculations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let similar = similar_pairs(&vectors, min_similarity)?;
         let mut synapses: Vec<Synapse> = Vec::new();
         let mut seen: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
@@ -4844,12 +5001,14 @@ impl Db {
             }
         }
 
-        Ok(Brain {
+        let brain = Brain {
             total_entries,
             neurons,
             synapses,
             activity,
-        })
+        };
+        *cache = Some((version, brain.clone()));
+        Ok(brain)
     }
 
     /// Records which model produced the stored vectors. Vectors from a
@@ -5033,7 +5192,12 @@ impl Db {
         const POOL: usize = 40;
         const RRF_K: f64 = 60.0;
 
-        let conn = self.lock();
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        // FTS ranks, vectors, model selection and the final entries all
+        // come from one snapshot. Scoring never holds the writer mutex.
+        let conn = self.search_snapshot()?;
         let (filter, filter_args) = filter_sql(project, kind);
         // A query vector of another model than the stored ones' is not
         // comparable (another size, or another space): text only then.
@@ -5069,13 +5233,19 @@ impl Db {
                 let Some(score) = similarity(query_vector, &blob) else {
                     continue;
                 };
-                similarities.insert(id, score);
+                // Below-threshold scores still break RRF ties for text
+                // hits, but retaining every other score serves no caller.
+                if text_ranked.contains(&id) {
+                    similarities.insert(id, score);
+                }
                 if score >= min_similarity {
-                    scored.push((id, score));
+                    keep_ranked(&mut scored, (id, score), POOL, |a, b| b.1.total_cmp(&a.1));
                 }
             }
-            scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-            semantic_ranked = scored.into_iter().take(POOL).map(|(id, _)| id).collect();
+            for (id, score) in scored {
+                similarities.insert(id, score);
+                semantic_ranked.push(id);
+            }
         }
 
         let mut fused: HashMap<i64, (f64, bool, bool)> = HashMap::new();
@@ -5115,6 +5285,28 @@ impl Db {
             }
         }
         Ok(hits)
+    }
+}
+
+/// Retain only a small, sorted top-K. Equal items are inserted after the
+/// existing ties, preserving the former stable full-sort order. Search's
+/// pool is 40 and recall's file limit is 3, so insertion avoids a custom
+/// heap ordering while keeping retained memory bounded by the result pool.
+fn keep_ranked<T>(
+    ranked: &mut Vec<T>,
+    item: T,
+    limit: usize,
+    compare: impl Fn(&T, &T) -> std::cmp::Ordering,
+) {
+    if limit == 0 {
+        return;
+    }
+    let at = ranked.partition_point(|current| compare(current, &item).is_le());
+    if at < limit {
+        ranked.insert(at, item);
+        if ranked.len() > limit {
+            ranked.pop();
+        }
     }
 }
 
@@ -5297,6 +5489,40 @@ fn schema_version(conn: &Connection) -> Result<i64> {
 
 /// Copies every page in one step: the connection lock is held anyway, and
 /// rusqlite's own loop sleeps between small steps.
+fn snapshot_from(conn: &Connection, dest: &Path) -> Result<()> {
+    let mut out = Connection::open(dest)
+        .with_context(|| format!("creating the snapshot {}", dest.display()))?;
+    {
+        let backup = rusqlite::backup::Backup::new(conn, &mut out)?;
+        run_backup(&backup)?;
+    }
+    out.pragma_update(None, "journal_mode", "DELETE")?;
+    Ok(())
+}
+
+/// Both the staged database and the installed copy must be readable and
+/// internally consistent before a restore is reported as complete.
+fn check_database_integrity(conn: &Connection) -> Result<()> {
+    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    anyhow::ensure!(integrity == "ok", "database integrity check failed");
+    Ok(())
+}
+
+/// A newly staged backup must satisfy its declared relationships. Recovery
+/// of the previous live state checks physical integrity only: an existing
+/// orphan in that baseline must not turn a successful rollback into an
+/// apparent failed recovery.
+fn check_database_relations(conn: &Connection) -> Result<()> {
+    let foreign_key_error = conn
+        .query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
+        .optional()?;
+    anyhow::ensure!(
+        foreign_key_error.is_none(),
+        "database foreign-key check failed"
+    );
+    Ok(())
+}
+
 fn run_backup(backup: &rusqlite::backup::Backup<'_, '_>) -> Result<()> {
     use rusqlite::backup::StepResult;
     loop {
@@ -5552,6 +5778,17 @@ pub fn prepare_full_backup(path: &Path) -> std::result::Result<(), Refusal> {
             "INSERT INTO entries_fts (entries_fts) VALUES ('rebuild')",
             [],
         )?;
+        // A backup must not resurrect an authorization or token that was
+        // revoked after it was written. Clients can authorize again, but
+        // no copied access token, refresh token or code remains usable.
+        conn.execute_batch(
+            "UPDATE oauth_grants SET revoked_at = COALESCE(revoked_at, unixepoch());
+             UPDATE oauth_tokens SET revoked = 1;
+             DELETE FROM oauth_codes;",
+        )?;
+        check_database_integrity(&conn)?;
+        check_database_relations(&conn)?;
+        table_counts(&conn)?;
         Ok(())
     })();
     prepared.map_err(|error| {
@@ -6699,6 +6936,170 @@ mod tests {
         assert_eq!((agents[0].name.as_str(), agents[0].requests), ("claude", 2));
         assert_eq!(agents[0].client, "claude-code/2");
         assert!(agents[1].last_seen.is_none());
+    }
+
+    #[test]
+    fn graph_cache_coalesces_requests_and_tracks_content_not_unrelated_writes() {
+        use std::sync::atomic::Ordering;
+
+        let db = temp_db();
+        db.use_embedding_model("test-model").unwrap();
+        let a = db.insert(&entry("p", "one", "x")).unwrap();
+        let b = db.insert(&entry("p", "two", "y")).unwrap();
+        db.set_embedding(a.id, &[1.0, 0.0]).unwrap();
+        db.set_embedding(b.id, &[1.0, 0.0]).unwrap();
+        let barrier = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        assert_eq!(db.brain(100, 3, 0.9).unwrap().synapses.len(), 1);
+                    })
+                })
+                .collect();
+            for thread in threads {
+                thread.join().unwrap();
+            }
+        });
+        assert_eq!(db.brain_calculations.load(Ordering::Relaxed), 1);
+
+        db.touch_agent("reader", "test").unwrap();
+        db.brain(100, 3, 0.9).unwrap();
+        assert_eq!(db.brain_calculations.load(Ordering::Relaxed), 1);
+
+        db.amend(
+            a.id,
+            &Patch {
+                title: Some("edited".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let edited = db.brain(100, 3, 0.9).unwrap();
+        assert!(
+            edited
+                .neurons
+                .iter()
+                .any(|n| n.id == a.id && n.title == "edited")
+        );
+        assert_eq!(db.brain_calculations.load(Ordering::Relaxed), 2);
+        db.use_embedding_model("next-model").unwrap();
+        assert!(db.brain(100, 3, 0.9).unwrap().synapses.is_empty());
+        assert_eq!(db.brain_calculations.load(Ordering::Relaxed), 3);
+        assert_eq!(db.brain(1, 0, 0.5).unwrap().neurons.len(), 1);
+        assert_eq!(db.brain_calculations.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn graph_cache_does_not_survive_replaced_database_contents() {
+        let db = temp_db();
+        db.insert(&entry("old", "old", "x")).unwrap();
+        assert_eq!(db.brain(100, 3, 0.9).unwrap().neurons[0].project, "old");
+        let incoming = temp_db_named("graph-cache-restore");
+        incoming.insert(&entry("new", "new", "y")).unwrap();
+        let file = db.temp_path("graph-cache-restore").unwrap();
+        incoming.snapshot_to(&file).unwrap();
+        prepare_full_backup(&file).unwrap();
+        db.load_full_backup(&file).unwrap();
+        assert_eq!(db.brain(100, 3, 0.9).unwrap().neurons[0].project, "new");
+        remove_database_files(&file);
+    }
+
+    #[test]
+    fn bounded_ranking_matches_a_stable_full_sort() {
+        let values: Vec<_> = (0..137).map(|i| (i, (i * 17) % 11)).collect();
+        for limit in [0, 1, 3, 40, 200] {
+            let mut expected = values.clone();
+            expected.sort_by(|a, b| b.1.cmp(&a.1));
+            expected.truncate(limit);
+            let mut ranked = Vec::new();
+            for &value in &values {
+                keep_ranked(&mut ranked, value, limit, |a, b| b.1.cmp(&a.1));
+                assert!(ranked.len() <= limit);
+            }
+            assert_eq!(ranked, expected);
+        }
+    }
+
+    #[test]
+    fn search_snapshot_allows_writes_without_mixing_entries_or_models() {
+        let db = temp_db();
+        db.use_embedding_model("test-model").unwrap();
+        let old = db.insert(&entry("p", "old title", "body")).unwrap();
+        let query = tagged(&[1.0, 0.0]);
+        let snapshot = db.search_snapshot().unwrap();
+        assert!(comparable(&snapshot, Some(&query)).unwrap().is_some());
+        assert!(
+            db.conn.try_lock().is_ok(),
+            "the search holds the writer mutex"
+        );
+        assert!(
+            db.restore_gate.try_write().is_err(),
+            "restore passed an active reader"
+        );
+        db.amend(
+            old.id,
+            &Patch {
+                title: Some("new title".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db.use_embedding_model("next-model").unwrap();
+        assert_eq!(
+            get_entry(&snapshot, old.id).unwrap().unwrap().title,
+            "old title"
+        );
+        assert!(comparable(&snapshot, Some(&query)).unwrap().is_some());
+        drop(snapshot);
+        assert!(db.restore_gate.try_write().is_ok());
+        assert_eq!(db.get(old.id).unwrap().unwrap().title, "new title");
+        assert!(
+            db.search("unmatched", Some(&query), None, None, 5, 0.8)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn semantic_top_k_preserves_project_kind_and_model_filters() {
+        let db = temp_db();
+        db.use_embedding_model("test-model").unwrap();
+        let mut expected = Vec::new();
+        for i in 1..100 {
+            let project = if i % 2 == 0 { "p" } else { "q" };
+            let kind = if i % 3 == 0 { "bug" } else { "note" };
+            let added = db
+                .insert(&NewEntry {
+                    kind: kind.into(),
+                    ..entry(project, &format!("record {i}"), "body")
+                })
+                .unwrap();
+            let score = i as f32 / 100.0;
+            db.set_embedding(added.id, &[score, (1.0 - score * score).sqrt()])
+                .unwrap();
+            if project == "p" && kind == "bug" && score >= 0.5 {
+                expected.push(added.id);
+            }
+        }
+        expected.reverse();
+        expected.truncate(7);
+        let query = tagged(&[1.0, 0.0]);
+        let hits = db
+            .search("unmatched", Some(&query), Some("p"), Some("bug"), 7, 0.5)
+            .unwrap();
+        assert_eq!(
+            hits.iter().map(|h| h.entry.id).collect::<Vec<_>>(),
+            expected
+        );
+        assert!(hits.iter().all(|h| h.matched == "semantic"));
+        db.use_embedding_model("next-model").unwrap();
+        assert!(
+            db.search("unmatched", Some(&query), Some("p"), Some("bug"), 7, 0.5)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -8523,6 +8924,50 @@ mod tests {
     }
 
     #[test]
+    fn text_file_search_skips_vectors_and_keeps_unicode_latest_version_ranking() {
+        let db = temp_db();
+        db.use_embedding_model("test-model").unwrap();
+        for i in 0..5 {
+            db.save_file(&NewFile {
+                description: "GÜNCELLEME details".into(),
+                ..new_file("p", &format!("docs/{i}.md"), "first")
+            })
+            .unwrap();
+        }
+        let latest = db
+            .save_file(&NewFile {
+                description: "GÜNCELLEME details".into(),
+                ..new_file("p", "docs/0.md", "second")
+            })
+            .unwrap()
+            .file;
+        db.save_file(&NewFile {
+            description: "GÜNCELLEME details".into(),
+            ..new_file("q", "elsewhere.md", "other project")
+        })
+        .unwrap();
+        // A TEXT value here would fail Vec<u8> conversion if the text
+        // path still selected/read embedding. It must remain untouched.
+        db.execute_for_test("UPDATE files SET embedding = 'unused vector'");
+        let hits = db.search_files("GÜN", Some("p"), None, 0.8, 2).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!((hits[0].file.id, hits[0].file.version), (latest.id, 2));
+        assert_eq!(hits[1].file.path, "docs/4.md");
+        assert!(
+            hits.iter()
+                .all(|hit| hit.matched == "text" && hit.similarity.is_none())
+        );
+        let other_model = Embedded {
+            model: "other",
+            values: vec![1.0, 0.0],
+        };
+        let mismatched = db
+            .search_files("GÜN", Some("p"), Some(&other_model), 0.8, 2)
+            .unwrap();
+        assert_eq!(mismatched[0].file.id, latest.id);
+    }
+
+    #[test]
     fn backup_v5_round_trips_the_files() {
         use base64::Engine;
         let db = temp_db();
@@ -9480,7 +9925,7 @@ mod tests {
         target
             .insert(&entry("old", "Replaced", "gone after the restore"))
             .unwrap();
-        let counts = target.load_full_backup(&file).unwrap();
+        let (counts, _) = target.load_full_backup(&file).unwrap();
         assert_eq!(counts, source.table_counts().unwrap());
         let entries = "id, project, kind, title, body, tags, files, agent, created_at, updated_at";
         let files = "id, project, path, version, content, sha256, created_at";
@@ -9514,6 +9959,91 @@ mod tests {
         drop(target);
         let reopened = Db::open(&dir.join("b/lore.db")).unwrap();
         assert_eq!(reopened.recent(None, None, 10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn staged_full_restore_invalidates_copied_oauth_authorizations() {
+        let dir = test_dir("full-oauth-revocation");
+        let source = Db::open(&dir.join("source/lore.db")).unwrap();
+        source.execute_for_test(
+            "INSERT INTO oauth_grants (id, agent, client_id, redirect_uri, authorized_by, created_at)
+               VALUES (1, 'fixture-agent', 'fixture-client', 'https://client.example/cb', 'admin', 1);
+             INSERT INTO oauth_tokens (token_hash, kind, grant_id, expires_at, created_at)
+               VALUES ('fixture-access-hash', 'access', 1, 4102444800, 1),
+                      ('fixture-refresh-hash', 'refresh', 1, 4102444800, 1);
+             INSERT INTO oauth_codes (code_hash, grant_id, client_id, redirect_uri, code_challenge, expires_at)
+               VALUES ('fixture-code-hash', 1, 'fixture-client', 'https://client.example/cb', 'fixture-challenge', 4102444800);",
+        );
+        let file = dir.join("upload.sqlite");
+        source.snapshot_to(&file).unwrap();
+        check_full_backup(&file).unwrap();
+        prepare_full_backup(&file).unwrap();
+        let staged = Connection::open(&file).unwrap();
+        for sql in [
+            "SELECT COUNT(*) FROM oauth_grants WHERE revoked_at IS NULL",
+            "SELECT COUNT(*) FROM oauth_tokens WHERE revoked = 0",
+            "SELECT COUNT(*) FROM oauth_codes",
+        ] {
+            assert_eq!(
+                staged
+                    .query_row(sql, [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        // Preparing an uploaded copy never revokes the source instance.
+        assert_eq!(
+            source
+                .lock()
+                .query_row(
+                    "SELECT COUNT(*) FROM oauth_tokens WHERE revoked = 0",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            2
+        );
+        drop(staged);
+        let target = Db::open(&dir.join("target/lore.db")).unwrap();
+        target.load_full_backup(&file).unwrap();
+        assert_eq!(
+            target
+                .lock()
+                .query_row(
+                    "SELECT COUNT(*) FROM oauth_tokens WHERE revoked = 0",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_failed_staged_migration_leaves_the_live_database_unchanged() {
+        let dir = test_dir("full-staging-failure");
+        let live = Db::open(&dir.join("live/lore.db")).unwrap();
+        populate(&live);
+        let before = table_hash(&live, "entries", "id, project, title, body");
+        let file = dir.join("upload.sqlite");
+        live.snapshot_to(&file).unwrap();
+        let staged = Connection::open(&file).unwrap();
+        // A damaged allowed table cannot be repaired by an additive
+        // migration; the failure must happen in the uploaded copy.
+        staged
+            .execute_batch(
+                "DROP TABLE oauth_grants;
+             CREATE TABLE oauth_grants (id INTEGER PRIMARY KEY, agent TEXT);",
+            )
+            .unwrap();
+        drop(staged);
+        assert!(prepare_full_backup(&file).is_err());
+        assert_eq!(
+            table_hash(&live, "entries", "id, project, title, body"),
+            before
+        );
+        live.insert(&entry("live", "Still writable", "unchanged"))
+            .unwrap();
     }
 
     #[test]
@@ -9769,7 +10299,8 @@ mod tests {
         prepare_full_backup(&old).unwrap();
         let db = Db::open(&dir.join("live/lore.db")).unwrap();
         populate(&db);
-        let counts: HashMap<String, i64> = db.load_full_backup(&old).unwrap().into_iter().collect();
+        let counts: HashMap<String, i64> =
+            db.load_full_backup(&old).unwrap().0.into_iter().collect();
         assert_eq!(counts["entries"], 1);
         for table in ["users", "files", "tasks", "vault", "ops_log", "sessions"] {
             assert_eq!(counts.get(table), Some(&0), "{table}");

@@ -2655,8 +2655,15 @@ mod tests {
 
         // 4. Full backup round trip.
         super::super::prepare_full_backup(&snapshot).unwrap();
-        let loaded = db.load_full_backup(&snapshot).unwrap();
-        assert_eq!(loaded, counts);
+        let (loaded, _) = db.load_full_backup(&snapshot).unwrap();
+        let mut restore_counts = counts.clone();
+        if let Some((_, count)) = restore_counts
+            .iter_mut()
+            .find(|(table, _)| table == "oauth_codes")
+        {
+            *count = 0;
+        }
+        assert_eq!(loaded, restore_counts);
 
         // 5. The unmigrated database as a full restore: accepted, migrated,
         // and the safety copy written.
@@ -2664,8 +2671,8 @@ mod tests {
         super::super::prepare_full_backup(&pristine).unwrap();
         let safety = db.write_safety_snapshot().unwrap();
         assert!(dir.join(&safety).exists());
-        let restored = db.load_full_backup(&pristine).unwrap();
-        assert_eq!(restored, counts);
+        let (restored, _) = db.load_full_backup(&pristine).unwrap();
+        assert_eq!(restored, restore_counts);
         assert_eq!(super::super::schema_version(&db.lock()).unwrap(), 11);
 
         // 6. The JSON export is unchanged apart from its time.

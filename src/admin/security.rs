@@ -430,6 +430,7 @@ impl SecondFactors {
 
 /// A sign-in whose password was right, waiting for its second factor.
 pub(super) struct PendingSignIn {
+    epoch: AuthEpoch,
     user: SignedIn,
     pub(super) account: String,
     expires: Instant,
@@ -453,6 +454,7 @@ pub(super) enum CeremonyKind {
 /// A WebAuthn challenge handed out and not yet answered. Single use, and
 /// bound to the session, pending sign-in or browser it was made for.
 pub(super) struct Ceremony {
+    pub(super) epoch: AuthEpoch,
     pub(super) challenge: [u8; 32],
     pub(super) kind: CeremonyKind,
     /// The session token, pending token or `lore_webauthn` cookie value.
@@ -524,6 +526,7 @@ fn pending_cookie(token: &str) -> String {
 /// sign-in waits (5 minutes) under a `lore_pending` cookie.
 pub(super) fn start_pending(
     admin: &Arc<Admin>,
+    epoch: AuthEpoch,
     ip: &str,
     user: SignedIn,
     factors: SecondFactors,
@@ -560,6 +563,9 @@ pub(super) fn start_pending(
         return forbidden(&message);
     }
     {
+        let Some(_publication) = admin.publish_auth(epoch) else {
+            return restart("The credentials changed. Start the sign-in again.");
+        };
         let mut pending = admin.pending_map();
         let now = Instant::now();
         pending.retain(|_, entry| entry.expires > now);
@@ -574,6 +580,7 @@ pub(super) fn start_pending(
         pending.insert(
             token.clone(),
             PendingSignIn {
+                epoch,
                 user,
                 account: account.clone(),
                 expires: now + PENDING_TTL,
@@ -635,6 +642,7 @@ pub(super) fn insert_ceremony(admin: &Admin, ceremony: Ceremony) -> Option<Strin
     let mut id = [0u8; 32];
     getrandom::fill(&mut id).ok()?;
     let id = crate::webauthn::b64url_encode(&id);
+    let _publication = admin.publish_auth(ceremony.epoch)?;
     let mut map = admin.ceremony_map();
     let now = Instant::now();
     map.retain(|_, entry| entry.expires > now);
@@ -662,6 +670,7 @@ pub(super) fn take_ceremony(
     matches: impl Fn(&CeremonyKind) -> bool,
 ) -> Option<Ceremony> {
     let ceremony = admin.ceremony_map().remove(id)?;
+    let _publication = admin.publish_auth(ceremony.epoch)?;
     let bound_ok =
         bound.is_some_and(|bound| bool::from(bound.as_bytes().ct_eq(ceremony.bound_to.as_bytes())));
     (ceremony.expires > Instant::now() && bound_ok && matches(&ceremony.kind)).then_some(ceremony)
@@ -704,6 +713,7 @@ fn unknown_host() -> Response {
 /// required). `Ok(None)` when the account has no passkey here.
 pub(super) fn account_assertion_options(
     admin: &Admin,
+    epoch: AuthEpoch,
     account: &str,
     rp: RelyingParty,
     kind: CeremonyKind,
@@ -720,6 +730,7 @@ pub(super) fn account_assertion_options(
     }
     let challenge = new_challenge().ok_or_else(|| anyhow::anyhow!("no randomness"))?;
     let ceremony = Ceremony {
+        epoch,
         challenge,
         user_verification: kind == CeremonyKind::Reauth,
         kind,
@@ -742,18 +753,22 @@ pub(super) fn account_assertion_options(
 /// the pending account's passkeys at this address.
 pub(super) async fn second_factor_passkey_options(
     State(admin): State<Arc<Admin>>,
+    Extension(epoch): Extension<AuthEpoch>,
     headers: HeaderMap,
 ) -> Response {
     let Some(token) = cookie(&headers, PENDING_COOKIE) else {
         return restart("The sign-in expired. Enter the password again.");
     };
     let account = {
+        let Some(_publication) = admin.publish_auth(epoch) else {
+            return restart("The credentials changed. Start the sign-in again.");
+        };
         let mut pending = admin.pending_map();
         let now = Instant::now();
         pending.retain(|_, entry| entry.expires > now);
         match pending.get(&token) {
-            Some(entry) => entry.account.clone(),
-            None => return restart("The sign-in expired. Enter the password again."),
+            Some(entry) if entry.epoch == epoch => entry.account.clone(),
+            _ => return restart("The sign-in expired. Enter the password again."),
         }
     };
     let Some(rp) = admin.relying_party(&headers) else {
@@ -761,7 +776,14 @@ pub(super) async fn second_factor_passkey_options(
     };
     let state = admin.clone();
     let made = tokio::task::spawn_blocking(move || {
-        account_assertion_options(&state, &account, rp, CeremonyKind::SecondFactor, token)
+        account_assertion_options(
+            &state,
+            epoch,
+            &account,
+            rp,
+            CeremonyKind::SecondFactor,
+            token,
+        )
     })
     .await;
     match made {
@@ -954,6 +976,7 @@ pub(super) fn verify_passkey(
 /// an authenticator-app code, a recovery code or a passkey.
 pub(super) async fn second_factor(
     State(admin): State<Arc<Admin>>,
+    Extension(epoch): Extension<AuthEpoch>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(form): Json<SecondFactorForm>,
@@ -967,12 +990,18 @@ pub(super) async fn second_factor(
     // the account's limit (ten per window, from any address), so parallel
     // guesses cannot all be verified before the first failure is counted.
     let reserved = {
+        let Some(_publication) = admin.publish_auth(epoch) else {
+            return restart("The credentials changed. Start the sign-in again.");
+        };
         let mut pending = admin.pending_map();
         let now = Instant::now();
         pending.retain(|_, entry| entry.expires > now);
         let Some(entry) = pending.get_mut(&token) else {
             return restart("The sign-in expired. Enter the password again.");
         };
+        if entry.epoch != epoch {
+            return restart("The credentials changed. Start the sign-in again.");
+        }
         if entry.failures >= PENDING_FAILURES {
             pending.remove(&token);
             return restart("Too many wrong attempts. Enter the password again.");
@@ -1098,6 +1127,7 @@ pub(super) async fn second_factor(
             };
             finish_sign_in(
                 &admin,
+                epoch,
                 &ip,
                 admin.session_address(&headers, Some(peer)),
                 user,
@@ -1131,6 +1161,7 @@ pub(super) async fn cancel_pending(
 /// for everyone: no user name is asked.
 pub(super) async fn passkey_options(
     State(admin): State<Arc<Admin>>,
+    Extension(epoch): Extension<AuthEpoch>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
@@ -1145,6 +1176,7 @@ pub(super) async fn passkey_options(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let ceremony = Ceremony {
+        epoch,
         challenge,
         kind: CeremonyKind::Passwordless,
         bound_to: binding.clone(),
@@ -1209,6 +1241,7 @@ fn user_of_account(admin: &Admin, account: &str) -> anyhow::Result<Result<Option
 /// factors in one.
 pub(super) async fn passkey_sign_in(
     State(admin): State<Arc<Admin>>,
+    Extension(epoch): Extension<AuthEpoch>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(form): Json<PasskeyForm>,
@@ -1277,6 +1310,7 @@ pub(super) async fn passkey_sign_in(
             };
             finish_sign_in(
                 &admin,
+                epoch,
                 &ip,
                 admin.session_address(&headers, Some(peer)),
                 user,

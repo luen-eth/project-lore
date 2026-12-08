@@ -94,6 +94,9 @@ const WRITES = new Set([
 /* The permission ids the server knows; a signed-in user holds some of them. */
 const ALL_PERMISSIONS = ["write", "backup", "restore", "settings", "integrations", "agents", "users"];
 const FALLBACK_POLL_MS = 30000;
+const LIVE_RECONCILE_MS = 5 * 60 * 1000;
+const STREAM_SILENCE_MS = 60 * 1000;
+const MAX_JSON_BACKUP_BYTES = 64 * 1024 * 1024;
 const FEED_MAX = 120;
 const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -2782,6 +2785,7 @@ const state = {
   agentColors: new Map(), lastAction: new Map(), feed: [], seen: new Set(),
   filter: null, // { type: 'project' | 'agent' | 'kind', value }
   query: "", timer: null, clock: null, source: null, refreshing: null,
+  dropped: false, lastStreamAt: 0, lastPulseAt: 0, polling: false, pollAgain: false,
   siteKey: null, decorative: false, role: "viewer",
   username: "", perms: new Set(), stored: false,
   sessions: [], openSessions: 0, openTasks: 0, fileCount: 0,
@@ -2805,6 +2809,7 @@ function showLogin() {
   bootDone(false);
   clearInterval(state.timer); clearInterval(state.clock);
   if (state.source) { state.source.close(); state.source = null; }
+  state.pollAgain = false;
   state.version = null; state.brain = null;
   // Panels keep their rendered state; a fresh sign-in must not inherit it.
   $("backup").hidden = true;
@@ -2981,6 +2986,7 @@ function applySession(session) {
   state.role = session.role === "admin" ? "admin" : "viewer";
   state.username = session.username || state.role;
   state.stored = !!session.stored;
+  state.breakGlass = !!session.break_glass;
   const backupMenu = can("backup") || can("restore");
   $("backup-toggle").hidden = !backupMenu;
   $("more-backup").hidden = !backupMenu;
@@ -3119,19 +3125,32 @@ async function enter(session) {
   state.clock = setInterval(tickClock, 15000);
 }
 
-/* Live updates arrive over server-sent events; the poll below only covers
-   a dropped stream and notices an expired session. */
+/* Live updates arrive over server-sent events. A lightweight session check
+   stays independent of the less frequent data reconciliation. */
 function connectStream() {
   if (state.source) state.source.close();
   const source = new EventSource("/admin/api/events");
   state.source = source;
   source.addEventListener("open", () => {
-    // A stream that had to reconnect may be talking to a redeployed server.
-    if (state.dropped) reloadIfOutdated();
+    if (state.source !== source) return;
+    const recovered = state.dropped;
     state.dropped = false;
+    state.lastStreamAt = performance.now();
     setLive(true);
+    // EventSource does not replay our feed; catch up immediately after a
+    // reconnect, even if the next scheduled poll is still far away.
+    if (recovered) fallbackPoll(true);
   });
-  source.addEventListener("error", () => { state.dropped = true; setLive(false); });
+  source.addEventListener("error", () => {
+    if (state.source !== source) return;
+    state.dropped = true;
+    setLive(false);
+  });
+  for (const kind of ["activity", "run", "browser", "embedding", "stats"]) {
+    source.addEventListener(kind, () => {
+      if (state.source === source) state.lastStreamAt = performance.now();
+    });
+  }
   source.addEventListener("activity", (event) => {
     try { onActivity(JSON.parse(event.data)); } catch (_) { /* malformed event: ignore */ }
   });
@@ -3202,11 +3221,52 @@ function setLive(on) {
   $("live-text").textContent = on ? "Live" : "Reconnecting";
 }
 
-async function fallbackPoll() {
-  if (document.hidden) return;
+async function fallbackPoll(force = false) {
+  if (document.hidden || !state.source) return;
+  if (state.polling) {
+    if (force) state.pollAgain = true;
+    return;
+  }
+  state.polling = true;
+  const source = state.source;
   try {
-    if (state.dropped || graph.working.size) loadWorking();
-    const pulse = await (await api("/admin/api/pulse")).json();
+    // This route reads the session in memory. Expiry, revocation and
+    // permission changes are still noticed every 30 seconds while visible.
+    const response = await api("/admin/api/session");
+    if (!response.ok) return;
+    const session = await response.json();
+    if (state.source !== source) return;
+    if (state.build && session.build && session.build !== state.build) {
+      location.reload();
+      return;
+    }
+    if (!session.authenticated) {
+      showLogin();
+      signedOutNotice(session.signed_out);
+      return;
+    }
+    const perms = Array.isArray(session.permissions)
+      ? session.permissions : session.role === "admin" ? ALL_PERMISSIONS : [];
+    if (session.username !== state.username || session.role !== state.role ||
+        !!session.stored !== state.stored || !!session.break_glass !== state.breakGlass ||
+        perms.length !== state.perms.size || perms.some((perm) => !state.perms.has(perm))) {
+      applySession(session);
+      // An event stream captures permissions when it opens.
+      connectStream();
+      state.pollAgain = true;
+      return;
+    }
+    const now = performance.now();
+    const healthy = !state.dropped && source.readyState === EventSource.OPEN &&
+      now - state.lastStreamAt < STREAM_SILENCE_MS;
+    if (!force && healthy && now - state.lastPulseAt < LIVE_RECONCILE_MS) return;
+    await loadWorking();
+    if (state.source !== source) return;
+    const polled = await api("/admin/api/pulse");
+    if (!polled.ok) return;
+    const pulse = await polled.json();
+    if (state.source !== source) return;
+    state.lastPulseAt = performance.now();
     state.agents = pulse.agents;
     renderAgents();
     if (pulse.open_sessions !== state.openSessions) {
@@ -3226,7 +3286,18 @@ async function fallbackPoll() {
     }
     if (pulse.version !== state.version) await refresh(false);
   } catch (_) { /* signed out or offline; the next poll retries */ }
+  finally {
+    state.polling = false;
+    if (state.pollAgain) {
+      state.pollAgain = false;
+      fallbackPoll(true);
+    }
+  }
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.source) fallbackPoll(true);
+});
 
 function tickClock() {
   for (const agent of state.agents) {
@@ -3271,6 +3342,7 @@ async function load(first) {
       state.openSessions = payload.open_sessions;
       state.openTasks = payload.open_tasks;
       state.fileCount = payload.files;
+      state.lastPulseAt = performance.now();
       const { counts, colors } = projectColors(payload.brain.neurons);
       state.counts = counts; state.colors = colors;
       for (const agent of payload.agents) agentColor(agent.name);
@@ -3963,6 +4035,11 @@ $("backup-file").addEventListener("change", async (event) => {
   const file = event.target.files[0];
   event.target.value = "";
   if (!file) return;
+  if (file.size > MAX_JSON_BACKUP_BYTES) {
+    backupStatus("JSON backups may be at most 64 MiB. Use a full SQLite backup for a larger store.", "bad");
+    return;
+  }
+  const mode = backupMode;
   let backup;
   try {
     backup = JSON.parse(await file.text());
@@ -3975,7 +4052,7 @@ $("backup-file").addEventListener("change", async (event) => {
     backupStatus("That file is not a project-lore backup.", "bad");
     return;
   }
-  if (backupMode === "replace") {
+  if (mode === "replace") {
     const current = state.brain ? state.brain.total_entries : 0;
     const sure = window.confirm(
       `Restore from "${file.name}"?\n\nThis deletes the ${current} memories here now and replaces them ` +
@@ -3983,12 +4060,13 @@ $("backup-file").addEventListener("change", async (event) => {
       "Export a backup first if you might want the current contents back.");
     if (!sure) { backupStatus("Restore cancelled. Nothing changed."); return; }
   }
-  backupStatus(backupMode === "replace" ? "Restoring…" : "Importing…");
+  backup = null;
+  backupStatus(mode === "replace" ? "Restoring…" : "Importing…");
   try {
-    const response = await api("/admin/api/import?mode=" + backupMode, {
+    const response = await api("/admin/api/import?mode=" + mode, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(backup),
+      body: file,
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -4000,7 +4078,7 @@ $("backup-file").addEventListener("change", async (event) => {
       : `Added ${result.added}; ${result.present} were already here.`, "ok");
     await refresh(false);
   } catch (_) {
-    backupStatus("The backup could not be sent. Nothing changed.", "bad");
+    backupStatus("The answer did not arrive. The import may have completed; reload the page before trying again.", "bad");
   }
 });
 
@@ -4045,7 +4123,7 @@ $("full-file").addEventListener("change", async (event) => {
   const sure = window.confirm(
     `Replace the whole database with "${file.name}"?\n\n` +
     "Every memory, session, file, setting, credential and user here is replaced by the file's contents. " +
-    "A safety copy of the current database is kept on the server.");
+    "A safety copy of the current database is kept on the server. You will need to sign in again, and OAuth clients must be authorized again.");
   if (!sure) { backupStatus("Restore cancelled. Nothing changed."); return; }
   $("full-restore").disabled = true;
   $("full-result").hidden = true;
@@ -4068,13 +4146,25 @@ $("full-file").addEventListener("change", async (event) => {
       const reason = response.status === 413
         ? "The file is larger than 2 GiB."
         : result.error || "The database could not be restored.";
-      // Only a failure after the database was replaced says so itself;
-      // every other refusal changed nothing.
-      backupStatus(result.check === "after-load" ? reason : `${reason} Nothing changed.`, "bad");
+      // Both outcomes end the sessions: a verified rollback needs a fresh
+      // sign-in, while failed recovery needs the named safety copy first.
+      if (result.check === "rolled-back" || result.check === "after-load") {
+        showLogin();
+        signinNotice(reason);
+        return;
+      }
+      backupStatus(response.status >= 500
+        ? `${reason} The result is not known. Reload the page and check the restore status before trying again.`
+        : `${reason} Nothing changed.`, "bad");
       $("full-restore").disabled = $("full-confirm").value.trim() !== "RESTORE";
       return;
     }
     $("full-confirm").value = "";
+    if (result.sign_in_again) {
+      showLogin();
+      signinNotice(`Database restored. Sign in again; OAuth clients must be authorized again. The previous database was kept as ${result.snapshot}.`);
+      return;
+    }
     backupStatus(`Restored. The previous database was kept on the server as ${result.snapshot}.`, "ok");
     const list = $("full-result");
     list.replaceChildren();

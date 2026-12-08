@@ -132,6 +132,7 @@ pub(super) async fn security(
 /// it is you with one of your passkeys (user verification required).
 pub(super) async fn reauth_options(
     State(admin): State<Arc<Admin>>,
+    Extension(epoch): Extension<AuthEpoch>,
     Extension(me): Extension<SignedIn>,
     headers: HeaderMap,
 ) -> Response {
@@ -143,7 +144,14 @@ pub(super) async fn reauth_options(
     };
     let state = admin.clone();
     let made = tokio::task::spawn_blocking(move || {
-        account_assertion_options(&state, &me.account(), rp, CeremonyKind::Reauth, token)
+        account_assertion_options(
+            &state,
+            epoch,
+            &me.account(),
+            rp,
+            CeremonyKind::Reauth,
+            token,
+        )
     })
     .await;
     match made {
@@ -191,6 +199,7 @@ impl std::fmt::Debug for ReauthForm {
 /// confirms with the environment password alone.
 pub(super) async fn reauth(
     State(admin): State<Arc<Admin>>,
+    Extension(epoch): Extension<AuthEpoch>,
     Extension(me): Extension<SignedIn>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
@@ -291,7 +300,7 @@ pub(super) async fn reauth(
         Ok(Ok(Ok(how))) => {
             admin.logins.reset(&ip);
             admin.reauth_attempts.reset(&token);
-            let Some(rotated) = admin.rotate_session(&token, true) else {
+            let Some(rotated) = admin.rotate_session_at(&token, true, epoch) else {
                 return StatusCode::UNAUTHORIZED.into_response();
             };
             auth_event(
@@ -397,6 +406,7 @@ fn check_passkey_name(name: &str) -> Result<String, String> {
 /// for a new passkey of the signed-in account.
 pub(super) async fn passkey_create_options(
     State(admin): State<Arc<Admin>>,
+    Extension(epoch): Extension<AuthEpoch>,
     Extension(me): Extension<SignedIn>,
     headers: HeaderMap,
     Json(form): Json<PasskeyNameForm>,
@@ -458,6 +468,7 @@ pub(super) async fn passkey_create_options(
                 "extensions": { "credProps": true },
             });
             let ceremony = Ceremony {
+                epoch,
                 challenge,
                 kind: CeremonyKind::Register { name },
                 bound_to: token,

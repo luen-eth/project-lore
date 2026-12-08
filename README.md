@@ -1493,6 +1493,13 @@ nothing needs a reload:
 - **Open sessions**, **Open tasks** and **Files** in the stats row count the chats
   live right now, the tasks nobody has claimed yet and the files kept.
 
+A visible page checks its signed-in session every 30 seconds. While the stream is
+healthy it reconciles the data every five minutes; a dropped or silent stream
+falls back to a 30-second data poll. Reconnecting or returning to a hidden tab
+also reconciles immediately, so missed events do not leave the page behind.
+The server also checks the stream's session and permissions before each event
+and while idle; a revoked or expired session ends the stream even in a hidden tab.
+
 Live activity is a card of the overview (on a phone, the Activity tab). With the
 `agents` permission and built-in agents, a terminal icon in its head opens a
 built-in agent's terminal; see [Terminal](#terminal).
@@ -1665,6 +1672,16 @@ everything, an exact copy. See [Backups](#backups) for what each contains.
 | **Restore from backup** | Replaces everything with the backup, after a confirmation. All or nothing: a file that fails validation changes nothing. |
 | **Full database → Download** | Downloads the whole SQLite database as `lore-full-YYYYMMDD-HHMMSS.sqlite`. |
 | **Full database → Restore** | Replaces the whole database with an uploaded `.sqlite` file, after typing `RESTORE`. Only for a user holding **every** permission (see [Backups](#backups)). A safety copy of the current database is kept on the server first. |
+
+JSON imports accept at most **64 MiB**, with a 30-second idle limit and a
+five-minute total upload limit. For larger stores, use the full SQLite backup.
+Full SQLite uploads accept at most **2 GiB**, with a 30-second idle limit and a
+15-minute total upload limit.
+One JSON or full backup/restore job runs at a time. JSON uploads are spooled to
+disk and parsed on a blocking worker; exports are serialised there and streamed
+from a temporary file, without holding a second complete JSON buffer in memory.
+A full restore signs out every admin session and invalidates OAuth grants and
+tokens; sign in and authorize OAuth clients again afterwards.
 
 ![The backup menu](docs/backup.jpg)
 
@@ -4278,12 +4295,14 @@ Measured locally: 0.01 s with another process reading the database, 5.5 s when t
 signal came while an 8 GB database was being copied for a backup download.
 
 A second `SIGTERM` or `Ctrl-C` once the shutdown has started ends lore at once (exit
-code 130). Nothing it interrupts damages the database: SQLite's log is crash-safe,
-and a full restore cut off while it copies the backup in has not committed anything
-(the live database stays as it was; the restore can be run again). A restore cut off
-after the copy, before lore's schema changes ran, leaves the backup in place, and the
-next start runs them. A backup download cut off leaves a temporary file in the data
-directory, which the next start removes.
+code 130). SQLite replays its committed log at the next start. A full restore whose
+page copy has not committed leaves the previous database in place. Once it commits,
+the replacement has already been migrated and checked in a separate staging file;
+no schema migration is postponed until after the live database changes. If the
+process was stopped during verification or automatic recovery, inspect the restore
+log and the named safety copy before resuming writes. A client disconnect does not
+stop a restore job already working on the database. Temporary files left by a
+process interruption are removed at the next start.
 
 Before this, an open admin page kept lore from ever finishing its shutdown: Docker
 killed it after 10 seconds (exit code 137) and the write-ahead log was left for the
@@ -4498,10 +4517,10 @@ an interruption left behind is swept away later:
   card shows how many leftover items it removed, with the free space of `/work` and
   of the volume.
 - **In lore's data directory**, the git proxy's spooled pushes (public repositories
-  and run pushes), full backups being downloaded and restores being uploaded live in
+  and run pushes), JSON and full backups being downloaded and restores being uploaded live in
   temporary files named `.lore-tmp-<label>-<16 hex>.<ext>` (and SQLite's
   `-journal`/`-wal`/`-shm` next to such a file); nothing else is ever named so. They
-  are deleted when their request ends, at start-up, and every ten minutes when older
+  are deleted when their owning job ends, at start-up, and every ten minutes when older
   than an hour. The database, its `-wal`/`-shm`, backups you asked for and stored
   files never match.
 
@@ -4549,8 +4568,9 @@ one can make themselves a user with every permission, or an agent with a token t
 know. So `POST /admin/api/restore/full` needs every permission (the built-in `admin`,
 or a stored user holding all seven), not just `restore`, and the page shows the
 control only to such users. Restoring an older backup also brings back the users
-deleted since and the passwords they had then, and the agents and authorizations
-revoked since.
+deleted since, the passwords they had then and the agents revoked since. Restored
+OAuth grants and tokens are explicitly revoked, and authorization codes are
+discarded before installation; OAuth clients must be authorized again.
 
 **Every permission is admin-equivalent.** A stored user holding all seven
 permissions can download the full database, edit it (for example the built-in
@@ -4566,19 +4586,41 @@ holds nothing lore's own schema does not create: any view, any trigger other tha
 the search index's own three (with lore's SQL), and any table, index or virtual table
 a freshly migrated empty lore database does not have (SQLite's own objects and the
 search index's shadow tables pass) is refused, naming the object. The file is opened
-with `trusted_schema` off and SQLite's defensive mode on. lore then writes a safety
-copy of the current database to `<data dir>/pre-restore-YYYYMMDD-HHMMSS.sqlite` (the
-three newest are kept), brings an older backup up to the current schema (dropping the
-search index and its triggers and creating them again from lore's own schema), loads
-it with the SQLite backup API all or nothing, rebuilds the search index and the
-vectors, and answers with the row count of every table. If a check fails, the live
-database is unchanged and the answer names the check that failed. If a step after the
-load fails (bringing the loaded database up to date), the answer says that the
-database was replaced and names the safety copy that holds the previous one. Uploads
-are capped at 2 GiB, and an upload the client abandons leaves no temporary file
-behind. Signed-in users stay signed in, except stored users the restored database no
-longer has (or has disabled, or with other permissions). A full restore needs a
-sign-in from the last ten minutes.
+with `trusted_schema` off and SQLite's defensive mode on. The uploaded staging file
+is then brought up to the current schema: lore recreates its search index and
+triggers, revokes restored OAuth grants and tokens, removes authorization codes, and
+checks database integrity and table counts. These steps finish before the live
+database changes.
+
+One maintenance operation holds the database lock across the safety snapshot,
+installation, verification and any rollback. Search readers are also held back
+during installation and recovery. The safety copy is written to
+`<data dir>/pre-restore-YYYYMMDD-HHMMSS.sqlite` (the three newest are kept). lore
+installs the prepared database with SQLite's backup API, verifies it again, and
+answers with the row count of every table. Vectors from a different embedding model
+are discarded and recomputed in the background.
+
+A refusal before installation leaves the live database unchanged and names the
+failed check. If verification after installation fails, lore attempts to restore
+and verify the safety copy while still holding the same maintenance locks. A
+`rolled-back` response means the previous database was recovered. If automatic
+recovery also fails, an `after-load` response names the safety copy: **stop writes
+and recover that copy before using lore again**. Neither result should be retried
+blindly. A process interruption during installation or recovery also requires
+checking the restore log and safety copy before writes resume.
+
+Full SQLite uploads are capped at **2 GiB**, **30 seconds without an incoming
+chunk**, and **15 minutes in total**. An abandoned upload leaves no temporary file;
+once installation work starts, the job owns its operation slot and temporary file
+until the database work, process-policy refresh and result logging finish, even if
+the client disconnects. A full restore needs a sign-in from the last ten minutes.
+
+After a successful restore, **every admin session ends**, including the built-in
+admin and viewer, regardless of matching user IDs, names or permissions. Pending
+sign-ins, passkey challenges and OAuth consent requests are cleared. Sign in with
+the restored credentials and authorize OAuth clients again. Sessions and pending
+sign-in state are also cleared after a verified rollback or a failed automatic
+recovery; after rollback, sign in against the recovered database.
 
 A full restore also replaces every password set on the page, passkey,
 authenticator app and recovery code with the backup's:
