@@ -326,6 +326,7 @@ async fn run() -> Result<()> {
                     vault.clone(),
                     guard.clone(),
                 )
+                .with_gateway()
                 .with_sign_in(sign_in)
                 .with_server_vault(server_vault.clone())
                 .with_file_vault(file_vault.clone())

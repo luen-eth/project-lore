@@ -2222,6 +2222,18 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn gateway_counts(&self) -> Result<(u32, u32)> {
+        let (memories, projects): (i64, i64) = self.lock().query_row(
+            "SELECT COUNT(*), COUNT(DISTINCT project) FROM entries",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((
+            memories.min(u32::MAX.into()) as u32,
+            projects.min(u32::MAX.into()) as u32,
+        ))
+    }
+
     pub fn projects(&self) -> Result<Vec<ProjectSummary>> {
         let conn = self.lock();
         let mut heads: HashMap<String, Vec<AgentHead>> = HashMap::new();

@@ -9,6 +9,7 @@ name = "lore"
 path = "src/main.rs"
 
 [dependencies]
+lore-gateway = { git = "https://github.com/luen-eth/lore-gateway.git", rev = "ca789b52792069bb384498994be0937bf371396c", default-features = false }
 anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws"] }
