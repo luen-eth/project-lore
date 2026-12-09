@@ -358,6 +358,13 @@ pub struct WhatsappSettingsPatch {
     /// Compare the stored provider key after a remote model lookup, before
     /// applying its result. A concurrent key replacement must be retried.
     pub expected_provider_secret: Option<(String, Vec<u8>, Vec<u8>)>,
+    pub model_key: Option<super::StoredModelKey>,
+    pub model_binding: Option<(String, Option<String>)>,
+    pub expected_model_binding: Option<(String, Option<Option<String>>)>,
+    pub expected_model_revision: Option<(String, i64)>,
+    /// Active provider, edited provider, and that provider's model before
+    /// a model lookup. A delayed reply cannot overwrite a newer selection.
+    pub expected_model_config: Option<(String, String, String)>,
     pub system_prompt: Option<String>,
 }
 
@@ -474,8 +481,27 @@ impl Db {
     pub fn save_whatsapp_settings(&self, patch: &WhatsappSettingsPatch) -> Result<()> {
         // Merge and compare under one lock; do not overwrite settings changed
         // while a provider models request was in flight.
-        let conn = self.lock();
+        let mut connection = self.lock();
+        let conn = connection.transaction()?;
         let mut current = whatsapp_settings_from_connection(&conn)?;
+        if let Some((active,provider,model))=&patch.expected_model_config {
+            let found=match provider.as_str() {
+                "deepseek"=>&current.deepseek_model,
+                "anthropic"=>&current.anthropic_model,
+                _=>bail!("invalid assistant provider"),
+            };
+            if &current.assistant_provider!=active || found!=model {
+                bail!("the assistant provider or model changed; reload and retry");
+            }
+        }
+        if let Some((provider,expected))=&patch.expected_model_binding {
+            let found:Option<Option<String>>=conn.query_row("SELECT key_id FROM model_key_bindings WHERE consumer='whatsapp' AND provider=?1",[provider],|row|row.get(0)).optional()?;
+            if &found!=expected {bail!("the selected key changed while models were checked; reload and retry");}
+        }
+        if let Some((id,expected))=&patch.expected_model_revision {
+            let found:Option<i64>=conn.query_row("SELECT revision FROM model_api_keys WHERE id=?1",[id],|row|row.get(0)).optional()?;
+            if found!=Some(*expected) {bail!("the API key changed while models were checked; reload and retry");}
+        }
         if let Some((provider, nonce, secret)) = &patch.expected_provider_secret {
             let (stored_nonce, stored_secret) = match provider.as_str() {
                 "deepseek" => (&current.secret_nonce, &current.secret),
@@ -561,6 +587,12 @@ impl Db {
             current.system_prompt = clean_multiline(prompt, MAX_PROMPT_CHARS, "system prompt")
                 .map_err(|why| anyhow::anyhow!(why))?;
         }
+        if let Some(key)=&patch.model_key {
+            conn.execute("INSERT INTO model_api_keys(id,provider,name,nonce,secret,hint) VALUES(?1,?2,?3,?4,?5,?6)",params![key.id,key.provider,key.name,key.nonce,key.secret,key.hint])?;
+        }
+        if let Some((provider,key_id))=&patch.model_binding {
+            conn.execute("INSERT INTO model_key_bindings(consumer,provider,key_id) VALUES('whatsapp',?1,?2) ON CONFLICT(consumer,provider) DO UPDATE SET key_id=excluded.key_id,updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')",params![provider,key_id])?;
+        }
         conn.execute(
             &format!(
                 "INSERT INTO whatsapp_settings (
@@ -608,6 +640,7 @@ impl Db {
                 current.anthropic_secret_hint,
             ],
         )?;
+        conn.commit()?;
         Ok(())
     }
 
@@ -1108,6 +1141,44 @@ mod tests {
         assert_eq!(settings.assistant_provider, "anthropic");
         assert_eq!(settings.anthropic_secret, vec![6]);
         assert_eq!(settings.assistant_model(), "claude-example");
+    }
+
+    #[test]
+    fn model_saves_compare_the_selected_reference_revision_and_configuration() {
+        let (db,_dir)=temp_db("model-cas");
+        let key=super::super::StoredModelKey {
+            id:"unit-key-a".into(),provider:"anthropic".into(),name:"Unit key".into(),
+            nonce:vec![1],secret:vec![2],hint:"test".into(),revision:1,
+        };
+        db.save_model_key(&key,None).unwrap();
+        db.bind_model_key("whatsapp","anthropic",Some(&key.id)).unwrap();
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            anthropic_model:Some("claude-current".into()),..Default::default()
+        }).unwrap();
+        let patch=WhatsappSettingsPatch {
+            anthropic_model:Some("claude-late".into()),
+            expected_model_binding:Some(("anthropic".into(),Some(Some(key.id.clone())))),
+            expected_model_revision:Some((key.id.clone(),1)),
+            expected_model_config:Some(("deepseek".into(),"anthropic".into(),"claude-current".into())),
+            ..Default::default()
+        };
+        db.save_model_key(&key,Some(1)).unwrap();
+        assert!(db.save_whatsapp_settings(&patch).is_err(),"rotation invalidates the remote result");
+        let mut patch=patch;
+        patch.expected_model_revision=Some((key.id.clone(),2));
+        db.bind_model_key("whatsapp","anthropic",None).unwrap();
+        assert!(db.save_whatsapp_settings(&patch).is_err(),"disconnect cannot be undone by a late result");
+        db.bind_model_key("whatsapp","anthropic",Some(&key.id)).unwrap();
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            anthropic_model:Some("claude-newer".into()),..Default::default()
+        }).unwrap();
+        assert!(db.save_whatsapp_settings(&patch).is_err(),"a newer model selection wins");
+        assert_eq!(db.whatsapp_settings().unwrap().anthropic_model,"claude-newer");
+        patch.expected_model_config=Some(("deepseek".into(),"anthropic".into(),"claude-newer".into()));
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            assistant_provider:Some("anthropic".into()),..Default::default()
+        }).unwrap();
+        assert!(db.save_whatsapp_settings(&patch).is_err(),"a newer provider selection wins");
     }
 
     #[test]

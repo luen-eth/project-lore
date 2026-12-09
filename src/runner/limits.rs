@@ -6,7 +6,9 @@
 //! Each source is one short HTTP request through the container's egress
 //! proxy (`HTTPS_PROXY`), or one short-lived CLI process in a fresh home:
 //!
-//! - Claude Code with a claude.ai sign-in: `GET /api/oauth/usage` at
+//! - Claude Code's documented `statusLine.rate_limits`, captured locally
+//!   without starting a model request. Older CLI homes can still use
+//!   `GET /api/oauth/usage` at
 //!   `api.anthropic.com` with the stored access token (read only: never
 //!   refreshed here). A setup token cannot read it (it is for inference
 //!   only), so none is tried.
@@ -15,9 +17,9 @@
 //!   is idle and the stored token needs no refresh; otherwise
 //!   `GET /backend-api/wham/usage` at `chatgpt.com` with the stored access
 //!   token.
-//! - opencode with an OpenCode Go key: `GET /zen/go/v1/usage` at
-//!   `opencode.ai` (what the pinned opencode 2.3.2 itself asks), else
-//!   `/inference/go/v1/usage`; with a DeepSeek key, `GET /user/balance` at
+//! - opencode with an OpenCode Go key: documented
+//!   `GET /inference/go/v1/usage` at `opencode.ai`, with the pinned CLI's
+//!   older `/zen/go/v1/usage` only on HTTP 404; with a DeepSeek key, `GET /user/balance` at
 //!   `api.deepseek.com`.
 //! - The Antigravity CLI with a Google sign-in: the CLI itself, `agy
 //!   --print=/usage --output-format json`, while the container is idle
@@ -40,18 +42,18 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::{
     drivers::{Driver, strip_ansi},
-    protocol::{AccountLimits, Kind, LimitExtra, LimitWindow},
+    protocol::{AccountLimits, ApiRateLimit, Kind, LimitExtra, LimitWindow},
     sandbox,
 };
 
 /// The limits' sources.
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
-/// OpenCode Go's usage: the path opencode 2.3.2 asks (`<origin>/zen/go/v1/
-/// usage`), then the one opencode's newer releases document.
+/// The documented OpenCode Go endpoint first; the pinned CLI's older
+/// endpoint is a compatibility fallback only for HTTP 404.
 const OPENCODE_GO_USAGE_URLS: [&str; 2] = [
-    "https://opencode.ai/zen/go/v1/usage",
     "https://opencode.ai/inference/go/v1/usage",
+    "https://opencode.ai/zen/go/v1/usage",
 ];
 const DEEPSEEK_BALANCE_URL: &str = "https://api.deepseek.com/user/balance";
 
@@ -146,6 +148,8 @@ impl Outcome {
 pub struct Memory {
     last: Option<(Instant, AccountLimits)>,
     backoff_until: Option<Instant>,
+    generation: u64,
+    changed_at: i64,
 }
 
 impl Memory {
@@ -153,6 +157,8 @@ impl Memory {
         Memory {
             last: None,
             backoff_until: None,
+            generation: 0,
+            changed_at: 0,
         }
     }
 
@@ -220,27 +226,62 @@ fn backoff_note(left: Duration) -> String {
 
 static MEMORY: Mutex<Memory> = Mutex::new(Memory::new());
 
+/// An account change must not expose the previous account's reading.
+/// The generation also discards an HTTP request already in flight.
+pub fn reset() {
+    let mut memory = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+    let generation = memory.generation.wrapping_add(1);
+    *memory = Memory { generation, changed_at: unix_now(), ..Memory::new() };
+    *CLAUDE_SAMPLE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *RUN_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Clear observations on both entry and exit, including partial failures
+/// or cancelled async credential operations. Late reads keep a generation
+/// from before the last reset and are rejected by `read`.
+pub struct AccountChange;
+
+impl AccountChange {
+    pub fn begin() -> Self { reset(); Self }
+}
+
+impl Drop for AccountChange {
+    fn drop(&mut self) { reset(); }
+}
+
 /// The account's limits, as `limits` answers them.
 pub async fn read(driver: &Driver) -> AccountLimits {
     let now = Instant::now();
-    if let Some(cached) = MEMORY.lock().unwrap_or_else(|e| e.into_inner()).cached(now) {
-        return cached;
-    }
+    let generation = {
+        let memory = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = memory.cached(now) {
+            return cached;
+        }
+        memory.generation
+    };
     let mut outcome = match tokio::time::timeout(TOTAL_WAIT, fetch(driver)).await {
         Ok(outcome) => outcome,
         Err(_) => Outcome::error("none", "reading the limits took too long"),
     };
     finish(driver, &mut outcome.limits);
-    MEMORY
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .record(Instant::now(), outcome)
+    let mut memory = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+    if memory.generation != generation {
+        return AccountLimits {
+            account_kind: "none".into(),
+            note: Some("the account changed; refresh its usage again".into()),
+            ..AccountLimits::default()
+        };
+    }
+    memory.record(Instant::now(), outcome)
 }
 
 /// Stamps a reading and makes every text in it safe to show: no stored
 /// secret, no control character, bounded.
 fn finish(driver: &Driver, limits: &mut AccountLimits) {
-    limits.fetched_at = unix_now();
+    // Status-line samples keep their actual observation time.
+    if limits.fetched_at == 0 {
+        limits.fetched_at = unix_now();
+    }
     limits.agent.clear();
     limits.windows.truncate(MAX_WINDOWS);
     for window in &mut limits.windows {
@@ -251,6 +292,10 @@ fn finish(driver: &Driver, limits: &mut AccountLimits) {
     for extra in &mut limits.extra {
         extra.label = clean_label(&driver.redact(&extra.label));
         extra.value = clean_label(&driver.redact(&extra.value));
+    }
+    limits.api_rate_limits.truncate(MAX_WINDOWS);
+    for rate in &mut limits.api_rate_limits {
+        rate.label = clean_label(&driver.redact(&rate.label));
     }
     limits.plan = limits
         .plan
@@ -284,12 +329,79 @@ fn stored_or_env(driver: &Driver, name: &str) -> Option<String> {
         .into_iter()
         .find(|(stored, _)| stored == name)
         .map(|(_, value)| value)
-        .or_else(|| std::env::var(name).ok())
+        .or_else(|| {
+            // Managed API-key bindings are authoritative. A removed key
+            // must not silently reappear from an old container variable.
+            (name == "CLAUDE_CODE_OAUTH_TOKEN" || !driver.has_managed_model_keys())
+                .then(|| std::env::var(name).ok()).flatten()
+        })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }
 
 /* ---------- Claude Code ---------- */
+
+/// Only numeric quota telemetry from Claude Code's documented status line
+/// is retained. It lives in memory, never with credentials or transcripts.
+static CLAUDE_SAMPLE: Mutex<Option<AccountLimits>> = Mutex::new(None);
+const STATUSLINE_BYTES: u64 = 16 * 1024;
+
+/// Reads a disposable CLI home's sample without following either the
+/// `.claude` directory or file through a symlink. A running CLI is less
+/// trusted than the runner, so even its timestamp and numbers are checked.
+pub fn remember_claude_statusline(home: &std::path::Path) {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    use rustix::fs::{Mode, OFlags, openat};
+    let Some(bytes) = (|| {
+        let home = std::fs::OpenOptions::new().read(true)
+            .custom_flags((OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC).bits() as i32)
+            .open(home).ok()?;
+        let directory = openat(&home, ".claude", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).ok()?;
+        let fd = openat(&directory, "lore-usage.json", OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).ok()?;
+        let file = std::fs::File::from(fd);
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > STATUSLINE_BYTES { return None; }
+        let mut bytes = Vec::new();
+        file.take(STATUSLINE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= STATUSLINE_BYTES).then_some(bytes)
+    })() else { return; };
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { return; };
+    let now = unix_now();
+    let Some(fetched_at) = value.get("fetched_at").and_then(Value::as_i64)
+        .filter(|at| *at > 0 && *at <= now + 30 && now.saturating_sub(*at) <= 86_400)
+    else { return; };
+    if !value.get("rate_limits").is_some_and(Value::is_object) { return; }
+    let sample = AccountLimits {
+        account_kind: "subscription".into(),
+        source: Some("claude-code-statusline".into()),
+        windows: claude_statusline_windows(&value, now),
+        fetched_at,
+        ..AccountLimits::default()
+    };
+    // A disposable home may still be alive while its account is changed.
+    // Never re-import a pre-change sample after clearing the memory cache.
+    // Timestamps have whole-second precision, so the boundary is excluded.
+    let memory = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+    if fetched_at <= memory.changed_at { return; }
+    let mut remembered = CLAUDE_SAMPLE.lock().unwrap_or_else(|e| e.into_inner());
+    if remembered.as_ref().is_none_or(|old| old.fetched_at <= sample.fetched_at) {
+        *remembered = Some(sample);
+    }
+}
+
+/// Published Claude Code schema: no absent, malformed or expired window
+/// is translated to zero usage. Unlike the legacy endpoint, timestamps
+/// here are Unix seconds and the field is `used_percentage`.
+pub fn claude_statusline_windows(value: &Value, now: i64) -> Vec<LimitWindow> {
+    let mut windows = Vec::new();
+    for (key, label) in [("five_hour", "5h"), ("seven_day", "weekly"), ("spend_limit", "spend limit")] {
+        let Some(window) = value.get("rate_limits").and_then(|rates| rates.get(key)) else { continue; };
+        let Some(used) = window.get("used_percentage").and_then(percent) else { continue; };
+        let Some(resets_at) = window.get("resets_at").and_then(Value::as_i64).filter(|at| *at > now) else { continue; };
+        windows.push(LimitWindow { label: label.into(), used_percent: used, resets_at: Some(resets_at), status: None });
+    }
+    windows
+}
 
 /// What the limits need of a stored claude.ai sign-in
 /// (`.credentials.json`, `claudeAiOauth`).
@@ -365,6 +477,21 @@ pub fn claude_sign_in(bytes: &[u8]) -> Option<ClaudeSignIn> {
 }
 
 async fn claude(driver: &Driver) -> Outcome {
+    if driver.claude_uses_api_key() {
+        return Outcome::note("api_key", NO_QUOTA_API);
+    }
+    for home in driver.claude_usage_homes() {
+        remember_claude_statusline(&home);
+    }
+    if let Some(mut sample) = CLAUDE_SAMPLE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        .filter(|sample| unix_now().saturating_sub(sample.fetched_at) < 15 * 60)
+    {
+        sample.windows.retain(|window| window.resets_at.is_none_or(|at| at > unix_now()));
+        if sample.windows.is_empty() {
+            sample.note = Some("usage data unavailable: Claude Code has not reported an active quota window".into());
+        }
+        return Outcome { limits: sample, ..Outcome::default() };
+    }
     // Claude Code uses a setup token before the credentials file, and a
     // setup token only runs models: its usage would be refused (403).
     if stored_or_env(driver, "CLAUDE_CODE_OAUTH_TOKEN").is_some() {
@@ -382,6 +509,7 @@ async fn claude(driver: &Driver) -> Outcome {
         return Outcome::note("none", "not signed in");
     };
     let mut outcome = Outcome::of("subscription");
+    outcome.limits.source = Some("anthropic-usage-api".into());
     outcome.limits.plan = sign_in.plan.clone();
     if sign_in
         .scopes
@@ -439,6 +567,7 @@ async fn claude(driver: &Driver) -> Outcome {
         429 => return Outcome::rate_limited("subscription"),
         status => outcome.limits.error = Some(format!("the usage request answered HTTP {status}")),
     }
+    outcome.limits.api_rate_limits = reply.api_rate_limits;
     outcome
 }
 
@@ -514,7 +643,11 @@ pub fn codex_auth(bytes: &[u8]) -> Option<CodexAuth> {
 }
 
 async fn codex(driver: &Driver) -> Outcome {
-    let env_key = std::env::var("CODEX_API_KEY").is_ok_and(|key| !key.trim().is_empty());
+    if driver.managed_api_key("openai").is_some() {
+        return Outcome::note("api_key", NO_QUOTA_API);
+    }
+    let env_key = !driver.has_managed_model_keys()
+        && std::env::var("CODEX_API_KEY").is_ok_and(|key| !key.trim().is_empty());
     let auth = sandbox::read_regular(&driver.codex_auth(), MAX_CREDENTIAL_FILE)
         .and_then(|bytes| codex_auth(&bytes))
         .unwrap_or_default();
@@ -541,6 +674,7 @@ async fn codex(driver: &Driver) -> Outcome {
         match codex_app_server(driver).await {
             Ok(result) => {
                 let mut outcome = Outcome::of("subscription");
+                outcome.limits.source = Some("codex-app-server".into());
                 codex_rate_limits(&result, &mut outcome.limits);
                 return outcome;
             }
@@ -569,6 +703,7 @@ async fn codex(driver: &Driver) -> Outcome {
         Err(error) => return Outcome::error("subscription", &format!("{error:#}")),
     };
     let mut outcome = Outcome::of("subscription");
+    outcome.limits.source = Some("chatgpt-usage-api".into());
     match reply.status {
         200 => match serde_json::from_slice::<Value>(&reply.body) {
             Ok(value) => wham_usage(&value, &mut outcome.limits),
@@ -583,6 +718,7 @@ async fn codex(driver: &Driver) -> Outcome {
         429 => return Outcome::rate_limited("subscription"),
         status => outcome.limits.error = Some(format!("the usage request answered HTTP {status}")),
     }
+    outcome.limits.api_rate_limits = reply.api_rate_limits;
     outcome
 }
 
@@ -856,6 +992,7 @@ async fn opencode(driver: &Driver) -> Outcome {
         return Outcome::note("none", "no API key stored");
     }
     let mut outcome = Outcome::of("api_key");
+    outcome.limits.source = Some("provider-usage-api".into());
     let mut notes = Vec::new();
     let mut errors = Vec::new();
     for provider in &keyed {
@@ -884,6 +1021,9 @@ async fn opencode(driver: &Driver) -> Outcome {
                     }
                     continue;
                 };
+                outcome.limits.api_rate_limits.extend(reply.api_rate_limits.iter().cloned().map(|mut rate| {
+                    rate.label = format!("OpenCode Go: {}", rate.label); rate
+                }));
                 match reply.status {
                     200 => match serde_json::from_slice::<Value>(&reply.body) {
                         Ok(value) => {
@@ -909,7 +1049,11 @@ async fn opencode(driver: &Driver) -> Outcome {
                 )
                 .await
                 {
-                    Ok(reply) => match reply.status {
+                    Ok(reply) => {
+                        outcome.limits.api_rate_limits.extend(reply.api_rate_limits.iter().cloned().map(|mut rate| {
+                            rate.label = format!("DeepSeek: {}", rate.label); rate
+                        }));
+                        match reply.status {
                         200 => match serde_json::from_slice::<Value>(&reply.body) {
                             Ok(value) => outcome.limits.extra.extend(deepseek_balance(&value)),
                             Err(_) => errors.push("DeepSeek: the answer was not JSON".into()),
@@ -917,6 +1061,7 @@ async fn opencode(driver: &Driver) -> Outcome {
                         401 => errors.push("DeepSeek: the key was refused (HTTP 401)".into()),
                         429 => outcome.rate_limited = true,
                         status => errors.push(format!("DeepSeek: HTTP {status}")),
+                        }
                     },
                     Err(error) => errors.push(format!("DeepSeek: {error:#}")),
                 }
@@ -1009,6 +1154,7 @@ async fn gemini(driver: &Driver) -> Outcome {
     match agy_usage(driver).await {
         Ok(text) => {
             let mut outcome = Outcome::of("subscription");
+            outcome.limits.source = Some("antigravity-cli".into());
             if let Some(windows) = agy_windows(&text) {
                 outcome.limits.windows = windows;
             } else {
@@ -1225,6 +1371,31 @@ fn json_in(text: &str) -> Option<Value> {
 pub struct Reply {
     pub status: u16,
     pub body: Vec<u8>,
+    pub api_rate_limits: Vec<ApiRateLimit>,
+}
+
+/// Headers describe the endpoint that answered this read, not a made-up
+/// subscription quota or a guarantee about inference endpoints.
+fn response_rate_limits(headers: &reqwest::header::HeaderMap) -> Vec<ApiRateLimit> {
+    let mut result = Vec::new();
+    for (prefix, label) in [
+        ("x-ratelimit", "API usage endpoint requests"),
+        ("anthropic-ratelimit", "API usage endpoint requests"),
+    ] {
+        let number = |suffix: &str| {
+            let name = format!("{prefix}-{suffix}");
+            headers.get(name.as_str()).and_then(|value| value.to_str().ok())
+                .and_then(|text| text.parse::<u64>().ok())
+        };
+        let limit = number("limit-requests").or_else(|| number("requests-limit"));
+        let remaining = number("remaining-requests").or_else(|| number("requests-remaining"));
+        if limit.is_none() && remaining.is_none() { continue; }
+        let resets_at = [format!("{prefix}-reset-requests"), format!("{prefix}-requests-reset")]
+            .iter().find_map(|name| headers.get(name.as_str())
+                .and_then(|value| value.to_str().ok()).and_then(|text| parse_iso(text)));
+        result.push(ApiRateLimit { label: label.into(), limit, remaining, resets_at });
+    }
+    result
 }
 
 /// The client of every limits request: through the container's egress
@@ -1265,6 +1436,7 @@ async fn get(url: &str, headers: &[(&str, String)]) -> Result<Reply> {
         )
     })?;
     let status = response.status().as_u16();
+    let api_rate_limits = response_rate_limits(response.headers());
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -1277,7 +1449,7 @@ async fn get(url: &str, headers: &[(&str, String)]) -> Result<Reply> {
             break;
         }
     }
-    Ok(Reply { status, body })
+    Ok(Reply { status, body, api_rate_limits })
 }
 
 fn host_of(url: &str) -> &str {
@@ -1314,7 +1486,7 @@ fn number(value: &Value) -> Option<f64> {
 
 /// A percentage, 0 to 100.
 fn percent(value: &Value) -> Option<f64> {
-    number(value).map(|n| n.clamp(0.0, 100.0))
+    number(value).filter(|n| (0.0..=100.0).contains(n))
 }
 
 /// A time as unix seconds: a number (seconds, or milliseconds when it is
@@ -1455,6 +1627,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn documented_claude_statusline_fields_do_not_guess_missing_usage() {
+        let value = json!({ "rate_limits": {
+            "five_hour": { "used_percentage": 12.5, "resets_at": 2000 },
+            "seven_day": null,
+            "spend_limit": { "used_percentage": 0, "resets_at": 1000 },
+        }});
+        let windows = claude_statusline_windows(&value, 1000);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].used_percent, 12.5);
+        assert_eq!(windows[0].resets_at, Some(2000));
+        assert!(claude_statusline_windows(&json!({}), 1000).is_empty());
+        assert!(claude_statusline_windows(&json!({"rate_limits":{"five_hour":{"used_percentage":101,"resets_at":2000}}}),1000).is_empty());
+    }
+
+    #[test]
+    fn api_response_rate_headers_are_numeric_and_not_subscription_windows() {
+        use reqwest::header::{HeaderMap, HeaderValue};
+        let mut headers = HeaderMap::new();
+        headers.insert("anthropic-ratelimit-requests-limit", HeaderValue::from_static("100"));
+        headers.insert("anthropic-ratelimit-requests-remaining", HeaderValue::from_static("42"));
+        headers.insert("authorization", HeaderValue::from_static("ignored-fixture-value"));
+        let rates = response_rate_limits(&headers);
+        assert_eq!(rates.len(), 1);
+        assert_eq!(rates[0].remaining, Some(42));
+        assert_eq!(rates[0].limit, Some(100));
+        assert!(rates[0].label.contains("endpoint"));
+        headers.insert("anthropic-ratelimit-requests-remaining", HeaderValue::from_static("unknown"));
+        assert_eq!(response_rate_limits(&headers)[0].remaining, None);
+    }
+
+    #[test]
     fn windows_are_named_by_their_length() {
         assert_eq!(window_label(300), "5h");
         assert_eq!(window_label(10_080), "weekly");
@@ -1499,10 +1702,10 @@ mod tests {
         });
         let windows = claude_windows(&body);
         let labels: Vec<&str> = windows.iter().map(|w| w.label.as_str()).collect();
-        assert_eq!(labels, ["5h", "weekly", "weekly Sonnet", "extra usage"]);
+        assert_eq!(labels, ["5h", "weekly", "extra usage"]);
         assert_eq!(windows[0].used_percent, 37.0);
         assert_eq!(windows[0].resets_at, Some(1_795_962_600));
-        assert_eq!(windows[2].used_percent, 100.0, "clamped");
+        assert_eq!(windows[2].used_percent, 25.0, "invalid 140% window is absent");
         assert_eq!(windows[2].resets_at, None);
         let off = json!({ "five_hour": { "utilization": 1 }, "extra_usage": { "is_enabled": false, "utilization": 3 } });
         assert_eq!(claude_windows(&off).len(), 1);

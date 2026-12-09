@@ -45,7 +45,7 @@ pub const TOKEN_PREFIX: &str = "lore_run_";
 /// (without the read limits and the allowlists) is refused like an
 /// unknown token, so a run started by an older build never gets the old,
 /// wider rights.
-pub const SCOPE_VERSION: u32 = 2;
+pub const SCOPE_VERSION: u32 = 3;
 
 /// A run token: the prefix and 32 random bytes as 64 hex characters.
 pub fn new_token() -> Result<String, getrandom::Error> {
@@ -127,6 +127,10 @@ pub struct RunScope {
     /// branch.
     #[serde(skip)]
     pub created_branches: Vec<String>,
+    /// A Gateway task has no standing account, memory, vault or git access.
+    /// Its only service entry point is the typed adapter, with live consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<crate::gateway_ops::RunBinding>,
 }
 
 /// What `check_call` decided.
@@ -508,6 +512,9 @@ impl RunScope {
     /// all. Every read surface asks this: the provider tools, the
     /// repository tools, `mail` and the git proxy's fetch.
     pub fn check_read(&self, service: &str) -> Result<(), String> {
+        if self.gateway.is_some() {
+            return Err("Gateway tasks use only their approved typed operations".into());
+        }
         match &self.readable {
             Some(allowed) if !allowed.iter().any(|id| id == service) => {
                 Err(if self.requested_by.is_empty() {
@@ -534,6 +541,16 @@ impl RunScope {
     /// `log`, `handoff`, `repo_commit` and `task_update` (its own task,
     /// `done` or `release`); for a conversation `hello` and `bye`.
     pub fn check_tool(&self, tool: &str, args: Option<&Map<String, Value>>) -> Result<(), String> {
+        if let Some(binding) = &self.gateway {
+            if binding.until <= crate::db::unix_now() {
+                return Err("Gateway permission expired".into());
+            }
+            return if matches!(tool, "hello" | "bye" | "gateway_operation") {
+                Ok(())
+            } else {
+                Err("Gateway tasks may use only hello, bye and their approved gateway_operation calls".into())
+            };
+        }
         if SERVER_TOOLS.contains(&tool) {
             return Err(
                 "a built-in agent's run may not use servers: the owner gives server access to \
@@ -1064,6 +1081,35 @@ pub fn dokploy_tree_ids(answer: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_scope_has_no_native_service_or_memory_authority() {
+        let mut scope = RunScope {
+            version: SCOPE_VERSION,
+            read_only: true,
+            readable: Some(Vec::new()),
+            gateway: Some(crate::gateway_ops::RunBinding {
+                grant: "permission".into(), peer: "peer".into(),
+                until: crate::db::unix_now() + 60,
+            }),
+            ..RunScope::default()
+        };
+        for name in ["hello", "bye", "gateway_operation"] {
+            assert!(scope.check_tool(name, None).is_ok(), "{name}");
+        }
+        for name in ["recall", "get", "notes", "log", "handoff", "github", "dokploy", "cloudflare",
+            "servers", "server_exec", "vault_file_get", "mail_read", "wallet_sign", "delegate",
+            "ask", "agent_usage_limits", "security_update_trigger", "repo_commit"] {
+            assert!(scope.check_tool(name, None).is_err(), "{name}");
+        }
+        for provider in ["github", "github_org", "dokploy", "cloudflare"] {
+            assert!(scope.check_read(provider).is_err(), "{provider}");
+        }
+        assert!(scope.check_push(&crate::ops::GITHUB, "example/repository").is_err());
+        scope.gateway.as_mut().unwrap().until = crate::db::unix_now() - 1;
+        assert!(scope.check_tool("gateway_operation", None).is_err());
+        assert!(scope.check_tool("hello", None).is_err());
+    }
 
     fn scope() -> RunScope {
         RunScope {

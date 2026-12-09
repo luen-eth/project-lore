@@ -840,6 +840,8 @@ fn agent_view(
         "terminals_ended": if manage { json!(hub.terminal_ended(name)) } else { json!([]) },
         "methods": methods,
         "credentials": credentials,
+        "auth_mode": if manage && kind==Some(Kind::Claude) {Some(admin.db.model_auth_mode(name)?)} else {None},
+        "model_keys_ready": hub.model_keys_ready(name),
         "login": if manage { hub.login_state(name).map(|login| json!(login)) } else { None },
     }))
 }
@@ -1272,6 +1274,23 @@ async fn credential(
         return bad_request("a provider is named only for an opencode agent's API key");
     }
     let pasted = value.to_string();
+    if form.credential==CredentialKind::ApiKey {
+        if !me.perms.contains(Perm::Integrations) {return StatusCode::FORBIDDEN.into_response();}
+        let Some(vault)=admin.vault.as_ref() else{return bad_request("set LORE_VAULT_KEY and save provider keys in Agents → API Keys")};
+        let provider=match kind {Kind::Claude=>"anthropic".to_string(),Kind::Codex=>"openai".to_string(),Kind::Gemini=>"gemini".to_string(),Kind::Opencode=>provider.clone().unwrap_or_else(||hub.link(&name).map(|v|v.1).unwrap_or_default())};
+        let saved=(||->anyhow::Result<()>{
+            let mut key=crate::modelkeys::seal(vault,None,&provider,"Agent key",&pasted)?;
+            key.name=format!("{name} {}",&key.id[key.id.len()-6..]);
+            admin.db.save_model_key(&key,None)?;
+            hub.invalidate_model_keys(&name);
+            admin.db.bind_model_key(&format!("builtin:{name}"),&provider,Some(&key.id))?;
+            Ok(())
+        })();
+        return match saved {
+            Ok(())=>{note_activity(&admin,"builtin","saved an agent API key in the shared encrypted vault");one(&admin,hub,name).await},
+            Err(error)=>bad_request(&error.to_string()),
+        };
+    }
     let value = Secret::new(value);
     let for_provider = provider
         .as_deref()
@@ -1361,6 +1380,12 @@ async fn key_remove(
         Err(response) => return *response,
     };
     let asked = provider.clone();
+    if admin.vault.is_some() {
+        hub.invalidate_model_keys(&name);
+        if admin.db.bind_model_key(&format!("builtin:{name}"),&provider,None).is_err(){return bad_request("the API key selection could not be removed");}
+        note_activity(&admin,"builtin","disconnected a shared model API key from an agent");
+        return one(&admin,hub,name).await;
+    }
     match hub
         .request(
             &name,
@@ -1435,6 +1460,15 @@ async fn logout(
         Err(status) => return status.into_response(),
     };
     hub.clear_login(&name);
+    if admin.vault.is_some() {
+        hub.invalidate_model_keys(&name);
+        // Durable opt-outs prevent a disconnected runner's legacy keys or
+        // environment variables being imported again after sign-out.
+        for (provider,_) in crate::modelkeys::PROVIDERS {
+            if admin.db.bind_model_key(&format!("builtin:{name}"),provider,None).is_err(){return bad_request("the API key selections could not be cleared");}
+        }
+        if admin.db.set_model_auth_mode(&name,"subscription").is_err(){return bad_request("the authentication mode could not be cleared");}
+    }
     match hub
         .request(&name, |id| ToRunner::Logout { id }, STATUS_WAIT)
         .await

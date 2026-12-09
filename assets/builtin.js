@@ -144,12 +144,9 @@
     return { ok: response.ok, status: response.status, body };
   }
 
-  function post(path, payload) {
-    return call(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload || {}),
-    });
+  async function post(path, payload) {
+    const { response, body } = await sendFresh(path, payload || {}, "POST");
+    return { ok: response.ok, status: response.status, body };
   }
 
   function url(name, suffix) {
@@ -284,6 +281,7 @@
     item.append(box);
 
     if (!manage) return item;
+    if (window.loreModelKeys) item.append(window.loreModelKeys.agentControl(agent));
     if (agent.login) item.append(loginBox(agent));
     item.append(signInActions(agent));
     if (agent.connected) item.append(terminalActions(agent));
@@ -327,7 +325,7 @@
   }
 
   function removeKey(agent, key) {
-    if (!window.confirm(`Remove the ${key.label} API key from ${agent.name}?\n\nOnly this key is removed from its container's volume.`)) return;
+    if (!window.confirm(`Remove the ${key.label} API key from ${agent.name}?\n\nThis disconnects the selection. The shared API Keys record is kept.`)) return;
     return withBusy(agent, async () => {
       const result = await post(url(agent.name, "/key/remove"), { provider: key.provider }).catch(() => null);
       if (!result || !result.ok) {
@@ -335,7 +333,7 @@
         return;
       }
       replaceAgent(result.body.agent);
-      status(`The ${key.label} key is removed from ${agent.name}'s volume.`, "ok");
+      status(`The ${key.label} key selection is disconnected from ${agent.name}.`, "ok");
     });
   }
 
@@ -535,7 +533,7 @@
     const what = key ? `${key.label} API key` : credential ? credential.label : kind;
     label.append(el("span", "", what + " for " + agent.name), field);
     const help = (provider && PROVIDER_HELP[provider]) || (KIND_CREDENTIAL_HELP[agent.kind] || {})[kind] || CREDENTIAL_HELP[kind];
-    form.append(label, el("p", "muted small-text", help + " It is stored only in the agent's own volume, never in lore."));
+    form.append(label, el("p", "muted small-text", help + (kind === "api_key" ? " It is encrypted in API Keys and selected for this agent." : " The subscription sign-in stays in the agent's own volume.")));
     const actions = el("div", "board-actions");
     actions.append(button("Cancel", "", () => { ui.credential[agent.name] = undefined; render(); }));
     const save = el("button", "ghost small", "Store");
@@ -558,7 +556,7 @@
       }
       ui.credential[agent.name] = undefined;
       replaceAgent(result.body.agent);
-      status(`Stored in ${agent.name}'s volume; it is ${result.body.agent.signed_in ? "signed in" : "not signed in yet"}.`, "ok");
+      status(kind === "api_key" ? "Saved in API Keys. The selected key applies when the runner is idle." : `Stored in ${agent.name}'s volume; it is ${result.body.agent.signed_in ? "signed in" : "not signed in yet"}.`, "ok");
       document.activeElement && document.activeElement.blur();
       render();
     });

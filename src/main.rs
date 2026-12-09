@@ -13,15 +13,19 @@ mod embed;
 mod events;
 mod filevault;
 mod gitproxy;
+mod gateway_ops;
 mod leakscan;
 mod localnet;
 mod mail;
 mod mailsend;
+mod modelkeys;
 mod oauth;
 mod ops;
 mod packscan;
 mod runner;
 mod runscope;
+mod security_candidates;
+mod security_updates;
 mod server;
 mod service_secrets;
 mod servers;
@@ -200,6 +204,9 @@ async fn run() -> Result<()> {
     }
 
     let db = Db::open(&data_dir.join("lore.db"))?;
+    if let Some(key)=vault.as_ref() && modelkeys::migrate_whatsapp(&db,key).is_err() {
+        tracing::warn!("legacy WhatsApp API key migration is pending; encrypted credentials were retained");
+    }
     // Rows under a name that is also an alias (written by an older build,
     // or restored by one) are out of reach of every agent until someone
     // moves them on the page.
@@ -260,6 +267,7 @@ async fn run() -> Result<()> {
         let mcp_url = format!("{}/mcp", taskrunner::lore_url_from_env()?);
         Some(Arc::new(
             builtin::Hub::new(db.clone(), runner_tokens)
+                .with_model_vault(vault.clone())
                 .with_mcp_url(mcp_url)
                 .with_terminal_idle(terminal_idle())
                 .with_terminal_max_age(terminal_max_age()),
@@ -595,6 +603,15 @@ async fn run() -> Result<()> {
     let admin = admin.map(|admin| admin.with_whatsapp(whatsapp_hub.clone()));
     whatsapp_hub.start_if_enabled();
     whatsapp_hub.start_reports();
+    let security_updates = security_updates::SecurityUpdates::new(
+        db.clone(), vault.clone(), server_vault.clone(), events.clone(), Some(whatsapp_hub.clone()),
+    );
+    let lore = lore.with_security_updates(security_updates.clone());
+    let admin = admin.map(|admin| admin.with_security_updates(security_updates.clone()));
+    security_updates.start();
+    if let Err(error) = db.interrupt_security_candidate_analyses() {
+        tracing::warn!(%error, "recovering update candidate analyses failed");
+    }
     let (app, agents) = app_and_agents(auth, lore, vault, events, admin);
     shutdown::watch_signals();
     let internal = match runner_listener {

@@ -31,6 +31,10 @@ mod whatsapp;
 pub use whatsapp::*;
 mod wallets;
 pub use wallets::*;
+mod modelkeys;
+pub use modelkeys::*;
+mod security_updates;
+mod security_candidates;
 
 pub const KINDS: &[&str] = &["update", "decision", "bug", "note", "todo"];
 
@@ -409,8 +413,9 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// to (NULL outside a switch; see `EMBEDDING_SWITCH_SCHEMA_VERSION`); an
 /// older binary ignores them. 15: WhatsApp (`db/whatsapp.rs`). 16: wallets
 /// (`wallets`, `wallet_events`, `wallet_nonces`, see `db/wallets.rs`); an
-/// older binary ignores them.
-pub const SCHEMA_VERSION: i64 = WALLETS_SCHEMA_VERSION;
+/// older binary ignores them. 17: named model API keys and owner-selected
+/// security update policies with execution evidence (additive tables).
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// The schema version that adds the embedding switch's columns.
 pub const EMBEDDING_SWITCH_SCHEMA_VERSION: i64 = 14;
@@ -5467,6 +5472,9 @@ fn migrate(conn: &Connection) -> Result<()> {
     databases::migrate(conn)?;
     whatsapp::migrate(conn)?;
     wallets::migrate(conn)?;
+    conn.execute_batch(modelkeys::SCHEMA)?;
+    conn.execute_batch(security_updates::SCHEMA)?;
+    conn.execute_batch(security_candidates::SCHEMA)?;
     add_missing_columns(conn)?;
     add_columns(conn, EMBEDDING_SWITCH_COLUMNS)?;
     migrate_fts(conn)?;
@@ -7882,7 +7890,7 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
-        assert_eq!(SCHEMA_VERSION, WALLETS_SCHEMA_VERSION);
+        assert!(SCHEMA_VERSION > WALLETS_SCHEMA_VERSION);
     }
 
     #[test]

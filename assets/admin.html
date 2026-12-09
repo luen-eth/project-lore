@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/admin/builtin.css">
 <link rel="stylesheet" href="/admin/stats.css">
 <link rel="stylesheet" href="/admin/vaults.css">
+<link rel="stylesheet" href="/admin/security-updates.css">
 <link rel="stylesheet" href="/admin/bento.css">
 <link rel="stylesheet" href="/admin/gateway.css">
 </head>
@@ -573,7 +574,7 @@
           <h3 id="builtin-title">Built-in agents</h3>
           <span id="builtin-count" class="muted small-text"></span>
         </div>
-        <p class="muted small-text">Claude Code, Codex, opencode (DeepSeek, OpenCode Go, and Claude or GPT models through their APIs), and Google's Antigravity CLI (Gemini models) in their own containers next to lore. Sign each in once with your own subscription or key; the credential stays in that agent's volume and never reaches lore's database.</p>
+        <p class="muted small-text">Claude Code, Codex, opencode (DeepSeek, OpenCode Go, and Claude or GPT models through their APIs), and Google's Antigravity CLI (Gemini models) in their own containers next to lore. Sign each in with your subscription, or select a named key from API Keys. Subscription sign-ins stay in the agent's volume; API keys are encrypted in Lore's shared vault.</p>
         <p id="builtin-status" class="small-text" role="status"></p>
         <ul id="builtin-list" class="board-list"></ul>
         <div id="runner-section" class="runner-section" hidden>
@@ -980,9 +981,12 @@
 <script src="/admin/galaxy.js"></script>
 <script src="/admin/app.js"></script>
 <script src="/admin/floatwin.js"></script>
+<script src="/admin/modelkeys.js"></script>
 <script src="/admin/builtin.js"></script>
 <script src="/admin/stats.js"></script>
 <script src="/admin/servers.js"></script>
+<script src="/admin/security-updates.js"></script>
+<script src="/admin/security-candidates.js"></script>
 <script src="/admin/vaultfiles.js"></script>
 <script src="/admin/browser.js"></script>
 <script src="/admin/databases.js"></script>

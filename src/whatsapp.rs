@@ -520,7 +520,8 @@ impl WhatsappHub {
                 patch.deepseek_model = Some(model.clone());
                 changed = true;
             }
-            if !stored.has_secret()
+            if stored.secret.is_empty() && stored.secret_nonce.is_empty()
+                && db.model_key_selection("whatsapp","deepseek").is_ok_and(|v|v.is_none())
                 && let (Some(vault_key), Some(env_secret)) =
                     (vault.as_ref(), env.deepseek_key.as_ref())
                 && let Ok(sealed) = seal_deepseek_key(vault_key, env_secret.expose())
@@ -528,7 +529,8 @@ impl WhatsappHub {
                 patch.secret = Some(Some(sealed));
                 changed = true;
             }
-            if !stored.has_anthropic_secret()
+            if stored.anthropic_secret.is_empty() && stored.anthropic_secret_nonce.is_empty()
+                && db.model_key_selection("whatsapp","anthropic").is_ok_and(|v|v.is_none())
                 && let (Some(vault_key), Some(env_secret)) =
                     (vault.as_ref(), env.anthropic_key.as_ref())
                 && let Ok(sealed) = seal_provider_key(vault_key, AssistantProvider::Anthropic, env_secret.expose())
@@ -539,6 +541,10 @@ impl WhatsappHub {
             if changed {
                 let _ = db.save_whatsapp_settings(&patch);
             }
+        }
+
+        if let Some(key)=vault.as_ref() && crate::modelkeys::migrate_whatsapp(&db,key).is_err() {
+            tracing::warn!("legacy WhatsApp key migration could not finish; the original encrypted copy was retained");
         }
 
         let http = reqwest::Client::builder()
@@ -665,6 +671,10 @@ impl WhatsappHub {
 
     fn stored_provider_key(&self, settings: &StoredWhatsappSettings, provider: AssistantProvider) -> Option<Secret> {
         let key = self.vault.as_ref()?;
+        match self.db.model_key_selection("whatsapp",provider.id()) {
+            Ok(Some(_))=>return crate::modelkeys::resolve(&self.db,key,"whatsapp",provider.id()).ok().flatten(),
+            Ok(None)=>{},Err(_)=>return None,
+        }
         let (nonce, secret, context) = match provider {
             AssistantProvider::DeepSeek => (&settings.secret_nonce, &settings.secret, WHATSAPP_DEEPSEEK_SEAL),
             AssistantProvider::Anthropic => (&settings.anthropic_secret_nonce, &settings.anthropic_secret, WHATSAPP_ANTHROPIC_SEAL),
@@ -674,12 +684,22 @@ impl WhatsappHub {
     }
 
     pub fn resolve_provider_key(&self, provider: AssistantProvider) -> Option<Secret> {
-        self.resolve_provider_key_for_settings(&self.db.whatsapp_settings().unwrap_or_default(), provider)
+        self.resolve_provider_key_for_settings(&self.db.whatsapp_settings().ok()?, provider)
     }
 
     pub(crate) fn resolve_provider_key_for_settings(&self, settings: &StoredWhatsappSettings, provider: AssistantProvider) -> Option<Secret> {
-        if let Some(secret) = self.stored_provider_key(settings, provider) {
-            return Some(secret);
+        match self.db.model_key_selection("whatsapp",provider.id()) {
+            Ok(Some(_))=>return self.stored_provider_key(settings,provider),
+            Ok(None)=>{},Err(_)=>return None,
+        }
+        let has_legacy=match provider {
+            AssistantProvider::DeepSeek=>!settings.secret.is_empty() || !settings.secret_nonce.is_empty(),
+            AssistantProvider::Anthropic=>!settings.anthropic_secret.is_empty() || !settings.anthropic_secret_nonce.is_empty(),
+        };
+        if has_legacy {
+            // An unreadable saved credential is unavailable. Using the
+            // environment instead would silently select another account.
+            return self.stored_provider_key(settings, provider);
         }
         match provider {
             AssistantProvider::DeepSeek => self.env.deepseek_key.as_ref(),
@@ -689,19 +709,16 @@ impl WhatsappHub {
 
     pub fn provider_metadata(&self, settings: &StoredWhatsappSettings) -> Vec<Value> {
         AssistantProvider::ALL.iter().map(|&provider| {
-            let stored = self.stored_provider_key(settings, provider);
-            let environment = match provider {
-                AssistantProvider::DeepSeek => self.env.deepseek_key.as_ref(),
-                AssistantProvider::Anthropic => self.env.anthropic_key.as_ref(),
-            };
-            let key = stored.as_ref().or(environment);
-            let source = if stored.is_some() { Some("stored") } else if environment.is_some() { Some("environment") } else { None };
-            let (model, has_stored_key) = match provider {
-                AssistantProvider::DeepSeek => (&settings.deepseek_model, settings.has_secret()),
-                AssistantProvider::Anthropic => (&settings.anthropic_model, settings.has_anthropic_secret()),
-            };
+            let selection=self.db.model_key_selection("whatsapp",provider.id()).ok().flatten();
+            let selected=selection.as_ref().and_then(|id|id.as_ref()).and_then(|id|self.db.model_key(id).ok().flatten());
+            let key=self.resolve_provider_key_for_settings(settings,provider);
+            let legacy=match provider {AssistantProvider::DeepSeek=>settings.has_secret(),AssistantProvider::Anthropic=>settings.has_anthropic_secret()};
+            let has_stored_key=selected.is_some() || selection.is_none() && legacy;
+            let source=if selection.is_some() {selected.as_ref().map(|_|"vault")} else if legacy {Some("stored")} else if key.is_some(){Some("environment")}else{None};
+            let model=match provider {AssistantProvider::DeepSeek=>&settings.deepseek_model,AssistantProvider::Anthropic=>&settings.anthropic_model};
             json!({"id":provider.id(),"name":provider.name(),"model":model,"has_key":key.is_some(),
-                "has_stored_key":has_stored_key,"key_hint":key.map(|key| key_hint(key.expose())).unwrap_or_default(),"key_source":source})
+                "has_stored_key":has_stored_key,"key_hint":key.as_ref().map(|key|key_hint(key.expose())).unwrap_or_default(),"key_source":source,
+                "key_id":selected.as_ref().map(|key|&key.id),"key_name":selected.as_ref().map(|key|&key.name)})
         }).collect()
     }
 
@@ -1718,6 +1735,30 @@ mod tests {
         assert_eq!(vault.decrypt(ID, WHATSAPP_ANTHROPIC_SEAL, &anth_nonce, &anth_ciphertext).unwrap().expose(), "unit-anthropic-credential");
         assert!(vault.decrypt(ID, WHATSAPP_ANTHROPIC_SEAL, &deep_nonce, &deep_ciphertext).is_err());
         assert!(vault.decrypt(ID, WHATSAPP_DEEPSEEK_SEAL, &anth_nonce, &anth_ciphertext).is_err());
+    }
+
+    #[test]
+    fn an_unreadable_or_disconnected_saved_key_never_falls_back_to_the_environment() {
+        let dir=crate::testdir::temp(format!("lore-wa-key-fallback-{}",std::process::id()));
+        let _=std::fs::remove_dir_all(&dir);
+        let db=Db::open(&dir.join("lore.db")).unwrap();
+        let vault=VaultKey::from_env_value(&"78".repeat(32)).unwrap().unwrap();
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            secret:Some(Some((vec![1],vec![2],"test".into()))),..Default::default()
+        }).unwrap();
+        let hub=WhatsappHub::new(db.clone(),dir,Events::new(),Some(vault),ops::Guard::default(),EnvFallbacks {
+            deepseek_key:Some(Secret::new("unit-environment-credential")),..Default::default()
+        });
+        assert!(hub.resolve_provider_key(AssistantProvider::DeepSeek).is_none());
+        assert_eq!(db.whatsapp_settings().unwrap().secret,vec![2]);
+        db.bind_model_key("whatsapp","deepseek",None).unwrap();
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            secret:Some(None),..Default::default()
+        }).unwrap();
+        assert!(hub.resolve_provider_key(AssistantProvider::DeepSeek).is_none());
+        let metadata=hub.provider_metadata(&db.whatsapp_settings().unwrap());
+        assert!(!metadata[0]["has_key"].as_bool().unwrap());
+        assert!(!serde_json::to_string(&metadata).unwrap().contains("unit-environment-credential"));
     }
 
     struct FakeHost {

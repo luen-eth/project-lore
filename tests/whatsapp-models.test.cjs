@@ -51,6 +51,17 @@ test("discovery sends a trimmed replacement key only when supplied", async () =>
   assert.equal(f.applied.length, 2);
 });
 
+test("saved-key discovery sends only its reference, never a copied credential", async () => {
+  const payloads = [];
+  const f = fixture(async payload => { payloads.push(payload); return reply(payload.provider, "model"); });
+  await f.controller.load("anthropic", "", "saved-key-a");
+  await f.controller.load("anthropic", "replacement-test-value", "saved-key-a");
+  assert.deepEqual(payloads, [
+    { provider: "anthropic", key_id: "saved-key-a" },
+    { provider: "anthropic", api_key: "replacement-test-value" },
+  ]);
+});
+
 test("changing providers ignores an older list even when its request completes last", async () => {
   const first = deferred(), next = deferred();
   const f = fixture(({ provider }) => provider === "deepseek" ? first.promise : next.promise);

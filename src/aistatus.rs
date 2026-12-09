@@ -50,6 +50,7 @@ struct Entry {
     /// Why the last request got no answer (the runner's own errors are in
     /// `limits`).
     error: Option<String>,
+    generation: u64,
 }
 
 /// One agent's entry as the page gets it.
@@ -72,6 +73,10 @@ impl Cache {
     /// Starts a reading of `agent` if one may start at `now`: none is
     /// running and none was asked for in the last [`MIN_INTERVAL`].
     pub fn begin(&self, agent: &str, now: Instant) -> bool {
+        self.begin_generation(agent, now).is_some()
+    }
+
+    fn begin_generation(&self, agent: &str, now: Instant) -> Option<u64> {
         let mut entries = self.entries();
         let entry = entries.entry(agent.to_string()).or_default();
         if entry.fetching
@@ -79,11 +84,19 @@ impl Cache {
                 .asked
                 .is_some_and(|asked| now.saturating_duration_since(asked) < MIN_INTERVAL)
         {
-            return false;
+            return None;
         }
         entry.fetching = true;
         entry.asked = Some(now);
-        true
+        Some(entry.generation)
+    }
+
+    /// Clear an account that signed out or changed. Late replies from its
+    /// previous credentials are discarded, even if a new fetch has begun.
+    pub fn invalidate(&self, agent: &str) {
+        let mut entries = self.entries();
+        let entry = entries.entry(agent.to_string()).or_default();
+        *entry = Entry { generation: entry.generation.wrapping_add(1), ..Entry::default() };
     }
 
     /// Whether the open page should have `agent` read again: never read,
@@ -116,6 +129,17 @@ impl Cache {
         }
     }
 
+    fn finish_generation(&self, agent: &str, generation: u64, result: Result<AccountLimits, String>) {
+        let mut entries = self.entries();
+        let entry = entries.entry(agent.to_string()).or_default();
+        if entry.generation != generation { return; }
+        entry.fetching = false;
+        match result {
+            Ok(limits) => { entry.limits = Some(limits); entry.error = None; }
+            Err(error) => entry.error = Some(error),
+        }
+    }
+
     pub fn view(&self, agent: &str, now: Instant) -> View {
         let entries = self.entries();
         let Some(entry) = entries.get(agent) else {
@@ -139,16 +163,16 @@ impl Cache {
 /// Asks `agent`'s runner for its limits in the background, if the cache
 /// lets a reading start now. Answers whether one started.
 pub fn spawn_fetch(hub: &Arc<Hub>, agent: &str) -> bool {
-    if !hub.limits.begin(agent, Instant::now()) {
+    let Some(generation) = hub.limits.begin_generation(agent, Instant::now()) else {
         return false;
-    }
+    };
     let (hub, agent) = (hub.clone(), agent.to_string());
     tokio::spawn(async move {
         let result = fetch(&hub, &agent).await;
         if let Err(error) = &result {
             tracing::info!(%agent, %error, "an agent's limits could not be read");
         }
-        hub.limits.finish(&agent, result);
+        hub.limits.finish_generation(&agent, generation, result);
     });
     true
 }
@@ -181,18 +205,30 @@ pub fn checked(agent: &str, mut limits: AccountLimits) -> AccountLimits {
         limits.account_kind = "none".into();
     }
     limits.windows.truncate(MAX_WINDOWS);
+    // Invalid telemetry is absent, never a manufactured 0% reading.
+    limits.windows.retain(|window| window.used_percent.is_finite()
+        && (0.0..=100.0).contains(&window.used_percent));
     for window in &mut limits.windows {
         window.label = clean_label(&window.label);
         if window.label.is_empty() {
             window.label = "window".into();
         }
-        window.used_percent = if window.used_percent.is_finite() {
-            window.used_percent.clamp(0.0, 100.0)
-        } else {
-            0.0
-        };
         window.status = window.status.as_deref().map(clean_label);
         window.resets_at = window.resets_at.filter(|at| *at > 0);
+    }
+    limits.source = limits.source.filter(|source| matches!(source.as_str(),
+        "claude-code-statusline" | "anthropic-usage-api" | "codex-app-server"
+        | "chatgpt-usage-api" | "provider-usage-api" | "antigravity-cli"));
+    if limits.fetched_at < 0 || limits.fetched_at > crate::builtin::unix_now() + 30 {
+        limits.fetched_at = 0;
+    }
+    limits.api_rate_limits.truncate(MAX_WINDOWS);
+    for rate in &mut limits.api_rate_limits {
+        rate.label = clean_label(&rate.label);
+        rate.resets_at = rate.resets_at.filter(|at| *at > 0);
+        if rate.limit.zip(rate.remaining).is_some_and(|(limit, remaining)| remaining > limit) {
+            rate.remaining = None;
+        }
     }
     limits.extra.truncate(MAX_WINDOWS);
     for extra in &mut limits.extra {
@@ -216,6 +252,111 @@ pub fn checked(agent: &str, mut limits: AccountLimits) -> AccountLimits {
         .map(|raw| sanitize_text(raw, RAW_TEXT_CHARS))
         .filter(|raw| !raw.is_empty());
     limits
+}
+
+/// The shared, credential-free report used by both MCP and Agents.
+/// `shared_only` is required for an MCP caller: an owner's account is not
+/// readable just because its runner exists. The administrator's panel
+/// can read all configured accounts through its authenticated route.
+pub async fn report(
+    db: crate::db::Db,
+    hub: Arc<Hub>,
+    requested: Option<String>,
+    shared_only: bool,
+    refresh: bool,
+) -> anyhow::Result<serde_json::Value> {
+    use serde_json::json;
+    let names = hub.agents();
+    let rows = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<_>> {
+        let mut rows = Vec::new();
+        for name in names {
+            if requested.as_ref().is_some_and(|requested| requested != &name) { continue; }
+            let Some(stored) = db.builtin_agent(&name)? else { continue; };
+            if shared_only && !stored.available { continue; }
+            let registry = db.registry_agent(&name)?;
+            let used = db.task_runs_today(&name)?;
+            rows.push((stored, registry, used));
+        }
+        if requested.is_some() && rows.is_empty() {
+            anyhow::bail!("the agent is unavailable or its owner has not shared its usage");
+        }
+        Ok(rows)
+    }).await??;
+    let instant = Instant::now();
+    let now = crate::builtin::unix_now();
+    let mut started = Vec::new();
+    let mut agents = Vec::new();
+    for (stored, registry, used) in rows {
+        let link = hub.link(&stored.name);
+        let state = if link.is_none() { "offline" } else if !stored.signed_in { "signed_out" } else { "ready" };
+        if state == "ready" && (refresh || hub.limits.is_stale(&stored.name, instant))
+            && spawn_fetch(&hub, &stored.name) {
+            started.push(stored.name.clone());
+        }
+        let mut cached = hub.limits.view(&stored.name, instant);
+        if !stored.signed_in { cached.limits = None; }
+        let observed_at = cached.limits.as_ref().map(|limits| limits.fetched_at).filter(|at| *at > 0);
+        let stale = observed_at.is_none_or(|at| now.saturating_sub(at) >= STALE_AFTER.as_secs() as i64)
+            || cached.error.is_some() || state != "ready";
+        let mut windows = Vec::new();
+        if let Some(limits) = &cached.limits {
+            for window in &limits.windows {
+                let expired = window.resets_at.is_some_and(|at| at <= now);
+                windows.push(json!({
+                    "label": window.label,
+                    "used_percent": window.used_percent,
+                    "remaining_percent": (!stale && !expired).then_some(100.0 - window.used_percent),
+                    "resets_at": window.resets_at,
+                    "status": window.status,
+                    "expired": expired,
+                }));
+            }
+        }
+        let has_data = cached.limits.as_ref().is_some_and(|limits|
+            !limits.windows.is_empty() || !limits.extra.is_empty() || !limits.api_rate_limits.is_empty());
+        let data_status = if !has_data { if cached.fetching { "fetching" } else { "unavailable" } }
+            else if stale { "stale" } else { "available" };
+        let api_rates = cached.limits.as_ref().map(|limits| &limits.api_rate_limits);
+        let balances = cached.limits.as_ref().map(|limits| &limits.extra);
+        let avatar = registry.as_ref().map(|row| crate::avatars::effective(&stored.name, &row.avatar).to_string())
+            .unwrap_or_else(|| crate::avatars::default_for(&stored.name).to_string());
+        // The raw CLI output is never part of a usage tool response.
+        let mut limits = cached.limits.clone();
+        if let Some(limits) = &mut limits { limits.raw_text = None; }
+        agents.push(json!({
+            "name": stored.name,
+            "display_name": registry.and_then(|row| row.display_name),
+            "avatar": avatar,
+            "kind": link.as_ref().map(|(kind, _)| kind.id()).unwrap_or(&stored.kind),
+            "provider": link.as_ref().map(|(_, provider)| provider.as_str()).unwrap_or(&stored.provider),
+            "login_method": stored.login_method,
+            "state": state,
+            "data_status": data_status,
+            "limits": limits,
+            "subscription_windows": windows,
+            "api_rate_limits": api_rates,
+            "api_rate_limits_status": if api_rates.is_some_and(|rates| !rates.is_empty()) { data_status } else { "unavailable" },
+            "balances": balances,
+            "local_daily": {
+                "used": used,
+                "limit": stored.daily_cap,
+                "remaining": stored.daily_cap.saturating_sub(used).max(0),
+                "resets_at": (now.div_euclid(86_400) + 1) * 86_400,
+                "timezone": "UTC",
+            },
+            "fetched_at": observed_at,
+            "observed_secs_ago": observed_at.map(|at| now.saturating_sub(at).max(0)),
+            "fetching": cached.fetching,
+            "error": cached.error,
+            "asked_secs_ago": cached.asked_secs_ago,
+            "next_in_secs": cached.next_in_secs,
+        }));
+    }
+    Ok(json!({
+        "configured": true, "agents": agents, "started": started,
+        "min_interval_secs": MIN_INTERVAL.as_secs(), "stale_after_secs": STALE_AFTER.as_secs(), "now": now,
+        "note": "Subscription allowances, endpoint API rates, balances and Lore daily task caps are separate. Missing data is unavailable, never zero usage. Refreshes are asynchronous and rate limited.",
+    }))
 }
 
 #[cfg(test)]
@@ -287,14 +428,58 @@ mod tests {
         );
         assert_eq!(limits.agent, "claude-builtin");
         assert_eq!(limits.account_kind, "none");
-        assert_eq!(limits.windows.len(), MAX_WINDOWS);
-        assert_eq!(limits.windows[0].label, "5h weekly");
-        assert_eq!(limits.windows[0].used_percent, 0.0);
-        assert_eq!(limits.windows[0].resets_at, None);
+        assert!(limits.windows.is_empty(), "invalid usage must not look like 0%");
         assert!(!limits.plan.unwrap().contains('\u{1b}'));
         assert_eq!(limits.extra[0].value.chars().count(), LABEL_CHARS);
         // Markup stays text: the page never reads it as HTML.
         assert_eq!(limits.note.as_deref(), Some("<b>bold</b>"));
         assert_eq!(limits.raw_text.unwrap().chars().count(), RAW_TEXT_CHARS);
+    }
+
+    #[test]
+    fn an_account_change_discards_an_inflight_reply() {
+        let cache = Cache::default();
+        let first = cache.begin_generation("a", Instant::now()).unwrap();
+        cache.invalidate("a");
+        let next = cache.begin_generation("a", Instant::now()).unwrap();
+        assert_ne!(first, next);
+        cache.finish_generation("a", first, Ok(AccountLimits { plan: Some("previous account".into()), ..AccountLimits::default() }));
+        let pending = cache.view("a", Instant::now());
+        assert!(pending.limits.is_none());
+        assert!(pending.fetching, "the new request is still pending");
+        cache.finish_generation("a", next, Ok(AccountLimits { plan: Some("current account".into()), ..AccountLimits::default() }));
+        assert_eq!(cache.view("a", Instant::now()).limits.unwrap().plan.as_deref(), Some("current account"));
+    }
+
+    #[tokio::test]
+    async fn mcp_usage_reads_only_owner_shared_agents_and_separates_local_caps() {
+        use crate::builtin::{kind_and_avatar, parse_runner_tokens};
+        use crate::db::{BuiltinSettings, Db};
+        let dir = std::env::temp_dir().join(crate::runner::sandbox::random_name("lore-usage-"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("lore.db")).unwrap();
+        let tokens = parse_runner_tokens(&format!("claude-builtin:{}", "usage-fixture-".repeat(4))).unwrap();
+        let agents = tokens.iter().map(|token| {
+            let (kind, avatar) = kind_and_avatar(&token.agent);
+            (token.agent.clone(), kind.to_string(), avatar)
+        }).collect::<Vec<_>>();
+        db.register_builtin_agents(&agents).unwrap();
+        let hub = Arc::new(Hub::new(db.clone(), tokens));
+        let hidden = report(db.clone(), hub.clone(), None, true, false).await.unwrap();
+        assert!(hidden["agents"].as_array().unwrap().is_empty());
+        assert!(report(db.clone(), hub.clone(), Some("claude-builtin".into()), true, false).await.is_err());
+        let panel = report(db.clone(), hub.clone(), None, false, false).await.unwrap();
+        assert_eq!(panel["agents"].as_array().unwrap().len(), 1);
+        db.update_builtin_settings("claude-builtin", &BuiltinSettings {
+            available: Some(true), daily_cap: Some(7), ..BuiltinSettings::default()
+        }, "admin").unwrap();
+        let shared = report(db.clone(), hub.clone(), None, true, false).await.unwrap();
+        let row = &shared["agents"][0];
+        assert_eq!(row["local_daily"]["remaining"], 7);
+        assert_eq!(row["local_daily"]["timezone"], "UTC");
+        assert_eq!(row["data_status"], "unavailable");
+        assert!(row["limits"].is_null());
+        drop(hub); drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

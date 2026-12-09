@@ -1,0 +1,13 @@
+[
+  "--bare",
+  "--restricted",
+  "--tools",
+  "",
+  "--disable-slash-commands",
+  "--setting-sources",
+  "",
+  "--permission-mode",
+  "dontAsk",
+  "--allowedTools",
+  "mcp__lore__hello,mcp__lore__bye,mcp__lore__gateway_operation"
+]

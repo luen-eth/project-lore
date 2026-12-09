@@ -386,13 +386,17 @@ pub async fn session(
     .context("connecting to lore")?;
     let (mut sink, mut stream) = socket.split();
 
+    let cli_version = driver.version().await;
+    let gateway_tasks = driver.is_fresh() && cli_version.as_deref()
+        .is_some_and(|version| runs::gateway_cli_supported(driver.kind(), version));
     let hello = FromRunner::Hello {
         protocol: PROTOCOL_VERSION,
         agent: config.agent.clone(),
         kind: driver.kind(),
         provider: config.settings.provider.clone(),
         runner_version: env!("CARGO_PKG_VERSION").into(),
-        cli_version: driver.version().await,
+        cli_version,
+        gateway_tasks,
     };
     sink.send(Message::text(protocol::encode(&hello))).await?;
     let welcome = tokio::time::timeout(Duration::from_secs(15), async {
@@ -408,7 +412,10 @@ pub async fn session(
     .await
     .context("lore did not answer the hello")??;
     match welcome {
-        Some(ToRunner::Welcome { .. }) => {}
+        Some(ToRunner::Welcome { protocol }) if protocol == PROTOCOL_VERSION => {}
+        Some(ToRunner::Welcome { protocol }) => return Ok(End::Refused(format!(
+            "this runner speaks protocol {PROTOCOL_VERSION}, Lore {protocol}; release matching versions"
+        ))),
         Some(ToRunner::Refused { reason }) => return Ok(End::Refused(reason)),
         Some(_) => bail!("lore answered the hello with something else"),
         None => return Ok(End::Closed),
@@ -509,6 +516,14 @@ fn handle(command: ToRunner, driver: &Arc<Driver>, out: &mpsc::Sender<FromRunner
     let (driver, out) = (driver.clone(), out.clone());
     tokio::spawn(async move {
         let answer = match command {
+            ToRunner::ReadModelKeys { id } => match driver.export_model_keys().await {
+                Ok(keys) => FromRunner::ModelKeys { id, keys },
+                Err(_) => FromRunner::Error { id: Some(id), message: "API key import waits until the runner is idle".into() },
+            },
+            ToRunner::ApplyModelKeys { id, keys, claude_mode } => match driver.apply_model_keys(keys, &claude_mode).await {
+                Ok(()) => FromRunner::Done { id, ok: true, message: "the shared API key selections are ready".into() },
+                Err(_) => FromRunner::Error { id: Some(id), message: "API key synchronization waits until the runner is idle".into() },
+            },
             ToRunner::Welcome { .. } | ToRunner::Refused { .. } => return,
             ToRunner::Ping { id } => FromRunner::Pong { id },
             ToRunner::Status { id } => driver.status(Some(id)).await,

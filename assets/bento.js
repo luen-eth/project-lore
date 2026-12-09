@@ -14,8 +14,29 @@
    The memory graph: "Galaxy" (galaxy.js, the default) or "Engine" (the
    WebGL 3D/2D view of app.js), picked under Settings and remembered per
    browser (lore.graph.style). Either is drawn inside the graph card. */
+const LoreUsage = (() => {
+  "use strict";
+  function freshness(agent, now = Date.now() / 1000) {
+    const observed = agent.fetched_at ?? agent.limits?.fetched_at;
+    if (!Number.isFinite(observed) || observed <= 0 || observed > now + 30) return "unavailable";
+    if (agent.state !== "ready" || agent.error || agent.data_status === "stale" || now - observed >= 900) return "stale";
+    return "available";
+  }
+  function windowValue(window, state, now = Date.now() / 1000) {
+    const used = window?.used_percent;
+    if (typeof used !== "number" || !Number.isFinite(used) || used < 0 || used > 100) return { state: "unavailable" };
+    if (Number.isFinite(window.resets_at) && window.resets_at <= now) return { state: "expired" };
+    if (state !== "available") return { state };
+    return { state: "available", used, remaining: 100 - used };
+  }
+  return { freshness, windowValue };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
+
 (() => {
   "use strict";
+
+  if (typeof document === "undefined") return;
 
   const app = $("app");
   if (!app || !$("bento")) return;
@@ -328,11 +349,17 @@
 
   /* One window: its label, a small bar and the percentage used; the reset
      time in the title (hover) and for screen readers. */
-  function aiChip(limit) {
-    const used = Math.max(0, Math.min(100, Number(limit.used_percent) || 0));
-    const shown = used > 0 && used < 1 ? "<1" : String(Math.round(used));
+  function aiChip(limit, freshness) {
+    const value = LoreUsage.windowValue(limit, freshness);
+    if (value.state !== "available") {
+      const reason = value.state === "expired" ? "reset passed; awaiting a reading"
+        : value.state === "stale" ? "stale reading" : "data unavailable";
+      return el("span", "muted small-text ai-note", `${limit.label}: ${reason}`);
+    }
+    const { used, remaining } = value;
+    const shown = remaining > 0 && remaining < 1 ? "<1" : String(Math.round(remaining));
     const chip = el("span", "ai-chip " + (used >= 85 ? "high" : used >= 60 ? "mid" : "low"));
-    const bits = [`${limit.label}: ${shown}% used`];
+    const bits = [`${limit.label}: ${shown}% remaining (${Math.round(used)}% used)`];
     if (limit.status) bits.push(limit.status);
     if (limit.resets_at) bits.push(aiResets(limit.resets_at));
     chip.title = bits.join(" · ");
@@ -345,7 +372,8 @@
     const fill = el("span", "ai-chip-fill");
     fill.style.width = `${used}%`;
     bar.append(fill);
-    chip.append(el("span", "ai-chip-label", limit.label), bar, el("span", "ai-chip-pct", `${shown}%`));
+    chip.append(el("span", "ai-chip-label", limit.label), bar, el("span", "ai-chip-pct", `${shown}% left`));
+    if (limit.resets_at) chip.append(el("small", "muted ai-reset", aiResets(limit.resets_at)));
     return chip;
   }
 
@@ -363,17 +391,44 @@
     who.append(avatarNode(agent.name, "", agent.avatar), name);
     row.append(who);
     const chips = el("div", "ai-chips");
+    const freshness = LoreUsage.freshness(agent);
+    const category = (label) => {
+      const group = el("div", "ai-category");
+      group.append(el("span", "ai-category-label", label));
+      chips.append(group);
+      return group;
+    };
     if (agent.state === "ready" && limits) {
-      for (const limit of limits.windows || []) chips.append(aiChip(limit));
-      for (const extra of limits.extra || []) chips.append(el("span", "ai-extra-chip", `${extra.label} ${extra.value}`));
-      const note = limits.error || (!(limits.windows || []).length && !(limits.extra || []).length && limits.note) || "";
+      const subscription = category("Subscription");
+      for (const limit of limits.windows || []) subscription.append(aiChip(limit, freshness));
+      if (!(limits.windows || []).length) subscription.append(el("span", "muted small-text", "data unavailable"));
+      if ((limits.extra || []).length) {
+        const balance = category("Balance / credits");
+        for (const extra of limits.extra) balance.append(el("span", "ai-extra-chip", `${extra.label}: ${extra.value}${freshness === "stale" ? " (stale)" : ""}`));
+      }
+      const rates = category("API rates");
+      for (const rate of limits.api_rate_limits || []) {
+        const expired = Number.isFinite(rate.resets_at) && rate.resets_at <= Date.now() / 1000;
+        const count = expired ? "reset passed; awaiting a reading" : rate.remaining == null ? "remaining unavailable" : `${rate.remaining} remaining`;
+        rates.append(el("span", "ai-extra-chip", `${rate.label}: ${count}${rate.limit == null ? "" : ` / ${rate.limit}`}${freshness === "stale" ? " (stale)" : ""}`));
+      }
+      if (!(limits.api_rate_limits || []).length) rates.append(el("span", "muted small-text", "data unavailable"));
+      const note = agent.error || limits.error || limits.note || "";
       if (note) chips.append(el("span", "muted small-text ai-note", note));
       if (limits.fetched_at) {
         const ago = relative(Math.max(0, Math.round(Date.now() / 1000 - limits.fetched_at)));
-        row.title = `Read at ${aiClock(limits.fetched_at)} (${ago === "now" ? "just now" : ago + " ago"})`;
+        const observed = `Read at ${new Date(limits.fetched_at * 1000).toLocaleString()} (${ago === "now" ? "just now" : ago + " ago"})${freshness === "stale" ? " · stale" : ""}`;
+        row.title = observed;
+        chips.append(el("small", "muted ai-observed", `${observed}${limits.source ? ` · ${limits.source}` : ""}`));
       }
-    } else if (agent.error) {
-      chips.append(el("span", "muted small-text ai-note", agent.error));
+    } else {
+      chips.append(el("span", "muted small-text ai-note", agent.error || (agent.fetching ? "Reading usage…" : "Usage data unavailable")));
+    }
+    if (agent.local_daily) {
+      const daily = agent.local_daily;
+      const local = category("Lore tasks today");
+      local.append(el("span", "ai-extra-chip", `${daily.remaining} left · ${daily.used} / ${daily.limit} used`));
+      if (daily.resets_at) local.append(el("small", "muted", `${aiResets(daily.resets_at)} · UTC day`));
     }
     row.append(chips);
     return row;
@@ -391,7 +446,7 @@
     strip.hidden = false;
     const head = el("div", "ai-strip-head");
     const reading = data.agents.some((agent) => agent.fetching);
-    head.append(el("span", "ai-strip-title", "Usage limits"), el("span", "muted small-text", reading ? "reading…" : `updated ${aiClock(Date.now() / 1000)}`));
+    head.append(el("span", "ai-strip-title", "Usage limits"), el("span", "muted small-text", reading ? "reading…" : "Each account shows its observation time"));
     const refresh = el("button", "ghost ai-strip-refresh", "Refresh");
     refresh.type = "button";
     refresh.disabled = reading;

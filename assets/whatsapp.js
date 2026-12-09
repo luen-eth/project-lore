@@ -34,12 +34,13 @@
     let revision = 0;
     return {
       cancel() { revision++; pending(false); },
-      async load(provider, apiKey) {
+      async load(provider, apiKey, keyId) {
         const own = ++revision;
         pending(true);
         try {
           const payload = { provider };
           if (apiKey && apiKey.trim()) payload.api_key = apiKey.trim();
+          else if (keyId) payload.key_id = keyId;
           const body = await request(payload);
           if (own !== revision) return;
           apply(modelChoices(body, provider));
@@ -577,6 +578,20 @@
     }
     providerSelect.value = activeProvider;
 
+    const savedKeySelect = document.createElement("select");
+    const savedNone = el("option", "", "Current key / enter a new key below"); savedNone.value = "";
+    savedKeySelect.append(savedNone);
+    let vaultData = null;
+    function populateSavedKeys() {
+      const info = providerInfo(providerSelect.value);
+      const wanted = savedKeySelect.value || info.key_id || "";
+      savedKeySelect.replaceChildren(savedNone.cloneNode(true));
+      const keys = vaultData ? window.loreModelKeys.choices(vaultData.keys, providerSelect.value) :
+        info.key_id ? [{ id: info.key_id, name: info.key_name || "Saved key", hint: info.key_hint }] : [];
+      for (const key of keys) { const opt = el("option", "", `${key.name} · ••••${key.hint || ""}`); opt.value = key.id; savedKeySelect.append(opt); }
+      savedKeySelect.value = keys.some(key => key.id === wanted) ? wanted : "";
+    }
+    populateSavedKeys();
     const keyInput = input("password", "", "");
     keyInput.dataset.waKey = "";
     const modelSelect = document.createElement("select");
@@ -606,8 +621,9 @@
     function busy() {
       providerSelect.disabled = saving;
       keyInput.disabled = saving;
+      savedKeySelect.disabled = saving;
       modelSelect.disabled = saving || loading || !available.size;
-      loadButton.disabled = saving || loading || (!keyInput.value.trim() && !providerInfo(providerSelect.value).has_key);
+      loadButton.disabled = saving || loading || (!keyInput.value.trim() && !savedKeySelect.value && !providerInfo(providerSelect.value).has_key);
       saveButton.disabled = saving || loading;
       removeButton.disabled = saving || loading;
       loadButton.textContent = loading ? "Loading models…" : "Load available models";
@@ -655,16 +671,16 @@
     });
     function loadModels() {
       if (closed || saving || !currentLoad(ui.loadRevision)) return;
-      if (!keyInput.value.trim() && !providerInfo(providerSelect.value).has_key) {
+      if (!keyInput.value.trim() && !savedKeySelect.value && !providerInfo(providerSelect.value).has_key) {
         report("Enter an API key first.", true);
         keyInput.focus();
         return;
       }
-      return discovery.load(providerSelect.value, keyInput.value);
+      return discovery.load(providerSelect.value, keyInput.value, savedKeySelect.value);
     }
     const saveButton = button("Save Config", "", async () => {
       const provider = providerSelect.value, model = modelSelect.value, key = keyInput.value.trim();
-      const changed = provider !== activeProvider || model !== activeModel || !!key;
+      const changed = provider !== activeProvider || model !== activeModel || !!key || !!savedKeySelect.value && savedKeySelect.value !== providerInfo(provider).key_id;
       if (changed && (!model || !available.has(model))) {
         report("Load models with this API key and choose a model before saving.", true);
         return;
@@ -681,6 +697,7 @@
             assistant_provider: provider,
             assistant_model: model,
             assistant_key: key,
+            key_id: key ? undefined : savedKeySelect.value || undefined,
             system_prompt: promptInput.value,
           }),
         });
@@ -696,7 +713,7 @@
       }
     });
     saveButton.dataset.waSave = "";
-    const removeButton = button("Remove saved API key", "danger", async () => {
+    const removeButton = button("Disconnect saved API key", "danger", async () => {
       saving = true;
       busy();
       try {
@@ -707,7 +724,7 @@
         });
         keyInput.value = "";
         if (closed) return;
-        say("Removed the provider's saved API key.", "ok");
+        say("Disconnected the provider key. The shared API Keys record is kept.", "ok");
         await load();
       } catch (err) {
         if (!closed) say(err.message, "bad");
@@ -720,17 +737,33 @@
     providerSelect.addEventListener("change", () => {
       discovery.cancel();
       keyInput.value = "";
+      savedKeySelect.value = "";
+      populateSavedKeys();
       seedSelection(false);
       if (providerInfo(providerSelect.value).has_key) loadModels();
     });
+    savedKeySelect.addEventListener("change", () => {
+      discovery.cancel(); keyInput.value = "";
+      seedSelection(savedKeySelect.value !== (providerInfo(providerSelect.value).key_id || ""));
+    });
     keyInput.addEventListener("input", () => {
+      if (keyInput.value.trim()) savedKeySelect.value = "";
       discovery.cancel();
       seedSelection(!!keyInput.value.trim());
     });
     const actionsRow = el("div", "board-actions");
     actionsRow.append(saveButton, removeButton);
     const keyRow = el("div", "wa-key-controls");
-    keyRow.append(field("API key (stored encrypted)", keyInput), loadButton);
+    keyRow.append(field("New API key (saved in API Keys)", keyInput), loadButton);
+    const savedRow = el("div", "wa-key-controls");
+    savedRow.append(field("Saved API key", savedKeySelect));
+    if (window.loreModelKeys) {
+      savedRow.append(button("Manage API Keys", "", () => { closePanel(); window.loreModelKeys.open(); }));
+      window.loreModelKeys.metadata(true).then(data => {
+        if (closed) return;
+        vaultData = data; populateSavedKeys(); busy();
+      }).catch(error => { if (!closed) report(error.message, true); });
+    }
     ui.settingsCleanup = () => {
       closed = true;
       discovery.cancel();
@@ -742,6 +775,7 @@
       enabledLabel,
       field("My personal phone number (+country code)", ownerInput),
       field("Assistant provider", providerSelect),
+      savedRow,
       keyRow,
       field("Assistant model", modelSelect),
       modelStatus,

@@ -2521,7 +2521,7 @@ dependencies = [
 [[package]]
 name = "lore-gateway"
 version = "0.1.0"
-source = "git+https://github.com/luen-eth/lore-gateway.git?rev=ca789b52792069bb384498994be0937bf371396c#ca789b52792069bb384498994be0937bf371396c"
+source = "git+https://github.com/luen-eth/lore-gateway.git?rev=f29f09d719107b94e73b772e20652b37d788cadc#f29f09d719107b94e73b772e20652b37d788cadc"
 dependencies = [
  "base64 0.22.1",
  "hpke",

@@ -20,7 +20,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The version of this protocol. Both sides must speak the same one.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Largest frame either side accepts, in bytes.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -96,6 +96,15 @@ impl Kind {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Secret(String);
+
+/// Only API keys, never OAuth or subscription credentials. These travel
+/// on the source-pinned authenticated internal runner link and are never
+/// included in a status response or a public API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelKey {
+    pub provider: String,
+    pub value: Secret,
+}
 
 impl Secret {
     pub fn new(value: impl Into<String>) -> Self {
@@ -177,6 +186,10 @@ pub enum RunKind {
     Help,
     /// A conversation; no push rights.
     Chat,
+    /// A remote Gateway task. Native CLI tools/config discovery are disabled;
+    /// only the three run-scoped Lore MCP tools may execute. Protocol 3 is
+    /// mandatory so an older runner never treats this as an ordinary chat.
+    Gateway,
 }
 
 /// What a terminal shows (used from part 6d on).
@@ -234,6 +247,11 @@ pub struct TerminalMcp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToRunner {
+    /// One-time import into Lore's encrypted model key vault.
+    ReadModelKeys { id: u64 },
+    /// Replace memory-only runtime keys after the encrypted references
+    /// were committed. Subscription sign-ins remain local to the runner.
+    ApplyModelKeys { id: u64, keys: Vec<ModelKey>, claude_mode: String },
     /// The hello was accepted.
     Welcome { protocol: u32 },
     /// The hello was refused; lore closes the link after this.
@@ -331,12 +349,13 @@ pub struct ProviderKey {
     pub provider: String,
     /// What the card calls it (`DeepSeek`, `OpenCode Go`, …).
     pub label: String,
-    /// A key is stored in the agent's volume.
+    /// A key is selected from Lore's vault, or stored in a legacy volume.
     pub stored: bool,
     /// When it was stored (ISO 8601), when the runner knows.
     #[serde(default)]
     pub saved: Option<String>,
-    /// The container's environment sets one (which the card cannot remove).
+    /// The legacy container environment supplies a key. False once
+    /// Lore's explicit selections are authoritative.
     #[serde(default)]
     pub from_env: bool,
 }
@@ -395,6 +414,19 @@ pub struct LimitExtra {
     pub value: String,
 }
 
+/// A provider's HTTP rate limit, separate from a subscription allowance.
+/// Only documented, numeric response headers are kept; no raw headers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiRateLimit {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+}
+
 /// The usage limits of the account a built-in agent's CLI is signed in
 /// with, as the runner read them: numbers and short words only, never a
 /// credential, an account id or a raw response (except the Antigravity
@@ -406,6 +438,9 @@ pub struct AccountLimits {
     pub agent: String,
     /// `subscription`, `api_key` or `none`.
     pub account_kind: String,
+    /// The collector that supplied the figures; never an account id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// The plan, when the source names it (`max`, `plus`, `OpenCode Go`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
@@ -413,6 +448,8 @@ pub struct AccountLimits {
     pub windows: Vec<LimitWindow>,
     #[serde(default)]
     pub extra: Vec<LimitExtra>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_rate_limits: Vec<ApiRateLimit>,
     /// Why there are no numbers, or what to know about them ("limits
     /// unavailable for this sign-in type").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -442,6 +479,7 @@ pub struct RunLine {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromRunner {
+    ModelKeys { id: u64, keys: Vec<ModelKey> },
     /// The first message on a link.
     Hello {
         protocol: u32,
@@ -452,6 +490,10 @@ pub enum FromRunner {
         runner_version: String,
         #[serde(default)]
         cli_version: Option<String>,
+        /// The runner has an isolated home and a reviewed native-tool-free
+        /// Gateway mode. A missing declaration never grants this ability.
+        #[serde(default)]
+        gateway_tasks: bool,
     },
     /// The sign-in state, as an answer (`id`) or on its own (no `id`).
     Status {
@@ -610,6 +652,7 @@ impl FromRunner {
             | FromRunner::Models { id, .. }
             | FromRunner::Done { id, .. }
             | FromRunner::Pong { id }
+            | FromRunner::ModelKeys { id, .. }
             | FromRunner::Limits { id, .. } => Some(*id),
             _ => None,
         }
@@ -646,7 +689,7 @@ mod tests {
             output_cap_bytes: 1 << 20,
         };
         let to: Vec<ToRunner> = vec![
-            ToRunner::Welcome { protocol: 1 },
+            ToRunner::Welcome { protocol: PROTOCOL_VERSION },
             ToRunner::Refused { reason: "x".into() },
             ToRunner::Status { id: 1 },
             ToRunner::ListModels { id: 2 },
@@ -724,12 +767,13 @@ mod tests {
         }
         let from: Vec<FromRunner> = vec![
             FromRunner::Hello {
-                protocol: 1,
+                protocol: PROTOCOL_VERSION,
                 agent: "codex-builtin".into(),
                 kind: Kind::Codex,
                 provider: "openai".into(),
                 runner_version: "0.1.0".into(),
                 cli_version: Some("codex-cli 0.166.0".into()),
+                gateway_tasks: false,
             },
             FromRunner::Status {
                 id: None,
@@ -840,6 +884,8 @@ mod tests {
                     fetched_at: 1_798_200_000,
                     error: None,
                     raw_text: None,
+                    source: Some("claude-code-statusline".into()),
+                    api_rate_limits: Vec::new(),
                 }),
             },
         ];

@@ -2782,12 +2782,13 @@ legacy value. A configured runner name cannot also be an OAuth or MCP-token agen
 
 ### Signing in
 
-The credential never passes through lore's database, logs, activity feed or backups:
-the page sends it to lore, lore hands it over the runner link to the agent's
-container, and the runner writes it into its own directory `/var/lib/lore-runner`
-(the agent's volume) with mode `0600`, where the CLI cannot reach it; each CLI
-command gets a copy in its fresh home. The page clears the field at once and never
-shows the value again. A sign-in link is shown only when it parses, is `https`, has
+Subscription sign-ins remain in the runner's own directory `/var/lib/lore-runner`
+with mode `0600`; each CLI command receives a copy in its fresh home. Model API
+keys instead live in **Agents → API Keys**, encrypted with `LORE_VAULT_KEY`.
+WhatsApp and agents select a named key by reference. A runner receives only its
+selected API keys in memory, and uses them in subsequent CLI environments or
+disposable homes. No endpoint returns a key. The page clears pasted secrets
+and never shows their value again. See [shared API keys](docs/shared-api-keys.md). A sign-in link is shown only when it parses, is `https`, has
 no user name or password and goes to a host that CLI signs in at (Claude Code:
 `claude.ai`, `claude.com`, `console.anthropic.com`, `platform.claude.com`; Codex:
 `auth.openai.com`, `chatgpt.com`; the Antigravity CLI: `accounts.google.com`); the
@@ -2835,17 +2836,15 @@ its own.
   runner keeps the credentials the CLI wrote (`.credentials.json`) as
   `/var/lib/lore-runner/claude-credentials.json`.
 
-Claude Code is signed in with the **subscription only**: there is no API-key mode.
-`ANTHROPIC_API_KEY` is never given to `claude` (not in runs, questions, checks or
-terminals, whether from the agent's volume or the container's environment). An
-Anthropic API key an earlier version stored in the agent's `secrets.env` is not
-used, and the runner removes it from the volume when it starts (its log says so in
-one line naming the variable, never the value). To use Claude models with an API
-key, give the key to an opencode agent instead. **Sign
-out** removes every stored Claude credential. The card's former *Use first* and
-fallback settings are gone; their columns (`builtin_agents.claude_priority`,
-`claude_fallback`, schema 9) stay in the database unused, and values in them are
-ignored.
+The Claude card has an explicit **Subscription / API key** selector. Subscription
+is the default and retains the existing claude.ai/setup-token flow. API mode
+requires a selected Anthropic key from **API Keys**; that mode supplies only the
+API credential, with no subscription token or OAuth file in the CLI home. There
+is no automatic billing fallback. Legacy Anthropic API keys are preserved until
+successfully imported into the encrypted vault, and remain inactive until the
+owner selects API mode. **Sign out** disconnects the agent's key selections and
+removes its subscription sign-in; shared key records used by other consumers
+remain. The older `claude_priority` and `claude_fallback` columns are still unused.
 
 **Codex** (`agent-codex`), one of:
 
@@ -2861,9 +2860,11 @@ ignored.
 - *Paste auth.json*: if device sign-in is not possible, sign Codex in on your own
   computer (`codex login`) and paste the contents of its `~/.codex/auth.json`. Never
   put that file in a repository or a log.
-- *Paste API key* (`codex login --with-api-key`), or set `LORE_AGENT_CODEX_API_KEY` in
-  `.env` (passed to the container as `CODEX_API_KEY`): OpenAI recommends API keys for
-  automation.
+- Select a saved OpenAI key under **Shared API keys**, or paste a new API key on
+  the card to create a vault record and selection. A selected API key is written
+  only into the disposable CLI home. Disconnect it to return to the preserved
+  ChatGPT subscription sign-in. Legacy API-only credentials and environment keys
+  are imported once when the vault is enabled.
 
 **opencode agents** (`agent-deepseek`, `agent-opencode`): an opencode agent takes an
 API key per provider. Its card lists four providers, each with its own **Paste API
@@ -2890,10 +2891,11 @@ own provider may be named without the provider (`deepseek-flash` on
 `helper:opencode/<provider>:<secret>` offers its own provider as a fifth, keyed by
 `<PROVIDER>_API_KEY`, with no default model (choose one on its card).
 
-The runner keeps each key in the agent's volume (`secrets.env`, root's, mode 0600;
-when each was stored in `keys.json` next to it, without the key), never in lore's
-database, logs, API answers or the activity feed (which says only which provider's
-key was stored or removed), and redacts it from everything the CLI prints. The keys
+With the vault enabled, each supported provider key is stored encrypted in Lore
+and the agent holds only its selected runtime copy in memory. Legacy volume and
+environment keys are imported once; an explicit disconnection prevents them from
+being reselected at startup. Keys are never returned in API answers or activity
+logs, and are redacted from CLI output. The keys
 are given to the `opencode` process only, in its environment, never written to a
 file the CLI can read and never given to runner git, and each start gets only the
 keys it needs: a board run and a question (`ask`) get only the key of the provider
@@ -3457,47 +3459,45 @@ as it fills; hovering a bar shows when it resets ("resets in 2h 14m (14:30)"), h
 the line when it was read. Credit balances follow the bars, and a Refresh button reads
 the limits again. An agent that is offline or not signed in says so instead.
 
-**Where the numbers come from.** lore asks each agent's runner (`limits`, a message of
-the runner link); the runner reads them **inside the agent's container**, with the
-sign-in stored there, and answers only numbers and short words. The stored credential
-never reaches lore, the browser, the logs or an API answer. Every request goes through
-the container's egress proxy (`HTTPS_PROXY`, hosts already on each agent's list), has
-short timeouts and a capped answer; every CLI process is short-lived, in a fresh home
-with an empty working directory, and killed with its children when done.
+**Where the numbers come from.** Lore asks the authenticated runner for bounded
+read-only telemetry. The Agents panel and the new MCP tool `agent_usage_limits`
+share one report with separate subscription windows, API rate observations,
+credit balances and Lore's local daily task cap. Each reading includes its
+collector source, observation time, refresh state and stale/unavailable status.
+Missing or malformed values never become zero usage; expired windows do not
+claim a current remaining allowance.
 
-| Agent | Sign-in | What is read |
-| --- | --- | --- |
-| Claude Code | claude.ai sign-in | `GET https://api.anthropic.com/api/oauth/usage` (`anthropic-beta: oauth-2025-04-20`) with the stored access token: the 5-hour and weekly windows (and weekly Opus/Sonnet, extra usage, when the plan has them). The token is only read, never refreshed: an expired one waits for Claude Code's next run. |
-| Claude Code | setup token | Nothing: a setup token may only run models. The card says "limits unavailable for this sign-in type". |
-| Codex | ChatGPT sign-in | The CLI's own app server (`codex app-server`, JSON-RPC `initialize` then `account/rateLimits/read`) while the container is idle and the stored token was refreshed less than seven days ago (Codex refreshes an older one when it loads it, which would rotate the stored refresh token in a home that is thrown away); otherwise `GET https://chatgpt.com/backend-api/wham/usage` with the stored access token. Windows are named by their length (300 minutes is 5h, 10080 weekly, 43200 monthly). |
-| Codex | API key | Nothing: "API key: no quota API". |
-| opencode | OpenCode Go key | `GET https://opencode.ai/zen/go/v1/usage` (the path opencode 2.3.2 itself asks; `/inference/go/v1/usage` if that is not found): the rolling, weekly and monthly windows. |
-| opencode | DeepSeek key | `GET https://api.deepseek.com/user/balance`: the balance per currency. Other providers' keys have no quota API. |
-| Antigravity CLI | Google sign-in | The CLI itself, `agy --output-format json --print-timeout 90s --print=/usage` (slash commands on, unlike runs), only while the container is idle. Its JSON is read defensively; when it has another shape the CLI's text is shown as text (stripped of control characters and secrets, capped at 4,000 characters). |
-| Antigravity CLI | Gemini API key | Nothing: "API key: no quota API". |
+Claude's documented status-line `rate_limits` telemetry is preferred for its
+five-hour and seven-day windows; existing fallback collectors remain explicitly
+labeled. Codex uses its app-server account limits, OpenCode Go its usage endpoint,
+and DeepSeek its currency balance endpoint. A selected API key does not imply a
+subscription allowance. No refresh sends a model prompt. Refresh is asynchronous,
+bounded and deduplicated; the endpoint explains when another read is needed.
 
-**Gemini and Google's terms.** lore never calls Google's internal quota API itself:
-third-party use of that API may breach Google's terms of service. It asks the
-Antigravity CLI, Google's own client, to print its `/usage`, as a person would in the
-CLI.
+The signed-in Agents panel keeps its existing read permissions. MCP callers must
+open their own Lore session, and can see only built-in agents whose owner enabled
+sharing. Run-scoped callers cannot inspect other agents' accounts. Usage caches
+are invalidated on account/key changes, and late replies from the old account
+cannot repopulate them. See [agent usage limits](docs/agent-usage.md) for the data
+contract, primary sources and validation limits.
 
-**How often.** lore keeps the latest reading of each agent in memory. It asks an agent
-when the page's Refresh is pressed, or when the page is open and the last reading is
-older than 15 minutes (the open page polls every minute, every few seconds while a
-reading runs); nothing is read while no page is open. Either way an agent is asked at
-most once every 5 minutes, one request at a time. The runner itself answers its last
-reading for a minute, leaves a provider that answered HTTP 429 alone for 15 minutes,
-and while a run, a terminal or a sign-in holds the container it starts no CLI process
-and answers its last reading instead. What a runner answers is checked again in lore
-(lore's own name for the agent, a known account kind, percentages from 0 to 100,
-bounded texts), and the page puts every text in as text, never as HTML.
+### Approved Gateway and maintenance workflows
 
-**Who sees it.** Whoever may open the Agents panel. The routes answer every signed-in
-user, the viewer too: `GET /admin/api/ai-status` and
-`POST /admin/api/ai-status/refresh` (JSON only, same origin) answer percentages, reset
-times, plans and balances, never a credential or an account id. A refresh is bounded by
-the same interval whoever asks. A runner older than this lore does not know `limits`:
-its line says the container did not answer in time until its image is rebuilt.
+Gateway now supports **Agent Status**, **Integration Read**, **Task**, **Full
+Access** and **Custom** capability requests. The target owner selects exact
+resources, may narrow a request, grants a bounded duration, and may revoke it.
+Every operation is checked again at the target. Full Access means the enumerated
+GitHub, Dokploy and Cloudflare operations; it never grants SSH, a vault key or
+local-memory access. External tasks use a distinct restricted runner mode; see
+[Gateway packages](docs/gateway-capabilities.md) for its supported agent modes.
+
+**Servers → Security maintenance** starts with a report-only Ubuntu/Debian pilot.
+Automatic security package updates require an explicitly reviewed report,
+selected packages, a maintenance window, authenticated APT metadata and service
+health checks. Image, Dokploy and application dependency candidates have separate
+SBOM analysis, review and manual rollout evidence. See
+[security maintenance](docs/security-maintenance.md) for supported cases and
+limits. No existing resource is enrolled merely by upgrading.
 
 ### Models and settings
 
@@ -4705,10 +4705,11 @@ authenticator app and recovery code with the backup's:
   resets their second steps.
 - Sign-ins waiting for their second step and pending passkey prompts are cleared.
 
-Neither kind of backup holds a built-in agent's sign-in: the Claude token, the
-Codex `auth.json` and the DeepSeek key live only in each agent's own volume
-(`agent-*-home`), never in lore's database. Back those volumes up yourself if you
-want to keep a sign-in, or simply sign in again.
+Neither kind of backup holds a built-in agent's subscription sign-in: Claude
+OAuth/setup tokens and ChatGPT/Google sign-ins remain in the runner volumes. Back
+those volumes up to preserve subscriptions, or sign in again. Shared model API
+keys and their references are included only in the full database backup, still
+encrypted with `LORE_VAULT_KEY`; the plain memory JSON export excludes them.
 
 Restoring a full backup taken with a different `LORE_VAULT_KEY` leaves the stored
 service credentials unreadable: the Integrations panel says so, and they have to be

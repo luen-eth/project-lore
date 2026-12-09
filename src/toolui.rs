@@ -58,6 +58,21 @@ pub struct Status {
 /// Every tool lore offers. A test fails when a tool has no row here.
 pub const STATUS: &[Status] = &[
     Status {
+        tool: "gateway_operation",
+        tr: ("İzinli Gateway işlemi yürütülüyor…", "Gateway işlemi tamamlandı"),
+        en: ("Running an approved Gateway operation…", "Gateway operation completed"),
+    },
+    Status {
+        tool: "security_update_jobs",
+        tr: ("Atanmış bakım işleri okunuyor…", "Bakım işleri getirildi"),
+        en: ("Reading assigned maintenance jobs…", "Maintenance jobs loaded"),
+    },
+    Status {
+        tool: "security_update_trigger",
+        tr: ("İzinli bakım işi başlatılıyor…", "Bakım işi başlatıldı"),
+        en: ("Starting approved maintenance…", "Maintenance job started"),
+    },
+    Status {
         tool: "hello",
         tr: ("Lore oturumu açılıyor…", "Lore oturumu açıldı"),
         en: ("Opening a lore session…", "Lore session open"),
@@ -257,6 +272,11 @@ pub const STATUS: &[Status] = &[
         tool: "repo_commit",
         tr: ("Depoya commit atılıyor…", "Commit atıldı"),
         en: ("Committing to the repository…", "Committed"),
+    },
+    Status {
+        tool: "agent_usage_limits",
+        tr: ("Ajan kullanım limitleri okunuyor…", "Ajan kullanım limitleri getirildi"),
+        en: ("Reading agent usage limits…", "Agent usage limits loaded"),
     },
     Status {
         tool: "assistants",

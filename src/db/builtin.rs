@@ -969,7 +969,7 @@ impl Db {
     pub fn task_runs_today(&self, agent: &str) -> Result<i64> {
         Ok(self.lock().query_row(
             "SELECT COUNT(*) FROM agent_runs
-             WHERE agent = ?1 AND kind = 'task'
+             WHERE agent = ?1 AND (kind = 'task' OR json_extract(scope,'$.gateway') IS NOT NULL)
                AND created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')",
             params![agent],
             |row| row.get(0),

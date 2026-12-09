@@ -3,7 +3,7 @@ use axum::Form;
 use axum::response::{Html, Redirect};
 use lore_gateway::{
     node::{Node, gateway_url},
-    protocol::{Peer, Scope, Template, now},
+    protocol::{Peer, Scope, Template, now, capabilities::{Capability, Package, Resource, ResourceKind, Call}},
 };
 use std::fmt::Write as _;
 
@@ -43,7 +43,7 @@ pub(super) fn routes() -> Router<Arc<Admin>> {
             MAP_SCRIPT_PATH,
             get(|| async { asset("text/javascript; charset=utf-8", MAP_SCRIPT) }),
         )
-        .route(ACTION, post(action).layer(DefaultBodyLimit::max(8192)))
+        .route(ACTION, post(action).layer(DefaultBodyLimit::max(24576)))
 }
 
 pub(super) fn start(db: &Db) -> lore_gateway::Result<Arc<Node>> {
@@ -66,6 +66,36 @@ pub(super) fn start(db: &Db) -> lore_gateway::Result<Arc<Node>> {
     Ok(node)
 }
 
+/// Started once after Admin has its runner and vault. The relay sync remains
+/// in `start`; this worker consumes only already-authenticated, approved calls.
+pub(super) fn spawn_operations_worker(admin: Arc<Admin>) {
+    let Some(node) = admin.gateway.clone() else { return };
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(2));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            if crate::shutdown::is_stopping() { break; }
+            if let Some(runner) = &admin.task_runner {
+                let _ = runner.stop_revoked_gateway_tasks().await;
+            }
+            let Ok(calls) = node.take_capability_calls() else { continue };
+            for incoming in calls {
+                let result = crate::gateway_ops::execute(
+                    &admin.db, admin.vault.as_ref(), &admin.guard, admin.task_runner.as_ref(),
+                    &node, &incoming.grant, &incoming.call, None,
+                ).await;
+                let (status, value) = match result {
+                    Ok(value) => ("complete", value),
+                    // Provider error bodies/addresses are never sent back.
+                    Err(_) => ("failed", serde_json::json!({"error":"The operation was refused or could not finish. Check its permission and the target service."})),
+                };
+                let _ = node.finish_capability_call(&incoming.id, status, value);
+            }
+        }
+    });
+}
+
 #[derive(Default, Deserialize)]
 struct PageQuery {
     peer: Option<String>,
@@ -78,7 +108,7 @@ async fn settings(State(admin): State<Arc<Admin>>, Query(query): Query<PageQuery
             "<p>Gateway settings are unavailable on this server.</p>",
         );
     };
-    match render_settings(node, query.peer.as_deref()).await {
+    match render_settings(node, query.peer.as_deref(), admin.task_runner.as_ref()).await {
         Ok(html) => page("Lore Gateway", &html),
         Err(_) => page("Lore Gateway", "<p>Gateway data is unavailable.</p>"),
     }
@@ -220,7 +250,7 @@ fn render_map_card(
     out.push_str("</div></details>");
 }
 
-async fn render_settings(node: &Node, peer: Option<&str>) -> lore_gateway::Result<String> {
+async fn render_settings(node: &Node, peer: Option<&str>, runner: Option<&Arc<crate::taskrunner::TaskRunner>>) -> lore_gateway::Result<String> {
     let (settings, notices, exports, operations) = node.status_for_page()?;
     let mut out = String::new();
     out.push_str(r#"<section class="panel"><h2>Connection</h2>"#);
@@ -247,24 +277,18 @@ async fn render_settings(node: &Node, peer: Option<&str>) -> lore_gateway::Resul
         && let Ok(peers) = node.directory().await
         && let Some(peer) = peers.iter().find(|p| p.id == peer)
     {
-        let _ = write!(
-            out,
-            r#"<section id="request" class="panel"><h2>Request access to {}</h2>{}"#,
-            escaped(&peer.alias),
-            form("request")
-        );
+        render_capability_request(&mut out, peer);
+        out.push_str("<details class=\"panel\"><summary>Request reviewed text from an older Lore node</summary>");
+        out.push_str(&form("request"));
         out.push_str(&hidden("peer", &peer.id));
         out.push_str(r#"<label>Preset<select name="template"><option value="discovery">Project names and memory titles</option><option value="titles">Memory titles only</option><option value="text">Memory text only</option><option value="custom">Choose operations</option></select></label>"#);
         for scope in Scope::ALL {
-            let _ = write!(
-                out,
-                r#"<label class="check"><input type="checkbox" name="scope" value="{}"> {} (custom)</label>"#,
-                scope.key(),
-                scope.label()
-            );
+            let _=write!(out,r#"<label class="check"><input type="checkbox" name="scope" value="{}">{} (custom)</label>"#,scope.key(),scope.label());
         }
-        out.push_str(r#"<label>Hours<input name="hours" type="number" value="1" min="1" max="8" required></label><button>Send request</button></form></section>"#);
+        out.push_str(r#"<label>Hours<input name="hours" type="number" value="1" min="1" max="8" required></label><button>Request reviewed text</button></form></details>"#);
     }
+    render_capabilities(&mut out, node, runner)?;
+    out.push_str("<details class=\"panel\"><summary>Reviewed text sharing (legacy)</summary>");
 
     let pending = notices
         .iter()
@@ -272,7 +296,7 @@ async fn render_settings(node: &Node, peer: Option<&str>) -> lore_gateway::Resul
         .count();
     let _ = write!(
         out,
-        r#"<section id="notifications" class="panel"><div class="section-head"><h2>Notifications ({pending} pending)</h2><a href="{PAGE}#notifications">Refresh</a></div>"#
+        r#"<section id="legacy-notifications" class="panel"><div class="section-head"><h2>Text-sharing notifications ({pending} pending)</h2><a href="{PAGE}#notifications">Refresh</a></div>"#
     );
     if notices.is_empty() {
         out.push_str("<p>No permission requests yet.</p>");
@@ -378,7 +402,7 @@ async fn render_settings(node: &Node, peer: Option<&str>) -> lore_gateway::Resul
             escaped(&record.value)
         );
     }
-    out.push_str("</section>");
+    out.push_str("</section></details>");
     Ok(out)
 }
 
@@ -389,7 +413,7 @@ async fn action(
     let Some(node) = &admin.gateway else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let result = apply(node, &admin.db, &fields).await;
+    let result = apply(node, &admin.db, &fields, admin.task_runner.as_ref()).await;
     match result {
         Ok(()) => Redirect::to(
             if fields
@@ -420,7 +444,7 @@ async fn action(
     }
 }
 
-async fn apply(node: &Node, db: &Db, fields: &[(String, String)]) -> lore_gateway::Result<()> {
+async fn apply(node: &Node, db: &Db, fields: &[(String, String)], runner: Option<&Arc<crate::taskrunner::TaskRunner>>) -> lore_gateway::Result<()> {
     let one = |key: &str| {
         fields
             .iter()
@@ -435,6 +459,52 @@ async fn apply(node: &Node, db: &Db, fields: &[(String, String)]) -> lore_gatewa
             .collect::<Vec<_>>()
     };
     match one("kind") {
+        "capability_request" => {
+            let peer = node.directory().await?.into_iter().find(|p|p.id==one("peer"))
+                .ok_or("peer is unavailable")?;
+            let package = if one("package")=="custom" {None} else {Some(Package::parse(one("package"))?)};
+            let capabilities = match package {
+                Some(package)=>package.capabilities().to_vec(),
+                None=>all("capability").iter().map(|s|Capability::parse(s)).collect::<lore_gateway::Result<Vec<_>>>()?,
+            };
+            node.request_capabilities(&peer, package, &capabilities, one("hours").parse()?)
+        },
+        "capability_approve" => {
+            let capabilities=all("capability").iter().map(|s|Capability::parse(s)).collect::<lore_gateway::Result<Vec<_>>>()?;
+            let resources=all("resource").iter().map(|s|Resource::parse(s)).collect::<lore_gateway::Result<Vec<_>>>()?;
+            if capabilities.contains(&Capability::TaskStart) {
+                let runner = runner.ok_or("isolated Gateway tasks are unavailable")?;
+                for resource in resources.iter().filter(|r| r.kind == ResourceKind::Agent) {
+                    runner.gateway_task_support(&resource.id).map_err(|e| -> lore_gateway::Error {e.into()})?;
+                }
+            }
+            node.decide_capabilities(one("id"),&capabilities,&resources,one("minutes").parse()?,one("fingerprint"))
+        },
+        "capability_deny"=>node.decide_capabilities(one("id"),&[],&[],0,""),
+        "capability_revoke"=>node.revoke_capabilities(one("id")),
+        "capability_resource_add"=>{
+            let resource=Resource{kind:ResourceKind::parse(one("resource_kind"))?,id:one("resource_id").trim().to_string()};
+            if resource.kind==ResourceKind::Agent && db.builtin_agent(&resource.id)?.is_none(){return Err("choose an existing built-in agent".into());}
+            node.add_capability_resource(&resource)
+        },
+        "capability_resource_remove"=>node.remove_capability_resource(one("resource")),
+        "capability_invoke"=>{
+            let capability=Capability::parse(one("capability"))?;
+            let resource=Resource::parse(one("resource"))?;
+            let mut arguments=serde_json::Map::new();
+            for (key,value) in fields.iter().filter(|(k,_)|k.starts_with("arg_")) {
+                let key=key.trim_start_matches("arg_");
+                if value.is_empty() {continue;}
+                let value=match key{
+                    "number"|"ttl"=>serde_json::Value::from(value.parse::<u64>()?),
+                    "proxied"=>serde_json::Value::from(value=="true"),
+                    _=>serde_json::Value::String(value.clone()),
+                };
+                if arguments.insert(key.to_string(),value).is_some(){return Err("duplicate operation argument".into());}
+            }
+            let call=Call{capability,resource,arguments:serde_json::Value::Object(arguments)};
+            node.invoke_capability(one("id"),&call)?;Ok(())
+        },
         "configure" => {
             let enabled = one("enabled") == "on";
             // Check the URL before looking at the local memory database.
@@ -492,4 +562,109 @@ async fn apply(node: &Node, db: &Db, fields: &[(String, String)]) -> lore_gatewa
         "remove" => node.remove_export(one("id")),
         _ => Err("invalid gateway action".into()),
     }
+}
+
+fn render_capability_request(out:&mut String, peer:&Peer) {
+    let _=write!(out,r#"<section id="request" class="panel"><h2>Request access to {}</h2><p>The target owner chooses the exact resources and may reduce the operations and duration.</p>{}"#,escaped(&peer.alias),form("capability_request"));
+    out.push_str(&hidden("peer",&peer.id));
+    out.push_str(r#"<label>Permission package<select name="package" data-cap-package><option value="agent_status_v1">Agent Status</option><option value="integration_read_v1">Integration Read</option><option value="task_v1">Task</option><option value="full_access_v1">Full Access</option><option value="custom">Custom</option></select></label><p class="small-text">Full Access covers the listed Gateway operations on approved resources. Keys, SSH, wallets, mail and local Lore memories stay private.</p><fieldset data-cap-custom><legend>Operations for a Custom request</legend>"#);
+    for cap in Capability::ALL {let _=write!(out,r#"<label class="check"><input type="checkbox" name="capability" value="{}">{}</label>"#,cap.key(),cap.label());}
+    out.push_str(r#"</fieldset><label>Hours<input name="hours" type="number" value="1" min="1" max="8" required></label><button>Send permission request</button></form></section>"#);
+}
+
+fn render_capabilities(out:&mut String,node:&Node,runner:Option<&Arc<crate::taskrunner::TaskRunner>>)->lore_gateway::Result<()> {
+    let resources=node.capability_resources()?;
+    let task_agents: std::collections::HashSet<_> = resources.iter()
+        .filter(|r| r.kind == ResourceKind::Agent && runner.is_some_and(|runner| runner.gateway_task_support(&r.id).is_ok()))
+        .map(|r| r.id.as_str()).collect();
+    let notices=node.capability_notices()?;
+    let pending=notices.iter().filter(|n|n.inbound&&n.state=="pending").count();
+    let _=write!(out,r#"<section id="notifications" class="panel"><div class="section-head"><h2>Permission notifications ({pending} pending)</h2><a href="{PAGE}#notifications">Refresh</a></div>"#);
+    if notices.is_empty(){out.push_str("<p>No capability permission requests yet. Select a Lore in Discover Lore to request access.</p>");}
+    for notice in notices {
+        let label=notice.package.map(Package::label).unwrap_or("Custom");
+        let _=write!(out,"<article><h3>{}</h3><p>{} · {label} · {}</p><p>{}</p>",escaped(&notice.alias),if notice.inbound{"Incoming"}else{"Sent"},escaped(&notice.state),notice.capabilities.iter().map(|c|c.label()).collect::<Vec<_>>().join(", "));
+        if notice.state=="approved"{let _=write!(out,"<p>{} minutes remaining</p>",((notice.until-now()).max(0)+59)/60);}
+        if notice.inbound&&notice.state=="pending" {
+            out.push_str(&form("capability_approve"));out.push_str(&hidden("id",&notice.id));
+            out.push_str("<fieldset><legend>Approve only these operations</legend>");
+            let task_selected = notice.capabilities.contains(&Capability::TaskStart) && !task_agents.is_empty();
+            for cap in &notice.capabilities {
+                let attributes = if *cap == Capability::TaskStart && task_agents.is_empty() {"disabled"} else {"checked"};
+                let _=write!(out,r#"<label class="check"><input type="checkbox" name="capability" value="{}" {attributes}>{}</label>"#,cap.key(),cap.label());
+            }
+            if notice.capabilities.contains(&Capability::TaskStart) {
+                out.push_str("<p class=\"small-text\">Isolated tasks currently support connected Claude Code 2.1.328+ runners in API mode with a synchronized Anthropic key. Shell, file tools, hooks, plugins and session resume are disabled. Other agents remain available for status only.</p>");
+            }
+            out.push_str("</fieldset><fieldset><legend>Choose exact shared resources</legend>");
+            for resource in resources.iter().filter(|r|notice.capabilities.iter().any(|c|c.accepts(r))) {
+                let key=escaped(&resource.key());
+                let (data, disabled, note) = if resource.kind == ResourceKind::Agent {
+                    if task_agents.contains(resource.id.as_str()) {(r#"data-cap-agent-supported="true""#, "", "")}
+                    else {(r#"data-cap-agent-supported="false""#, if task_selected {"disabled"} else {""}, " (status only)")}
+                } else {("", "", "")};
+                let _=write!(out,r#"<label class="check"><input type="checkbox" name="resource" value="{key}" {data} {disabled}>{key}{note}</label>"#);
+            }
+            if resources.is_empty(){out.push_str("<p>Add a resource in Shared resources below before approving.</p>");}
+            let max=u16::from(notice.hours)*60;
+            let _=write!(out,r#"</fieldset><label>Approval duration in minutes<input name="minutes" type="number" min="1" max="{max}" value="{}" required></label><label>Sender fingerprint, verified through a trusted channel<input name="fingerprint" maxlength="43" required autocomplete="off"></label><button>Approve selected access</button></form>"#,max.min(60));
+            out.push_str(&form("capability_deny"));out.push_str(&hidden("id",&notice.id));out.push_str("<button class=\"ghost\">Deny</button></form>");
+        }
+        if notice.state=="approved" {
+            out.push_str("<p>Approved resources:</p><ul>");for r in &notice.resources{let _=write!(out,"<li><code>{}</code></li>",escaped(&r.key()));}out.push_str("</ul>");
+            if notice.inbound{out.push_str(&form("capability_revoke"));out.push_str(&hidden("id",&notice.id));out.push_str("<button>Revoke access and stop its tasks</button></form>");}
+            else {for cap in &notice.capabilities{render_capability_invoke(out,&notice.id,*cap,&notice.resources);}}
+        }
+        out.push_str("</article>");
+    }
+    out.push_str("</section><section class=\"panel\"><h2>Operation results</h2>");
+    let operations=node.capability_operations()?;
+    if operations.is_empty(){out.push_str("<p>No capability results yet. Calls and replies travel on the next Gateway sync.</p>");}
+    for operation in operations {
+        let _=write!(out,"<article><h3>{} · {}</h3><p>{}</p><pre class=\"gateway-result\">{}</pre>",operation.call.capability.label(),escaped(&operation.status),escaped(&operation.call.resource.key()),escaped(&serde_json::to_string_pretty(&operation.result)?));
+        if operation.call.capability==Capability::TaskStart&&operation.status=="complete"
+            &&let Some(run)=operation.result["run_id"].as_str(){
+            out.push_str(&form("capability_invoke"));out.push_str(&hidden("id",&operation.grant_id));out.push_str(&hidden("capability",Capability::TaskRead.key()));out.push_str(&hidden("resource",&operation.call.resource.key()));out.push_str(&hidden("arg_run_id",run));out.push_str("<button>Refresh task result</button></form>");
+        }
+        out.push_str("</article>");
+    }
+    out.push_str("</section><section class=\"panel\"><h2>Shared resources</h2><p>Adding a resource makes it available for your future approvals. Each request still needs your explicit approval. Removing it immediately removes access from existing grants.</p>");
+    out.push_str(&form("capability_resource_add"));out.push_str(r#"<label>Resource type<select name="resource_kind"><option value="agent">Built-in agent</option><option value="github">Personal GitHub repository</option><option value="github_org">Organization GitHub repository</option><option value="dokploy_application">Dokploy application</option><option value="dokploy_compose">Dokploy compose service</option><option value="cloudflare_zone">Cloudflare DNS zone</option></select></label><label>Resource ID<input name="resource_id" maxlength="201" required placeholder="Agent name, owner/repository, or exact service ID"></label><button>Add shared resource</button></form>"#);
+    for resource in &resources {
+        out.push_str(&form("capability_resource_remove"));out.push_str(&hidden("resource",&resource.key()));
+        let note = if resource.kind != ResourceKind::Agent {""} else if task_agents.contains(resource.id.as_str()) {" · isolated tasks supported"} else {" · status only; isolated tasks unavailable"};
+        let _=write!(out,"<p><code>{}</code>{note}</p><button class=\"ghost\">Remove shared resource</button></form>",escaped(&resource.key()));
+    }
+    out.push_str("</section>");Ok(())
+}
+
+fn input(out:&mut String,name:&str,label:&str,max:usize){let _=write!(out,r#"<label>{label}<input name="arg_{name}" maxlength="{max}"></label>"#);}
+fn render_capability_invoke(out:&mut String,grant:&str,cap:Capability,resources:&[Resource]){
+    let applicable:Vec<_>=resources.iter().filter(|r|cap.accepts(r)).collect();if applicable.is_empty(){return;}
+    let _=write!(out,"<details class=\"gateway-operation\"><summary>{}</summary>{}",cap.label(),form("capability_invoke"));
+    out.push_str(&hidden("id",grant));out.push_str(&hidden("capability",cap.key()));
+    out.push_str("<label>Approved resource<select name=\"resource\">");
+    for r in applicable{let key=escaped(&r.key());let _=write!(out,r#"<option value="{key}">{key}</option>"#);}out.push_str("</select></label>");
+    match cap{
+        Capability::AgentStatus=>{},
+        Capability::TaskStart=>out.push_str(r#"<label>Task<textarea name="arg_message" rows="5" maxlength="6000" required></textarea></label><p class="small-text">The agent works only through this grant's approved operations. Task does not add GitHub write, deployment or DNS change rights.</p>"#),
+        Capability::TaskRead=>input(out,"run_id","Task run ID",100),
+        Capability::GithubRead=>{out.push_str(r#"<label>Read<select name="arg_action"><option value="info">Repository information</option><option value="issues">Open issues</option><option value="pulls">Open pull requests</option><option value="file">One text file</option></select></label>"#);input(out,"path","File path (for one text file)",500);},
+        Capability::GithubWrite=>{
+            out.push_str(r#"<label>Write<select name="arg_action"><option value="create_issue">Create issue</option><option value="comment_issue">Comment on issue</option><option value="put_file">Create or update text file</option></select></label>"#);
+            input(out,"title","Issue title",240);input(out,"number","Issue number (for comment)",20);
+            out.push_str(r#"<label>Issue body or comment<textarea name="arg_body" rows="3" maxlength="6000"></textarea></label>"#);
+            input(out,"path","File path",500);input(out,"message","Commit message",240);input(out,"sha","Existing file SHA (when updating)",40);
+            out.push_str(r#"<label>New file contents<textarea name="arg_content" rows="5" maxlength="6000"></textarea></label>"#);
+        },
+        Capability::DokployRead=>out.push_str(&hidden("arg_action","info")),
+        Capability::DokployDeploy=>out.push_str(&hidden("arg_action","deploy")),
+        Capability::CloudflareRead=>out.push_str(r#"<label>Read<select name="arg_action"><option value="info">Zone information</option><option value="dns">DNS records</option></select></label>"#),
+        Capability::CloudflareDnsWrite=>{
+            out.push_str(r#"<label>Change<select name="arg_action"><option value="create">Create record</option><option value="update">Update record</option><option value="delete">Delete record</option></select></label>"#);
+            input(out,"record_id","Record ID (update or delete)",100);input(out,"type","Record type (A, AAAA, CNAME, TXT or NS)",10);input(out,"name","Record name",253);input(out,"content","Record content",4000);input(out,"ttl","TTL (1 for automatic)",5);
+            out.push_str(r#"<label>Proxy mode<select name="arg_proxied"><option value="">Provider default</option><option value="false">DNS only</option><option value="true">Proxied</option></select></label>"#);
+        },
+    }
+    let _=write!(out,"<button>{}</button></form></details>",if cap.writes(){"Run approved operation"}else{"Read approved resource"});
 }

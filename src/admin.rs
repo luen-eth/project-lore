@@ -25,7 +25,10 @@ mod databases;
 mod factors;
 mod gateway;
 mod notes;
+mod modelkeys;
 mod security;
+mod security_updates;
+mod security_candidates;
 mod servers;
 mod stats;
 mod vaultfiles;
@@ -544,6 +547,9 @@ fn needs_fresh(method: &axum::http::Method, pattern: &str) -> bool {
         .chain(databases::FRESH_ROUTES)
         .chain(whatsapp::FRESH_ROUTES)
         .chain(wallets::FRESH_ROUTES)
+        .chain(modelkeys::FRESH_ROUTES)
+        .chain(security_updates::FRESH_ROUTES)
+        .chain(security_candidates::FRESH_ROUTES)
         .any(|(m, path)| *m == method && *path == pattern)
 }
 
@@ -568,6 +574,9 @@ fn access(method: &axum::http::Method, pattern: &str) -> Option<Access> {
         .chain(databases::ROUTES)
         .chain(whatsapp::ROUTES)
         .chain(wallets::ROUTES)
+        .chain(modelkeys::ROUTES)
+        .chain(security_updates::ROUTES)
+        .chain(security_candidates::ROUTES)
         .find(|(m, path, _)| *m == method && *path == pattern)
         .map(|(_, _, access)| *access)
 }
@@ -674,6 +683,8 @@ pub struct Admin {
     db_vault: Arc<crate::databases::DatabaseVault>,
     /// The WhatsApp bridge and DeepSeek v4 Flash command assistant.
     whatsapp: Option<Arc<crate::whatsapp::WhatsappHub>>,
+    /// Local, owner-authorized maintenance with a fixed SSH executor.
+    security_updates: Option<Arc<crate::security_updates::SecurityUpdates>>,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -755,6 +766,7 @@ impl Admin {
             browser: None,
             db_vault: Arc::default(),
             whatsapp: None,
+            security_updates: None,
         }
     }
 
@@ -811,6 +823,11 @@ impl Admin {
 
     pub fn with_server_vault(mut self, vault: Arc<crate::servers::ServerVault>) -> Self {
         self.server_vault = vault;
+        self
+    }
+
+    pub fn with_security_updates(mut self, updates: Arc<crate::security_updates::SecurityUpdates>) -> Self {
+        self.security_updates = Some(updates);
         self
     }
 
@@ -1004,6 +1021,7 @@ impl Admin {
 }
 
 pub fn router(admin: Arc<Admin>) -> Router {
+    gateway::spawn_operations_worker(admin.clone());
     router_with(admin, Router::new())
 }
 
@@ -1296,6 +1314,9 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .merge(databases::routes())
         .merge(whatsapp::routes())
         .merge(wallets::routes())
+        .merge(modelkeys::routes())
+        .merge(security_updates::routes())
+        .merge(security_candidates::routes())
         .merge(extra)
         .route_layer(middleware::from_fn_with_state(admin.clone(), guard))
         // Before the guard: a cross-site write is refused whoever sent it.
@@ -1334,6 +1355,8 @@ fn build_id() -> String {
     databases::SCRIPT.hash(&mut hasher);
     whatsapp::SCRIPT.hash(&mut hasher);
     wallets::SCRIPT.hash(&mut hasher);
+    modelkeys::SCRIPT.hash(&mut hasher);
+    (security_updates::SCRIPT, security_updates::STYLE, security_candidates::SCRIPT).hash(&mut hasher);
     (gateway::SCRIPT, gateway::MAP_SCRIPT, gateway::STYLE).hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
@@ -1417,7 +1440,7 @@ async fn guard(State(admin): State<Arc<Admin>>, mut request: Request, next: Next
         return forbidden(&format!("this needs the {} permission", perm.id()));
     }
     if access == Access::Everything && !user.perms.is_all() {
-        if pattern.starts_with("/admin/gateway") {
+        if pattern.starts_with("/admin/gateway") || pattern.starts_with("/admin/api/security-update") {
             return forbidden("this needs the Lore administrator's permissions");
         }
         return forbidden(

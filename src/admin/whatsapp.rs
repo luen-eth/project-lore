@@ -11,7 +11,7 @@ use crate::{
     db::{WhatsappMessageFilter, WhatsappSettingsPatch},
     ops,
     vault::Secret,
-    whatsapp::{self, AssistantProvider, seal_deepseek_key, seal_provider_key},
+    whatsapp::{self, AssistantProvider},
 };
 
 pub(super) const ROUTES: &[(&str, &str, Access)] = &[
@@ -273,6 +273,7 @@ struct SettingsForm {
     assistant_enabled: Option<bool>,
     assistant_provider: Option<String>,
     assistant_model: Option<String>,
+    key_id: Option<String>,
     #[serde(default)]
     assistant_key: String,
     #[serde(default)]
@@ -290,6 +291,7 @@ struct SettingsForm {
 #[derive(Deserialize)]
 struct ModelsForm {
     provider: String,
+    key_id: Option<String>,
     #[serde(default)]
     api_key: String,
 }
@@ -310,10 +312,15 @@ async fn models(
     let Some(hub) = admin.whatsapp.as_ref() else {
         return fail(StatusCode::SERVICE_UNAVAILABLE, "the WhatsApp integration is unavailable");
     };
-    if form.api_key.trim().is_empty() && hub.resolve_provider_key(provider).is_none() {
-        return fail(StatusCode::BAD_REQUEST, "enter an API key for the selected provider");
-    }
-    match hub.discover_models(provider, Some(&form.api_key)).await {
+    let selected = if let Some(id)=form.key_id.as_deref() {
+        if !form.api_key.trim().is_empty(){return fail(StatusCode::BAD_REQUEST,"select a saved key or enter a new one");}
+        let Some(vault)=admin.vault.as_ref() else{return fail(StatusCode::BAD_REQUEST,"the API key vault is disabled")};
+        let key=match admin.db.model_key(id){Ok(Some(key)) if key.provider==provider.id()=>key,_=>return fail(StatusCode::BAD_REQUEST,"choose a saved key for this provider")};
+        match crate::modelkeys::open(vault,&key){Ok(value)=>Some(value),Err(_)=>return fail(StatusCode::BAD_REQUEST,"the saved key could not be decrypted")}
+    } else {None};
+    let candidate=selected.as_ref().map(|key|key.expose()).unwrap_or(&form.api_key);
+
+    match hub.discover_models(provider, Some(candidate)).await {
         Ok(models) => (
             [(axum::http::header::CACHE_CONTROL, "no-store")],
             Json(json!({"provider":provider.id(),"models":models})),
@@ -326,13 +333,19 @@ async fn models(
 
 /// Validate scope before any key is sealed or any provider is contacted.
 fn settings_provider(form: &SettingsForm) -> Result<Option<AssistantProvider>, String> {
-    let generic = form.assistant_provider.is_some()
+    let generic = form.key_id.is_some() || form.assistant_provider.is_some()
         || form.assistant_model.is_some()
         || !form.assistant_key.trim().is_empty()
         || form.clear_assistant_key;
     let legacy = form.deepseek_model.is_some()
         || !form.deepseek_key.trim().is_empty()
         || form.clear_deepseek_key;
+    if form.key_id.is_some() && (!form.assistant_key.trim().is_empty() || form.clear_assistant_key) {
+        return Err("select a saved key, replace a key, or disconnect it in separate requests".into());
+    }
+    if form.key_id.as_ref().is_some_and(|id|id.trim().is_empty()) {
+        return Err("choose a saved key or disconnect it explicitly".into());
+    }
     if generic && legacy {
         return Err("send either provider settings or legacy DeepSeek settings, not both".into());
     }
@@ -356,121 +369,88 @@ async fn save_settings(
     Extension(me): Extension<SignedIn>,
     Json(form): Json<SettingsForm>,
 ) -> Response {
-    let provider = match settings_provider(&form) {
+    let generic = match settings_provider(&form) {
         Ok(provider) => provider,
         Err(error) => return fail(StatusCode::BAD_REQUEST, &error),
     };
+    let provider = generic.or_else(||
+        (form.deepseek_model.is_some() || !form.deepseek_key.trim().is_empty() || form.clear_deepseek_key)
+            .then_some(AssistantProvider::DeepSeek));
     let mut patch = WhatsappSettingsPatch {
         enabled: form.enabled,
-        owner_phone: form.owner_phone,
-        notify: form.notify,
+        owner_phone: form.owner_phone.clone(),
+        notify: form.notify.clone(),
         assistant_enabled: form.assistant_enabled,
-        system_prompt: form.system_prompt,
+        system_prompt: form.system_prompt.clone(),
         ..Default::default()
     };
     if let Some(provider) = provider {
-        if form.clear_assistant_key {
-            // Provider scopes this deletion; it does not activate that provider.
+        let clear = if generic.is_some() {form.clear_assistant_key} else {form.clear_deepseek_key};
+        let raw_key = if generic.is_some() {form.assistant_key.trim()} else {form.deepseek_key.trim()};
+        if clear {
+            patch.model_binding = Some((provider.id().into(), None));
             match provider {
-                AssistantProvider::DeepSeek => patch.secret = Some(None),
-                AssistantProvider::Anthropic => patch.anthropic_secret = Some(None),
+                AssistantProvider::DeepSeek => patch.secret=Some(None),
+                AssistantProvider::Anthropic => patch.anthropic_secret=Some(None),
             }
         } else {
             let current = match admin.db.whatsapp_settings() {
-                Ok(settings) => settings,
-                Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "WhatsApp settings could not be read"),
+                Ok(value)=>value, Err(_)=>return fail(StatusCode::INTERNAL_SERVER_ERROR,"WhatsApp settings could not be read"),
             };
-            let current_model = match provider {
-                AssistantProvider::DeepSeek => &current.deepseek_model,
-                AssistantProvider::Anthropic => &current.anthropic_model,
+            let prior_binding = match admin.db.model_key_selection("whatsapp",provider.id()) {
+                Ok(value)=>value, Err(_)=>return fail(StatusCode::INTERNAL_SERVER_ERROR,"the saved key selection could not be read"),
             };
-            let raw_model = form.assistant_model.as_deref().unwrap_or(current_model);
-            if raw_model.trim().is_empty() {
-                return fail(StatusCode::BAD_REQUEST, "load the provider models and select one first");
-            }
-            let model = match provider.normalize_model(raw_model) {
-                Ok(model) => model,
-                Err(error) => return fail(StatusCode::BAD_REQUEST, &error),
+            let current_model = match provider {AssistantProvider::DeepSeek=>&current.deepseek_model,AssistantProvider::Anthropic=>&current.anthropic_model};
+            patch.expected_model_config=Some((current.assistant_provider.clone(),provider.id().into(),current_model.clone()));
+            let raw_model=(if generic.is_some(){form.assistant_model.as_deref()}else{form.deepseek_model.as_deref()}).unwrap_or(current_model);
+            let model=match provider.normalize_model(raw_model) {
+                Ok(model) if !model.is_empty()=>model,
+                _=>return fail(StatusCode::BAD_REQUEST,"load the provider models and select one first"),
             };
-            let replacing_key = !form.assistant_key.trim().is_empty();
-            if replacing_key {
-                let Some(ref vault) = admin.vault else {
-                    return fail(StatusCode::BAD_REQUEST, "set LORE_VAULT_KEY on the server before storing an API key");
-                };
-                let secret = match seal_provider_key(vault, provider, &form.assistant_key) {
-                    Ok(secret) => secret,
-                    Err(error) => return fail(StatusCode::BAD_REQUEST, &error),
-                };
-                match provider {
-                    AssistantProvider::DeepSeek => patch.secret = Some(Some(secret)),
-                    AssistantProvider::Anthropic => patch.anthropic_secret = Some(Some(secret)),
-                }
-            }
-            let changed = current.assistant_provider != provider.id()
-                || current_model != &model
-                || replacing_key;
+            let selected=form.key_id.clone().or_else(||prior_binding.clone().flatten());
+            let key_changed=!raw_key.is_empty() || form.key_id.is_some() && selected!=prior_binding.clone().flatten();
+            let changed=current_model!=&model || key_changed || generic.is_some() && current.assistant_provider!=provider.id();
             if changed {
-                let Some(hub) = admin.whatsapp.as_ref() else {
-                    return fail(StatusCode::SERVICE_UNAVAILABLE, "the WhatsApp integration is unavailable");
-                };
-                // Bind discovery to this exact key, including the stored-key
-                // snapshot. No later provider/key switch can reuse its result.
-                let candidate = if replacing_key {
-                    Secret::new(form.assistant_key.trim())
+                let Some(hub)=admin.whatsapp.as_ref() else{return fail(StatusCode::SERVICE_UNAVAILABLE,"the WhatsApp integration is unavailable")};
+                let candidate=if !raw_key.is_empty() {
+                    let Some(vault)=admin.vault.as_ref() else{return fail(StatusCode::BAD_REQUEST,"set LORE_VAULT_KEY before storing API keys")};
+                    let mut key=match crate::modelkeys::seal(vault,None,provider.id(),"WhatsApp",raw_key) {
+                        Ok(value)=>value,Err(error)=>return fail(StatusCode::BAD_REQUEST,&error.to_string()),
+                    };
+                    key.name=format!("WhatsApp {} {}",provider.id(),&key.id[key.id.len()-6..]);
+                    patch.model_binding=Some((provider.id().into(),Some(key.id.clone())));
+                    patch.model_key=Some(key);
+                    Secret::new(raw_key)
+                } else if let Some(id)=selected.as_deref() {
+                    let Some(vault)=admin.vault.as_ref() else{return fail(StatusCode::BAD_REQUEST,"the API key vault is disabled")};
+                    let key=match admin.db.model_key(id) {Ok(Some(key)) if key.provider==provider.id()=>key,_=>return fail(StatusCode::BAD_REQUEST,"select a saved key for this provider")};
+                    patch.expected_model_revision=Some((key.id.clone(),key.revision));
+                    if form.key_id.is_some(){patch.model_binding=Some((provider.id().into(),Some(id.into())));}
+                    match crate::modelkeys::open(vault,&key){Ok(value)=>value,Err(_)=>return fail(StatusCode::BAD_REQUEST,"the selected key could not be decrypted")}
                 } else {
-                    match hub.resolve_provider_key_for_settings(&current, provider) {
-                        Some(key) => key,
-                        None => return fail(StatusCode::BAD_REQUEST, "enter an API key for the selected provider"),
-                    }
+                    match hub.resolve_provider_key_for_settings(&current,provider) {Some(key)=>key,None=>return fail(StatusCode::BAD_REQUEST,"choose a saved API key first")}
                 };
-                let models = match hub.discover_models(provider, Some(candidate.expose())).await {
-                    Ok(models) => models,
-                    Err(error) => return fail(StatusCode::BAD_GATEWAY, &error),
+                let models=match hub.discover_models(provider,Some(candidate.expose())).await {
+                    Ok(value)=>value,Err(error)=>return fail(StatusCode::BAD_GATEWAY,&error),
                 };
-                if !models.iter().any(|available| available.id == model) {
-                    return fail(StatusCode::BAD_REQUEST, "that model is not returned for this provider and API key; reload the model list");
-                }
-                let (nonce, secret) = match provider {
-                    AssistantProvider::DeepSeek => (current.secret_nonce, current.secret),
-                    AssistantProvider::Anthropic => (current.anthropic_secret_nonce, current.anthropic_secret),
-                };
-                patch.expected_provider_secret = Some((provider.id().to_string(), nonce, secret));
+                if !models.iter().any(|available|available.id==model){return fail(StatusCode::BAD_REQUEST,"that model is not returned for this provider and API key; reload the model list");}
+                patch.expected_model_binding=Some((provider.id().into(),prior_binding));
+                let (nonce,secret)=match provider {AssistantProvider::DeepSeek=>(current.secret_nonce,current.secret),AssistantProvider::Anthropic=>(current.anthropic_secret_nonce,current.anthropic_secret)};
+                patch.expected_provider_secret=Some((provider.id().into(),nonce,secret));
             }
-            patch.assistant_provider = Some(provider.id().to_string());
-            match provider {
-                AssistantProvider::DeepSeek => patch.deepseek_model = Some(model),
-                AssistantProvider::Anthropic => patch.anthropic_model = Some(model),
+            if generic.is_some(){patch.assistant_provider=Some(provider.id().into());}
+            match provider {AssistantProvider::DeepSeek=>patch.deepseek_model=Some(model),AssistantProvider::Anthropic=>patch.anthropic_model=Some(model)}
+            if patch.model_binding.is_some() {
+                match provider {AssistantProvider::DeepSeek=>patch.secret=Some(None),AssistantProvider::Anthropic=>patch.anthropic_secret=Some(None)}
             }
         }
-    } else {
-        // Existing clients/environment keep their DeepSeek-only contract.
-        // Ordinary report, password and general settings edits make no remote
-        // API request and cannot silently change the selected provider.
-        patch.deepseek_model = form.deepseek_model;
-        patch.secret = if form.clear_deepseek_key {
-            Some(None)
-        } else if !form.deepseek_key.trim().is_empty() {
-            let Some(ref vault) = admin.vault else {
-                return fail(StatusCode::BAD_REQUEST, "set LORE_VAULT_KEY on the server before storing an API key");
-            };
-            match seal_deepseek_key(vault, &form.deepseek_key) {
-                Ok(secret) => Some(Some(secret)),
-                Err(error) => return fail(StatusCode::BAD_REQUEST, &error),
-            }
-        } else {
-            None
-        };
     }
-
-    let state = admin.clone();
-    let saved = tokio::task::spawn_blocking(move || state.db.save_whatsapp_settings(&patch)).await;
+    let state=admin.clone();
+    let saved=tokio::task::spawn_blocking(move||state.db.save_whatsapp_settings(&patch)).await;
     match saved {
-        Ok(Ok(())) => {
-            note(&admin, &me, "updated WhatsApp assistant settings");
-            Json(json!({ "ok": true })).into_response()
-        }
-        Ok(Err(error)) => fail(StatusCode::BAD_REQUEST, &error.to_string()),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(Ok(()))=>{note(&admin,&me,"updated WhatsApp assistant settings");Json(json!({"ok":true})).into_response()},
+        Ok(Err(error))=>fail(StatusCode::BAD_REQUEST,&error.to_string()),
+        Err(_)=>StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -783,6 +763,8 @@ mod tests {
             json!({"assistant_provider":"anthropic","deepseek_key":"unit-test-credential"}),
             json!({"assistant_provider":"anthropic","assistant_key":"unit-test-credential","clear_assistant_key":true}),
             json!({"assistant_provider":"anthropic","assistant_model":"claude-example","clear_assistant_key":true}),
+            json!({"assistant_provider":"anthropic","key_id":""}),
+            json!({"assistant_provider":"anthropic","key_id":"selected","assistant_key":"unit-test-credential"}),
         ] {
             assert!(settings_provider(&form(value)).is_err());
         }

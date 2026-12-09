@@ -24,6 +24,21 @@
     return body;
   }
 
+  // A typed operation submits only the fields that belong to its action.
+  // The server independently rejects extra fields; this keeps old values
+  // from a previously selected action out of the next request.
+  function operationFields(capability, action) {
+    const maps = {
+      github_read: { info: [], issues: [], pulls: [], file: ["path"] },
+      github_write: { create_issue: ["title", "body"], comment_issue: ["number", "body"],
+        put_file: ["path", "content", "message", "sha"] },
+      cloudflare_dns_write: { create: ["type", "name", "content", "ttl", "proxied"],
+        update: ["record_id", "type", "name", "content", "ttl", "proxied"], delete: ["record_id"] },
+      task_start: { "": ["message"] }, task_read: { "": ["run_id"] },
+    };
+    return maps[capability]?.[action] || [];
+  }
+
   // A slow response must not replace a newer view or restore data after logout.
   function createRequests({ request, render, pending, fail }) {
     let generation = 0;
@@ -63,7 +78,7 @@
 
   // The controller's small tests run in Node, without a browser or Rust build.
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { gatewayTarget, formBody, createRequests };
+    module.exports = { gatewayTarget, formBody, createRequests, operationFields };
     return;
   }
 
@@ -126,9 +141,40 @@
     else $("gateway-scroll").scrollTop = 0;
   }
 
+  function syncCapabilityForm(form) {
+    const custom = form.querySelector("[data-cap-custom]");
+    if (custom) {
+      const selected = form.elements.namedItem("package")?.value === "custom";
+      custom.hidden = !selected;
+      for (const input of custom.querySelectorAll("input")) input.disabled = !selected;
+    }
+    if (form.elements.namedItem("kind")?.value === "capability_approve") {
+      const tasks = form.querySelector('[name="capability"][value="task_start"]')?.checked;
+      for (const input of form.querySelectorAll('[data-cap-agent-supported="false"]')) {
+        input.disabled = !!tasks;
+        if (tasks) input.checked = false;
+      }
+    }
+    if (form.elements.namedItem("kind")?.value !== "capability_invoke") return;
+    const cap = form.elements.namedItem("capability")?.value;
+    const action = form.elements.namedItem("arg_action")?.value || "";
+    const allowed = operationFields(cap, action);
+    for (const field of form.querySelectorAll('[name^="arg_"]')) {
+      if (field.name === "arg_action") continue;
+      const relevant = allowed.includes(field.name.slice(4));
+      field.disabled = !relevant;
+      const label = field.closest("label");
+      if (label) label.hidden = !relevant;
+    }
+  }
+  content.addEventListener("change", (event) => {
+    if (event.target.form) syncCapabilityForm(event.target.form);
+  });
+
   function showContent(fragment) {
     title.textContent = fragment.dataset.gatewayPage || "Lore Gateway";
     say("");
+    for (const form of fragment.querySelectorAll("form")) syncCapabilityForm(form);
     syncControls();
     focusSection();
     mapView?.destroy();

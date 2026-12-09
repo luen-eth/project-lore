@@ -1020,6 +1020,7 @@ pub fn stored_secrets(db: &Db, key: &VaultKey) -> anyhow::Result<Vec<Secret>> {
     secrets.extend(crate::databases::stored_secrets(db, key)?);
     // The WhatsApp DeepSeek API key, when stored.
     secrets.extend(crate::whatsapp::stored_secrets(db, key)?);
+    secrets.extend(crate::modelkeys::stored_secrets(db, key)?);
     Ok(secrets)
 }
 

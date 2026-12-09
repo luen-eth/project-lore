@@ -21,6 +21,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+mod managed_keys;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
@@ -243,9 +244,9 @@ pub struct Output {
 
 /// Claude Code's subscription sign-in made with `claude setup-token`.
 const CLAUDE_TOKEN_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
-/// An Anthropic API key an earlier runner stored for Claude Code. Claude
-/// Code is signed in with the subscription only: a leftover key is
-/// removed from the volume at start-up and never given to `claude`.
+/// An Anthropic API key an earlier runner stored for Claude Code. It is
+/// kept for encrypted migration and only becomes active when the owner
+/// explicitly selects API billing in Lore.
 const CLAUDE_LEFTOVER_KEY_VAR: &str = "ANTHROPIC_API_KEY";
 
 /// The home a CLI command runs in. A fresh one is deleted when dropped;
@@ -419,6 +420,7 @@ pub enum Source {
 
 /// One CLI and its state.
 pub struct Driver {
+    managed_keys: std::sync::Mutex<Option<managed_keys::ManagedKeys>>,
     pub settings: Settings,
     isolation: Isolation,
     login: Mutex<Option<Login>>,
@@ -522,6 +524,7 @@ impl Driver {
     pub fn with_isolation(settings: Settings, isolation: Isolation) -> Self {
         Self {
             settings,
+            managed_keys: std::sync::Mutex::new(None),
             isolation,
             login: Mutex::new(None),
             occupancy: Arc::default(),
@@ -757,7 +760,8 @@ impl Driver {
         self.stored_vars()
             .iter()
             .any(|(name, _)| name == GEMINI_KEY_VAR)
-            || std::env::var(GEMINI_KEY_VAR).is_ok_and(|v| !v.trim().is_empty())
+            || (!self.has_managed_model_keys()
+                && std::env::var(GEMINI_KEY_VAR).is_ok_and(|v| !v.trim().is_empty()))
     }
 
     /// Whether the Antigravity CLI can start signed in, or why not: without
@@ -821,7 +825,8 @@ impl Driver {
             .into_iter()
             .filter(|p| {
                 stored.iter().any(|(name, _)| *name == p.key_var)
-                    || std::env::var(&p.key_var).is_ok_and(|v| !v.trim().is_empty())
+                    || (!self.has_managed_model_keys()
+                        && std::env::var(&p.key_var).is_ok_and(|v| !v.trim().is_empty()))
             })
             .collect()
     }
@@ -877,15 +882,16 @@ impl Driver {
     pub fn provider_keys(&self) -> Vec<super::protocol::ProviderKey> {
         let stored = self.stored_vars();
         let saved = self.key_times();
+        let managed = self.has_managed_model_keys();
         self.opencode_providers()
             .into_iter()
             .map(|p| super::protocol::ProviderKey {
                 stored: stored.iter().any(|(name, _)| *name == p.key_var),
-                from_env: std::env::var(&p.key_var).is_ok_and(|v| !v.trim().is_empty()),
-                saved: saved
+                from_env: !managed && std::env::var(&p.key_var).is_ok_and(|v| !v.trim().is_empty()),
+                saved: (!managed).then(|| saved
                     .get(&p.id)
                     .and_then(|v| v.as_str())
-                    .map(str::to_string),
+                    .map(str::to_string)).flatten(),
                 provider: p.id,
                 label: p.label,
             })
@@ -977,7 +983,7 @@ impl Driver {
     /// Variables the container may set for the CLI itself (an alternative
     /// to signing in from the page); passed through when set.
     fn passthrough_vars(&self) -> Vec<String> {
-        match self.kind() {
+        let names = match self.kind() {
             Kind::Claude => vec!["CLAUDE_CODE_OAUTH_TOKEN".into()],
             Kind::Codex => vec!["CODEX_API_KEY".into()],
             Kind::Gemini => vec![GEMINI_KEY_VAR.into()],
@@ -986,7 +992,10 @@ impl Driver {
                 .into_iter()
                 .map(|p| p.key_var)
                 .collect(),
-        }
+        };
+        if self.has_managed_model_keys() {
+            names.into_iter().filter(|name| name == CLAUDE_TOKEN_VAR && !self.claude_uses_api_key()).collect()
+        } else { names }
     }
 
     /// The only names `secrets.env` may hold for this CLI. Anything else
@@ -994,7 +1003,7 @@ impl Driver {
     /// write there) is ignored, and nothing else is ever written.
     fn stored_names(&self) -> Vec<String> {
         match self.kind() {
-            Kind::Claude => vec![CLAUDE_TOKEN_VAR.into()],
+            Kind::Claude => vec![CLAUDE_TOKEN_VAR.into(), CLAUDE_LEFTOVER_KEY_VAR.into()],
             Kind::Codex => Vec::new(),
             Kind::Gemini => vec![GEMINI_KEY_VAR.into()],
             Kind::Opencode => self
@@ -1009,16 +1018,8 @@ impl Driver {
     /// relies on, without touching anything the owner set. With fresh
     /// homes, the homes a previous runner left are deleted.
     pub fn prepare(&self) -> Result<()> {
-        // A key that cannot be removed is unused anyway (`stored_names`):
-        // the rest of the preparation goes on.
-        if self.kind() == Kind::Claude
-            && let Err(error) = self.remove_leftover_claude_key()
-        {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "a stored Anthropic API key could not be removed; it is not used"
-            );
-        }
+        // Legacy API keys survive until Lore confirms their encrypted import.
+        // They remain unused by Claude until the owner selects API mode.
         if let Isolation::Fresh(fresh) = &self.isolation {
             sandbox::make_dir(&fresh.state, 0o700)?;
             sandbox::make_dir(&fresh.homes, 0o711)?;
@@ -1054,40 +1055,6 @@ impl Driver {
             gemini_mcp: None,
         };
         self.write_cli_config(&home, false, None)
-    }
-
-    /// Claude Code is signed in with the subscription only. An Anthropic
-    /// API key an earlier runner stored in `secrets.env` is taken out of
-    /// the file (the other lines stay) and one line in the log names the
-    /// variable, never its value. Nothing reads such a key any more
-    /// (`stored_names`), so it is unused even before this runs.
-    fn remove_leftover_claude_key(&self) -> Result<()> {
-        let path = self.secrets_file();
-        let Some(bytes) = sandbox::read_regular(&path, MAX_CREDENTIAL_BYTES as u64) else {
-            return Ok(());
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        let is_key = |line: &str| {
-            line.split_once('=')
-                .is_some_and(|(name, _)| name.trim() == CLAUDE_LEFTOVER_KEY_VAR)
-        };
-        if !text.lines().any(is_key) {
-            return Ok(());
-        }
-        let kept: Vec<&str> = text
-            .lines()
-            .filter(|line| !is_key(line) && !line.trim().is_empty())
-            .collect();
-        if kept.is_empty() {
-            std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
-        } else {
-            write_private(&path, (kept.join("\n") + "\n").as_bytes())?;
-        }
-        tracing::info!(
-            variable = CLAUDE_LEFTOVER_KEY_VAR,
-            "removed a stored Anthropic API key: Claude Code signs in with the subscription only"
-        );
-        Ok(())
     }
 
     /// opencode's configuration for one start: no update, no sharing,
@@ -1143,6 +1110,17 @@ impl Driver {
                     write_private(&path, serde_json::to_string_pretty(&settings)?.as_bytes())?;
                 }
                 if fresh {
+                    // The hook retains only documented quota numbers in
+                    // this disposable home; it never starts an inference.
+                    write_private(
+                        &dir.join("lore-usage.cjs"),
+                        include_bytes!("../../assets/claude-usage.cjs"),
+                    )?;
+                    settings["statusLine"] = serde_json::json!({
+                        "type": "command",
+                        "command": "node \"$CLAUDE_CONFIG_DIR/lore-usage.cjs\"",
+                    });
+                    write_private(&path, serde_json::to_string_pretty(&settings)?.as_bytes())?;
                     // The interactive interface skips its first-start
                     // questions.
                     write_private(
@@ -1308,13 +1286,16 @@ impl Driver {
         self.write_cli_config(&home, true, model)?;
         match self.kind() {
             Kind::Codex => {
-                if let Some(bytes) = sandbox::read_regular(&self.codex_auth(), MAX_CREDENTIAL_FILE)
+                if let Some(key) = self.managed_api_key("openai") {
+                    write_private(&home.codex_home().join("auth.json"),
+                        serde_json::json!({"OPENAI_API_KEY":key}).to_string().as_bytes())?;
+                } else if let Some(bytes) = sandbox::read_regular(&self.codex_auth(), MAX_CREDENTIAL_FILE)
                 {
                     write_private(&home.codex_home().join("auth.json"), &bytes)?;
                 }
             }
             Kind::Claude => {
-                if let Some(bytes) =
+                if !self.claude_uses_api_key() && let Some(bytes) =
                     sandbox::read_regular(&self.claude_credentials(), MAX_CREDENTIAL_FILE)
                 {
                     write_private(&home.claude_dir().join(".credentials.json"), &bytes)?;
@@ -1421,6 +1402,10 @@ impl Driver {
     /// credential is never taken back this way). Answers whether something was stored. Call it only when no process
     /// of the agent user is left.
     pub fn harvest(&self, home: &CliHome, source: Source) -> Result<bool> {
+        if (self.kind()==Kind::Codex && self.managed_api_key("openai").is_some()) || self.claude_uses_api_key() {
+            return Ok(false);
+        }
+        let _usage_change = (source == Source::Owner).then(super::limits::AccountChange::begin);
         if !home.is_fresh() {
             return Ok(false);
         }
@@ -1434,6 +1419,9 @@ impl Driver {
             Kind::Gemini => return self.harvest_gemini(home, source),
         };
         let _ = sandbox::reclaim(home.path());
+        if self.kind() == Kind::Claude {
+            super::limits::remember_claude_statusline(home.path());
+        }
         let Some(bytes) = sandbox::read_regular(&found, MAX_CREDENTIAL_FILE) else {
             return Ok(false);
         };
@@ -1534,6 +1522,10 @@ impl Driver {
     /// The credentials stored in the volume, as `NAME=value` pairs: only
     /// the names this CLI uses.
     pub(super) fn stored_vars(&self) -> Vec<(String, String)> {
+        self.effective_model_vars(self.disk_vars())
+    }
+
+    fn disk_vars(&self) -> Vec<(String, String)> {
         let Ok(text) = std::fs::read_to_string(self.secrets_file()) else {
             return Vec::new();
         };
@@ -1550,10 +1542,11 @@ impl Driver {
     /// credential files.
     pub fn secrets(&self) -> Vec<String> {
         let mut secrets: Vec<String> = self
-            .stored_vars()
+            .disk_vars()
             .into_iter()
             .map(|(_, value)| value)
             .collect();
+        secrets.extend(self.stored_vars().into_iter().map(|(_,value)|value));
         for name in self.passthrough_vars() {
             if let Ok(value) = std::env::var(&name)
                 && !value.trim().is_empty()
@@ -1822,9 +1815,9 @@ impl Driver {
                 command.env(name, value.trim());
             }
         }
-        // Only the names this CLI uses: Claude Code never gets
-        // ANTHROPIC_API_KEY (it is signed in with the subscription only),
-        // an opencode start scoped to some providers (a run, `ask`, a
+        // Only the names this CLI uses: Claude receives the explicitly
+        // selected subscription or API credential, an opencode start
+        // scoped to some providers (a run, `ask`, a
         // provider check) gets only their keys, and the Antigravity CLI
         // gets the Gemini API key only without a Google sign-in.
         let allowed = |name: &str| match &home.providers {
@@ -1853,7 +1846,7 @@ impl Driver {
         if home.placeholders {
             // The model list: which providers have a key is all opencode
             // needs to list their models; it never gets a key.
-            for name in self.passthrough_vars() {
+            for name in self.opencode_providers().into_iter().map(|provider|provider.key_var) {
                 if command
                     .as_std()
                     .get_envs()
@@ -1945,6 +1938,19 @@ impl Driver {
             },
             killed,
         ))
+    }
+
+    /// The active disposable Claude homes only. Work checkouts, terminal
+    /// side files and credentials directories never become telemetry paths.
+    pub(super) fn claude_usage_homes(&self) -> Vec<PathBuf> {
+        match &self.isolation {
+            Isolation::Shared => vec![self.settings.home.clone()],
+            Isolation::Fresh(fresh) => self.live.lock().unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|path| path.parent() == Some(fresh.homes.as_path())
+                    && path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("h-")))
+                .take(16).cloned().collect(),
+        }
     }
 
     /// A command of the CLI for reading the account's usage limits
@@ -2065,6 +2071,11 @@ impl Driver {
     }
 
     async fn claude_status(&self) -> (bool, Option<String>, Option<String>, String) {
+        if self.claude_uses_api_key() {
+            let has_key=self.managed_api_key("anthropic").is_some();
+            return (has_key,Some("API key".into()),None,
+                if has_key {"the selected Anthropic API key is ready"} else {"select an Anthropic API key"}.into());
+        }
         let stored = self
             .stored_vars()
             .iter()
@@ -2275,6 +2286,9 @@ impl Driver {
         value: &Secret,
         provider: Option<&str>,
     ) -> Result<String> {
+        if kind == CredentialKind::ApiKey && self.has_managed_model_keys() {
+            bail!("manage API keys from Agents → API Keys");
+        }
         if !self.kind().credentials().contains(&kind) {
             bail!(
                 "a {} cannot sign {} in",
@@ -2284,6 +2298,7 @@ impl Driver {
         }
         // No process of a run may be alive while a credential is handled.
         let _slot = self.exclusive("a credential change").await?;
+        let _usage_change = super::limits::AccountChange::begin();
         let value = value.expose().trim();
         if value.is_empty() {
             bail!("the {} is empty", kind.label());
@@ -2316,6 +2331,9 @@ impl Driver {
                     .map_err(|_| anyhow::anyhow!("that is not a JSON document"))?;
                 if !parsed.is_object() {
                     bail!("auth.json must be a JSON object");
+                }
+                if self.has_managed_model_keys() && parsed.get("OPENAI_API_KEY").is_some_and(|key| !key.is_null()) {
+                    bail!("import API credentials from Agents → API Keys; auth.json here is for the subscription");
                 }
                 create_private_dir(&self.state_dir())?;
                 write_private(&self.codex_auth(), value.as_bytes())?;
@@ -2430,13 +2448,17 @@ impl Driver {
     /// Removes one opencode provider's stored key, and only that one.
     /// Says what is left when the container's environment sets it too.
     pub async fn remove_credential(&self, provider: &str) -> Result<String> {
+        if self.has_managed_model_keys() {
+            bail!("remove the API key binding from Agents → API Keys");
+        }
         if self.kind() != Kind::Opencode {
             bail!("only an opencode agent keeps a key per provider; sign out instead");
         }
         let provider = self.opencode_provider(provider.trim())?;
         let _slot = self.exclusive("a credential change").await?;
+        let _usage_change = super::limits::AccountChange::begin();
         let lines: Vec<String> = self
-            .stored_vars()
+            .disk_vars()
             .into_iter()
             .filter(|(name, _)| *name != provider.key_var)
             .map(|(name, value)| format!("{name}={value}"))
@@ -2470,7 +2492,7 @@ impl Driver {
         }
         create_private_dir(&self.state_dir())?;
         let mut lines: Vec<String> = self
-            .stored_vars()
+            .disk_vars()
             .into_iter()
             .filter(|(existing, _)| existing != name)
             .map(|(existing, value)| format!("{existing}={value}"))
@@ -2484,6 +2506,7 @@ impl Driver {
     pub async fn logout(&self) -> Result<String> {
         self.cancel_login().await;
         let _slot = self.exclusive("a sign-out").await?;
+        let _usage_change = super::limits::AccountChange::begin();
         let mut files = vec![
             self.secrets_file(),
             self.keys_file(),
@@ -2567,6 +2590,7 @@ impl Driver {
         // sign-in from this one's. Nothing of the agent user is alive
         // when the sign-in starts.
         let slot = self.exclusive("a sign-in").await?;
+        let _usage_change = super::limits::AccountChange::begin();
         let args: &[&str] = match method {
             LoginMethod::Device => &["login", "--device-auth"],
             LoginMethod::Interactive => &["auth", "login", "--claudeai"],
@@ -2742,6 +2766,7 @@ impl Driver {
         // As every sign-in: the container is held, and nothing of the
         // agent user is alive when it starts.
         let slot = self.exclusive("a sign-in").await?;
+        let _usage_change = super::limits::AccountChange::begin();
         let home = self.home_for_gemini(
             HomePurpose::Plain,
             &GeminiStart {
@@ -4052,14 +4077,10 @@ esac
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Claude Code is signed in with the subscription only: no API key is
-    /// accepted, a key an earlier runner stored is removed from
-    /// `secrets.env` at start-up (the setup token beside it stays), and
-    /// ANTHROPIC_API_KEY never reaches `claude`: not in runs, checks or
-    /// terminals, not from the volume and not from the container's
-    /// environment.
+    /// Subscription is the default. Legacy API keys are migrated without
+    /// changing billing; only an explicit API mode delivers one to Claude.
     #[tokio::test]
-    async fn claude_never_gets_an_api_key_and_a_stored_one_is_removed_at_start_up() {
+    async fn claude_api_billing_requires_an_explicit_managed_selection() {
         let dir = temp("claude-key");
         let driver = fresh(&dir, Kind::Claude, "#!/bin/sh\necho \"Logged in\"\n");
         let key = "sk-ant-api03-test-key-0123456789abcdef"; // lore:allow-secret (fake test value)
@@ -4082,60 +4103,101 @@ esac
             format!("ANTHROPIC_API_KEY={key}\n{before}").as_bytes(),
         )
         .unwrap();
-        let envs = |command: &Command| -> std::collections::HashMap<String, String> {
-            command
-                .as_std()
-                .get_envs()
-                .filter_map(|(k, v)| {
-                    Some((
-                        k.to_string_lossy().into_owned(),
-                        v?.to_string_lossy().into_owned(),
-                    ))
-                })
-                .collect()
-        };
-        // Unused even before the start-up removal.
+        let oauth = br#"{"claudeAiOauth":{"accessToken":"unit-subscription-access","refreshToken":"unit-subscription-refresh","expiresAt":1}}"#; // lore:allow-secret (fake test values)
+        write_private(&driver.claude_credentials(), oauth).unwrap();
+        driver.prepare().unwrap();
+        assert!(std::fs::read_to_string(&secrets).unwrap().contains(key));
+        // A legacy key is retained for migration, but never activates API billing.
         let home = driver.home().unwrap();
-        let run = envs(&driver.run_command(Path::new("/bin/true"), &[], &dir, &home));
+        let run = env_of(&driver.run_command(Path::new("/bin/true"), &[], &dir, &home));
         assert!(!run.contains_key("ANTHROPIC_API_KEY"));
         assert_eq!(
             run.get("CLAUDE_CODE_OAUTH_TOKEN").map(String::as_str),
             Some(token.expose())
         );
+        assert_eq!(std::fs::read(home.claude_dir().join(".credentials.json")).unwrap(), oauth);
         drop(home);
-        // Start-up removes the key and keeps the token.
-        driver.prepare().unwrap();
+        let exported = driver.export_model_keys().await.unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].provider, "anthropic");
+        assert_eq!(exported[0].value.expose(), key);
+        assert!(!serde_json::to_string(&exported).unwrap().contains("subscription"));
+        assert!(!serde_json::to_string(&exported).unwrap().contains(token.expose()));
+        // Confirmed encrypted migration removes only the legacy API copy.
+        driver.apply_model_keys(exported.clone(), "subscription").await.unwrap();
         let after = std::fs::read_to_string(&secrets).unwrap();
         assert!(!after.contains("ANTHROPIC_API_KEY"), "{after}");
         assert!(!after.contains(key));
         assert!(after.contains(token.expose()));
-        assert!(!driver.secrets().iter().any(|secret| secret == key));
-        // A file holding nothing else is removed; a second start-up is
-        // quiet.
-        write_private(&secrets, format!("ANTHROPIC_API_KEY={key}\n").as_bytes()).unwrap();
-        driver.prepare().unwrap();
-        assert!(!secrets.exists());
-        driver.prepare().unwrap();
-        // The container's environment is not passed on either: the only
-        // variable taken from it is the setup token's.
+        assert_eq!(std::fs::read(driver.claude_credentials()).unwrap(), oauth);
+        assert!(!driver.claude_uses_api_key());
+        assert!(!driver.stored_vars().iter().any(|(name,_)|name==CLAUDE_LEFTOVER_KEY_VAR));
         assert_eq!(
             driver.passthrough_vars(),
             vec![CLAUDE_TOKEN_VAR.to_string()]
         );
+        driver.apply_model_keys(exported, "api_key").await.unwrap();
+        assert!(driver.claude_uses_api_key());
+        assert!(driver.passthrough_vars().is_empty());
         let home = driver
             .home_for(HomePurpose::Terminal { cli: true })
             .unwrap();
-        let terminal = envs(
+        let terminal = env_of(
             &driver
                 .terminal_command(TerminalMode::Cli, None, None, Path::new("/bin/sh"), &home)
                 .unwrap(),
         );
-        let run = envs(&driver.run_command(Path::new("/bin/true"), &[], &dir, &home));
-        assert!(!terminal.contains_key("ANTHROPIC_API_KEY"));
-        assert!(!run.contains_key("ANTHROPIC_API_KEY"));
+        let run = env_of(&driver.run_command(Path::new("/bin/true"), &[], &dir, &home));
+        for env in [&terminal, &run] {
+            assert_eq!(env.get("ANTHROPIC_API_KEY").map(String::as_str), Some(key));
+            assert!(!env.contains_key(CLAUDE_TOKEN_VAR));
+        }
+        assert!(!home.claude_dir().join(".credentials.json").exists());
         let settings = std::fs::read_to_string(home.claude_dir().join("settings.json")).unwrap();
         assert!(!settings.contains("apiKeyHelper"), "{settings}");
+        assert!(!settings.contains(key));
+        assert!(!std::fs::read_to_string(&secrets).unwrap().contains(key));
+        assert!(driver.export_model_keys().await.unwrap().is_empty());
         drop(home);
+        // Switching back keeps the original OAuth credential intact.
+        driver.apply_model_keys(Vec::new(), "subscription").await.unwrap();
+        let home = driver.home().unwrap();
+        assert_eq!(std::fs::read(home.claude_dir().join(".credentials.json")).unwrap(), oauth);
+        assert!(!env_of(&driver.command_for(Path::new("/bin/true"), &[], &home)).contains_key("ANTHROPIC_API_KEY"));
+        drop(home);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn codex_migrates_api_fields_without_exporting_or_replacing_oauth() {
+        let dir = temp("codex-managed-key");
+        let driver = fresh(&dir, Kind::Codex, "#!/bin/sh\n");
+        let key = "unit-codex-api-credential";
+        let oauth = serde_json::json!({"tokens":{"access_token":"unit-codex-access-token","refresh_token":"unit-codex-refresh-token","account_id":"unit-account"}}); // lore:allow-secret (fake test values)
+        let mut legacy = oauth.clone();
+        legacy["OPENAI_API_KEY"] = key.into();
+        write_private(&driver.codex_auth(), legacy.to_string().as_bytes()).unwrap();
+        let exported = driver.export_model_keys().await.unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].provider, "openai");
+        assert_eq!(exported[0].value.expose(), key);
+        let shown = serde_json::to_string(&exported).unwrap();
+        assert!(!shown.contains("access_token") && !shown.contains("refresh_token") && !shown.contains("unit-account"));
+        driver.apply_model_keys(exported, "subscription").await.unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(driver.codex_auth()).unwrap()).unwrap();
+        assert_eq!(stored, oauth);
+        let home = driver.home().unwrap();
+        let active: serde_json::Value = serde_json::from_slice(&std::fs::read(home.codex_home().join("auth.json")).unwrap()).unwrap();
+        assert_eq!(active, serde_json::json!({"OPENAI_API_KEY":key}));
+        drop(home);
+        driver.apply_model_keys(Vec::new(), "subscription").await.unwrap();
+        assert!(driver.passthrough_vars().is_empty());
+        let home = driver.home().unwrap();
+        let active: serde_json::Value = serde_json::from_slice(&std::fs::read(home.codex_home().join("auth.json")).unwrap()).unwrap();
+        assert_eq!(active, oauth);
+        drop(home);
+        let refused = driver.set_credential(CredentialKind::AuthJson, &Secret::new(legacy.to_string())).await.unwrap_err().to_string();
+        assert!(refused.contains("API Keys"), "{refused}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4249,6 +4311,58 @@ esac
                 ))
             })
             .collect()
+    }
+
+    /// Selected API keys stay in runner memory. Model enumeration gets
+    /// placeholders, and an explicit disconnect disables legacy sources.
+    #[tokio::test]
+    async fn managed_opencode_keys_never_restore_legacy_credentials() {
+        let dir = temp("oc-managed-keys");
+        let driver = opencode(&dir, "deepseek", "#!/bin/sh\n");
+        let key = "unit-deepseek-managed-credential";
+        store_key(&driver, "deepseek", key).await;
+        let keys = driver.export_model_keys().await.unwrap();
+        driver.apply_model_keys(keys, "subscription").await.unwrap();
+        assert!(!std::fs::read_to_string(driver.secrets_file()).unwrap().contains(key));
+        let metadata = driver.provider_keys();
+        assert!(metadata.iter().find(|item|item.provider=="deepseek").unwrap().stored);
+        assert!(metadata.iter().all(|item|!item.from_env && item.saved.is_none()));
+        let mut home = driver.home().unwrap();
+        let active = env_of(&driver.command_for(Path::new("/bin/true"), &[], &home));
+        assert_eq!(active.get("DEEPSEEK_API_KEY").map(String::as_str), Some(key));
+        home.placeholders = true;
+        let listing = env_of(&driver.command_for(Path::new("/bin/true"), &OPENCODE_MODELS_ARGS, &home));
+        assert_eq!(listing.get("DEEPSEEK_API_KEY").map(String::as_str), Some(LIST_PLACEHOLDER));
+        assert!(!listing.values().any(|value|value==key));
+        drop(home);
+        driver.apply_model_keys(Vec::new(), "subscription").await.unwrap();
+        // Even a later legacy write cannot reactivate a disconnected key.
+        write_private(&driver.secrets_file(), format!("DEEPSEEK_API_KEY={key}\n").as_bytes()).unwrap();
+        assert!(driver.stored_vars().is_empty());
+        assert!(driver.keyed_providers().is_empty());
+        assert!(driver.passthrough_vars().is_empty());
+        assert!(driver.provider_keys().iter().all(|item|!item.stored && !item.from_env));
+        assert!(driver.export_model_keys().await.unwrap().is_empty());
+        assert!(driver.set_credential_for(CredentialKind::ApiKey,&Secret::new(key),Some("deepseek")).await.is_err());
+        assert!(driver.remove_credential("deepseek").await.is_err());
+        let home = driver.home().unwrap();
+        assert!(!env_of(&driver.command_for(Path::new("/bin/true"), &[], &home)).contains_key("DEEPSEEK_API_KEY"));
+        drop(home);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_unsupported_legacy_provider_is_preserved_but_not_activated() {
+        let dir = temp("oc-custom-key");
+        let driver = opencode(&dir, "custom", "#!/bin/sh\n");
+        let key = "unit-custom-provider-credential";
+        write_private(&driver.secrets_file(), format!("CUSTOM_API_KEY={key}\n").as_bytes()).unwrap();
+        assert!(!driver.export_model_keys().await.unwrap().iter().any(|item|item.provider=="custom"));
+        driver.apply_model_keys(Vec::new(), "subscription").await.unwrap();
+        assert!(std::fs::read_to_string(driver.secrets_file()).unwrap().contains(key));
+        assert!(driver.stored_vars().is_empty());
+        assert!(driver.keyed_providers().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Each provider's key is stored and removed on its own, never shown,
@@ -4747,8 +4861,8 @@ esac
     /// separate agent user: a terminal's home is prepared without writing
     /// into the home after it was handed over: the MCP configuration lands
     /// beside it, readable by the agent user, and Claude's settings are in
-    /// it before the hand-over; a leftover Anthropic API key is removed
-    /// from the volume at start-up; opencode's keys are stored and removed
+    /// it before the hand-over; a legacy Anthropic API key is retained
+    /// for migration without activating it; opencode's keys are stored and removed
     /// per provider, a provider check runs, and its configuration (only
     /// the providers with a key, the model) is in its home before the
     /// hand-over. Runs' homes work too.
@@ -4788,7 +4902,7 @@ esac
             );
             driver.prepare().unwrap();
             if kind == Kind::Claude {
-                // An API key an earlier runner stored: removed at start-up.
+                // An API key an earlier runner stored: migration retains it.
                 write_private(
                     &base.join("state/secrets.env"),
                     b"ANTHROPIC_API_KEY=sk-ant-api03-test-key-0123456789abcdef\nCLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-a-pasted-setup-token-0000\n", // lore:allow-secret (fake test values)
@@ -4904,7 +5018,7 @@ esac
                     let settings = home.claude_dir().join("settings.json");
                     assert_eq!(std::fs::metadata(&settings).unwrap().uid(), user.uid);
                     let secrets = std::fs::read_to_string(base.join("state/secrets.env")).unwrap();
-                    assert!(!secrets.contains("ANTHROPIC_API_KEY"), "{secrets}");
+                    assert!(secrets.contains("ANTHROPIC_API_KEY"), "{secrets}");
                     assert!(secrets.contains("CLAUDE_CODE_OAUTH_TOKEN"));
                     assert!(
                         command

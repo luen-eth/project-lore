@@ -15,6 +15,7 @@
 //! lore behaves as it did before built-in agents existed.
 
 mod replay;
+mod modelkeys;
 
 use std::{
     collections::HashMap,
@@ -572,6 +573,7 @@ pub fn kind_and_avatar(name: &str) -> (&'static str, &'static str) {
 /// Why a command did not get an answer.
 #[derive(Debug)]
 pub enum HubError {
+    ModelKeysPending,
     /// The agent's runner is not connected.
     NotConnected,
     /// The runner did not answer in time.
@@ -588,6 +590,7 @@ pub enum HubError {
 impl std::fmt::Display for HubError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            HubError::ModelKeysPending => "the selected API keys are being synchronized; wait for the current activity to finish and retry",
             HubError::NotConnected => {
                 "the agent's container is not connected to lore; start it \
                  (docker compose -f docker-compose.agents.yml up -d) and check its log"
@@ -869,6 +872,7 @@ struct Link {
     kind: Kind,
     provider: String,
     address: Option<std::net::IpAddr>,
+    gateway_tasks: bool,
 }
 
 /// The prefix of a terminal's lore token: 32 random bytes as 64 hex
@@ -938,6 +942,9 @@ pub enum HubEvent {
 
 /// Every built-in agent's runner link.
 pub struct Hub {
+    model_vault: Option<crate::vault::VaultKey>,
+    model_ready: Mutex<HashMap<String, String>>,
+    model_sync: tokio::sync::Mutex<()>,
     db: Db,
     tokens: Vec<RunnerToken>,
     /// Where each CLI signs in (`LORE_SIGN_IN_HOSTS_*` or the built-in
@@ -988,6 +995,9 @@ impl Hub {
             .collect();
         Self {
             db,
+            model_vault: None,
+            model_ready: Mutex::default(),
+            model_sync: tokio::sync::Mutex::new(()),
             tokens,
             sign_in_hosts,
             inner: Mutex::default(),
@@ -1068,6 +1078,10 @@ impl Hub {
 
     /// Sends a command that has no answer (a run's start or stop).
     pub async fn send(&self, agent: &str, command: ToRunner) -> Result<(), HubError> {
+        if matches!(&command, ToRunner::RunStart { .. } | ToRunner::TerminalOpen { .. })
+            && !self.model_keys_ready(agent) {
+            return Err(HubError::ModelKeysPending);
+        }
         let tx = {
             let inner = self.inner();
             let Some(link) = inner.links.get(agent) else {
@@ -1101,6 +1115,12 @@ impl Hub {
             .links
             .get(name)
             .map(|link| (link.kind, link.provider.clone()))
+    }
+
+    /// Only a current, matching-protocol runner can declare the isolated
+    /// Gateway mode. Credential/account readiness is checked separately.
+    pub fn gateway_tasks_supported(&self, name: &str) -> bool {
+        self.inner().links.get(name).is_some_and(|link| link.kind == Kind::Claude && link.gateway_tasks)
     }
 
     pub fn login_state(&self, name: &str) -> Option<LoginState> {
@@ -1173,18 +1193,26 @@ impl Hub {
             inner.pending.insert(id, (agent.to_string(), answer_tx));
             tx
         };
-        if tx.send(make(id)).await.is_err() {
+        let command = make(id);
+        let changes_account = matches!(&command,
+            ToRunner::LoginStart { .. } | ToRunner::SetCredential { .. }
+            | ToRunner::RemoveCredential { .. } | ToRunner::Logout { .. }
+            | ToRunner::ApplyModelKeys { .. });
+        if changes_account { self.limits.invalidate(agent); }
+        if tx.send(command).await.is_err() {
             self.inner().pending.remove(&id);
             return Err(HubError::Closed);
         }
-        match tokio::time::timeout(wait, answer_rx).await {
+        let result = match tokio::time::timeout(wait, answer_rx).await {
             Ok(Ok(answer)) => Ok(answer),
             Ok(Err(_)) => Err(HubError::Closed),
             Err(_) => {
                 self.inner().pending.remove(&id);
                 Err(HubError::Timeout)
             }
-        }
+        };
+        if changes_account { self.limits.invalidate(agent); }
+        result
     }
 
     /// Starts the watch over the terminal sessions once: every
@@ -1387,6 +1415,7 @@ impl Hub {
         self: &Arc<Self>,
         request: AttachRequest,
     ) -> Result<Attached, HubError> {
+        if !self.model_keys_ready(&request.agent) {return Err(HubError::ModelKeysPending);}
         self.watch_terminals();
         let AttachRequest {
             agent,
@@ -1820,6 +1849,7 @@ impl Hub {
                 kind: Kind::Opencode,
                 provider: "deepseek".into(),
                 address: Some(address),
+                gateway_tasks: false,
             },
         );
         inner.terminals.insert(
@@ -2119,6 +2149,7 @@ impl Hub {
                 ok,
                 message: said,
             } => {
+                self.limits.invalidate(agent);
                 if let Some(login) = self.inner().logins.get_mut(agent)
                     && login.id == *id
                 {
@@ -2267,7 +2298,7 @@ impl Hub {
         .ok()
         .flatten();
         let refuse = |reason: String| ToRunner::Refused { reason };
-        let (kind, provider, runner_version, cli_version) = match hello {
+        let (kind, provider, runner_version, cli_version, gateway_tasks) = match hello {
             Some(FromRunner::Hello {
                 protocol: version,
                 agent: named,
@@ -2275,6 +2306,7 @@ impl Hub {
                 provider,
                 runner_version,
                 cli_version,
+                gateway_tasks,
             }) => {
                 if version != PROTOCOL_VERSION {
                     let reason = format!(
@@ -2319,7 +2351,7 @@ impl Hub {
                         .await;
                     return;
                 }
-                (kind, token.provider.clone(), runner_version, cli_version)
+                (kind, token.provider.clone(), runner_version, cli_version, gateway_tasks)
             }
             _ => {
                 tracing::warn!(%agent, "a runner connected without a hello");
@@ -2364,6 +2396,7 @@ impl Hub {
                     kind,
                     provider: provider.clone(),
                     address: address.parse().ok().map(plain_ip),
+                    gateway_tasks,
                 },
             );
             ended
@@ -2389,6 +2422,7 @@ impl Hub {
             .await
             .is_ok()
         {
+            self.start_model_key_sync(agent.clone(), generation);
             self.pump(&agent, &mut socket, &mut rx).await;
         }
         let (current, ended) = {
@@ -2399,6 +2433,7 @@ impl Hub {
                 .is_some_and(|link| link.generation == generation);
             let mut ended = Vec::new();
             if current {
+                self.model_ready.lock().unwrap_or_else(|e|e.into_inner()).remove(&agent);
                 inner.links.remove(&agent);
                 inner.resources.remove(&agent);
                 // Its terminal sessions died with the runner's session.
@@ -3247,6 +3282,7 @@ esac
             provider: "anthropic".into(),
             runner_version: "9".into(),
             cli_version: None,
+            gateway_tasks: false,
         };
         socket
             .send(tungstenite::Message::text(protocol::encode(&hello)))
@@ -3294,6 +3330,7 @@ esac
                     kind: Kind::Claude,
                     provider: "anthropic".into(),
                     address: Some("127.0.0.1".parse().unwrap()),
+                    gateway_tasks: false,
                 },
             );
             inner.terminals.insert(
@@ -4661,6 +4698,7 @@ esac
                 kind: Kind::Claude,
                 provider: "anthropic".into(),
                 address: Some("127.0.0.1".parse().unwrap()),
+                gateway_tasks: false,
             },
         );
         rx

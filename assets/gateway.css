@@ -68,3 +68,8 @@
   #gateway-content .gateway-map-toolbar { align-items: flex-start; }
   #gateway-content .gateway-map-card summary { min-height: 44px; }
 }
+#gateway-content .gateway-operation { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+#gateway-content .gateway-operation summary { cursor: pointer; line-height: 1.5; padding: 4px; }
+#gateway-content .gateway-result { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border-radius: 10px; background: var(--bg); font: 12px/1.5 var(--mono); max-height: 420px; overflow: auto; }
+#gateway-content [data-cap-custom][hidden] { display: none; }
+#gateway-content label[hidden] { display: none; }

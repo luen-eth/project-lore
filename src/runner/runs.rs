@@ -163,6 +163,12 @@ impl Runs {
         };
         let refusal = if !valid_run_id(&run_id) || !valid_run_id(&dir_name) {
             Some("failed: the run id is not a plain name".to_string())
+        } else if spec.kind == RunKind::Gateway && (self.driver.kind() != Kind::Claude
+            || !self.driver.is_fresh() || !self.driver.claude_uses_api_key()
+            || self.driver.managed_api_key("anthropic").is_none()
+            || !spec.clone_url.is_empty() || spec.resume.is_some()
+            || spec.workdir.as_ref().is_some_and(|name| name != &run_id)) {
+            Some("failed: isolated Gateway tasks require a fresh Claude API-mode runner, no checkout and no resumed session".into())
         } else if let Err(why) = &model {
             Some(format!("failed: {why}"))
         } else if !self.active().is_empty() {
@@ -410,6 +416,12 @@ impl Run {
         &mut self,
         stop: &mut watch::Receiver<Option<String>>,
     ) -> Result<(Ended, bool, Option<String>)> {
+        if self.spec.kind == RunKind::Gateway {
+            let version = self.driver.version().await.unwrap_or_default();
+            if !gateway_cli_supported(self.driver.kind(), &version) {
+                bail!("isolated Gateway tasks require Claude Code 2.1.328 or newer");
+            }
+        }
         let _ = sandbox::remove_tree(&self.dir);
         // The run's directory is the runner's: the agent user reaches the
         // checkout in it, and cannot add anything next to it.
@@ -518,7 +530,7 @@ impl Run {
 
         // A conversation pushes nothing (lore refuses it), so there is
         // nothing to look at.
-        if self.spec.kind == RunKind::Chat {
+        if matches!(self.spec.kind, RunKind::Chat | RunKind::Gateway) {
             return Ok((ended, false, None));
         }
         // Did the default branch move? Asked through lore, with the token,
@@ -596,6 +608,7 @@ impl Run {
         // only, for reading the usage limits (`limits::remember_run_sign_in`).
         if self.driver.kind() == Kind::Claude {
             let _ = sandbox::reclaim(home.path());
+            super::limits::remember_claude_statusline(home.path());
             super::limits::remember_run_sign_in(&home.claude_dir().join(".credentials.json"));
         }
         if self.spec.kind == RunKind::Chat
@@ -754,7 +767,8 @@ impl Run {
             repo,
             conf,
             &Turn {
-                chat: self.spec.kind == RunKind::Chat,
+                chat: matches!(self.spec.kind, RunKind::Chat | RunKind::Gateway),
+                gateway: self.spec.kind == RunKind::Gateway,
                 resume,
             },
         )?;
@@ -982,8 +996,24 @@ type Env = Vec<(String, String)>;
 pub struct Turn<'a> {
     /// A conversation (`ask`): it may run outside a git checkout.
     pub chat: bool,
+    /// A Gateway run has no native tools or inherited configuration.
+    pub gateway: bool,
     /// The CLI session to resume, for a follow-up question.
     pub resume: Option<&'a str>,
+}
+
+/// The CLI version pinned in the agent image supports the documented bare
+/// and restricted modes. Unknown/older versions fail closed. No other CLI
+/// currently has a reviewed complete native-tool restriction here.
+pub fn gateway_cli_supported(kind: Kind, version: &str) -> bool {
+    if kind != Kind::Claude { return false; }
+    let Some(version) = version.split_whitespace().next() else { return false; };
+    let parts: Vec<_> = version.split('.').collect();
+    if parts.len() != 3 { return false; }
+    let Some(version) = parts.iter().map(|v| v.parse::<u32>().ok()).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    version.as_slice() >= [2, 1, 328].as_slice()
 }
 
 /// A CLI session id as lore passes it on: letters, digits, `-`, `_`
@@ -1116,6 +1146,9 @@ pub fn cli_arguments(
     conf: &Path,
     turn: &Turn<'_>,
 ) -> Result<(Vec<String>, Env)> {
+    if turn.gateway && (kind != Kind::Claude || turn.resume.is_some()) {
+        bail!("this CLI or resumed session is not supported for isolated Gateway tasks");
+    }
     let mut args: Vec<String> = Vec::new();
     let mut env: Vec<(String, String)> = Vec::new();
     match kind {
@@ -1128,11 +1161,19 @@ pub fn cli_arguments(
                 "--verbose".into(),
                 "--max-turns".into(),
                 CLAUDE_MAX_TURNS.to_string(),
-                "--permission-mode".into(),
-                "bypassPermissions".into(),
-                "--setting-sources".into(),
-                "user".into(),
             ]);
+            if turn.gateway {
+                // Official Claude Code headless/CLI reference: --bare does
+                // not read OAuth credentials; API mode is checked before
+                // this command is built. --tools "" disables all native
+                // tools (apart from the inert EndConversation marker).
+                args.extend(serde_json::from_str::<Vec<String>>(include_str!(
+                    "../../assets/gateway-claude-args.json"
+                ))?);
+            } else {
+                args.extend(["--permission-mode".into(), "bypassPermissions".into(),
+                    "--setting-sources".into(), "user".into()]);
+            }
             args.extend(mcp);
             if let Some(model) = model {
                 args.extend(["--model".into(), model.into()]);
@@ -1816,6 +1857,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gateway_commands_fail_closed_and_disable_all_native_tools() {
+        let dir = crate::testdir::temp(format!("lore-gateway-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let turn = Turn { chat: true, gateway: true, resume: None };
+        let command = |kind, turn: &Turn<'_>| cli_arguments(kind, "anthropic", None,
+            "approved remote request", "http://lore:8081/mcp", "run-1",
+            Path::new("/work/run-1/chat"), &dir, turn);
+        let (args, _) = command(Kind::Claude, &turn).unwrap();
+        assert!(args.windows(2).any(|p| p[0] == "--tools" && p[1].is_empty()));
+        assert!(args.windows(2).any(|p| p[0] == "--setting-sources" && p[1].is_empty()));
+        for flag in ["--bare", "--restricted", "--disable-slash-commands", "--strict-mcp-config"] {
+            assert!(args.iter().any(|arg| arg == flag), "{flag}");
+        }
+        assert!(!args.iter().any(|arg| arg == "bypassPermissions" || arg == "--resume"));
+        for kind in [Kind::Codex, Kind::Gemini, Kind::Opencode] {
+            assert!(command(kind, &turn).is_err());
+            assert!(!gateway_cli_supported(kind, "9.9.9"));
+        }
+        let resumed = Turn { resume: Some("old-session"), ..turn };
+        assert!(command(Kind::Claude, &resumed).is_err());
+        assert!(!gateway_cli_supported(Kind::Claude, ""));
+        assert!(!gateway_cli_supported(Kind::Claude, "2.1.327 (Claude Code)"));
+        assert!(gateway_cli_supported(Kind::Claude, "2.1.328 (Claude Code)"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn each_cli_s_documented_events_are_read() {
         let claude = parse_event(
             Kind::Claude,
@@ -2194,6 +2262,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let turn = Turn {
             chat: true,
+            gateway: false,
             resume: Some("sess-42"),
         };
         let run = |kind| {
@@ -2239,6 +2308,7 @@ mod tests {
             &dir,
             &Turn {
                 chat: true,
+                gateway: false,
                 resume: None,
             },
         )

@@ -122,3 +122,17 @@ test("an incompatible page response reports an error instead of a successful sav
   await controller.load("/admin/gateway");
   assert.deepEqual(errors, ["Reload Lore and try again."]);
 });
+
+const { operationFields } = require("../assets/gateway.js");
+test("switching typed operations excludes stale fields and never accepts raw API paths", () => {
+  assert.deepEqual(operationFields("github_write", "create_issue"), ["title", "body"]);
+  assert.deepEqual(operationFields("github_write", "put_file"), ["path", "content", "message", "sha"]);
+  assert.deepEqual(operationFields("cloudflare_dns_write", "delete"), ["record_id"]);
+  assert.deepEqual(operationFields("github_read", "file"), ["path"]);
+  assert.deepEqual(operationFields("github_read", "info"), []);
+  assert.deepEqual(operationFields("task_start", ""), ["message"]);
+  assert.deepEqual(operationFields("unrecognized", "arbitrary"), []);
+  for (const cap of ["github_write", "dokploy_deploy", "cloudflare_dns_write"]) {
+    assert.deepEqual(operationFields(cap, "raw_api"), []);
+  }
+});

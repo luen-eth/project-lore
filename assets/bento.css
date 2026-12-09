@@ -481,6 +481,11 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 .ai-chip-pct { color: var(--level); font-weight: 650; font-variant-numeric: tabular-nums; min-width: 30px; }
 .ai-extra-chip { font-size: 12px; font-variant-numeric: tabular-nums; }
 .ai-note { margin: 0; font-style: italic; overflow-wrap: anywhere; }
+.ai-category { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; flex-basis: 100%; min-width: 0; }
+.ai-category-label { color: var(--muted); font-size: 11px; font-weight: 650; min-width: 100px; }
+.ai-observed { flex-basis: 100%; font-size: 11px; overflow-wrap: anywhere; }
+.ai-reset { font-size: 11px; white-space: normal; }
+.ai-chip { flex-wrap: wrap; }
 @media (max-width: 760px) {
   .ai-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .ai-strip .ai-strip-refresh { min-height: 36px; }

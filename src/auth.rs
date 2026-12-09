@@ -862,7 +862,12 @@ impl McpAuth {
             let mut scope: RunScope = serde_json::from_str(&scope)?;
             // A scope an older build stored carries the old, wider rights:
             // its token is no longer accepted.
-            if scope.version < crate::runscope::SCOPE_VERSION {
+            if scope.version != crate::runscope::SCOPE_VERSION {
+                return Ok(None);
+            }
+            if let Some(binding) = &scope.gateway
+                && binding.check_agent(&db, &agent).is_err()
+            {
                 return Ok(None);
             }
             // The row is the authority on whose run it is.
