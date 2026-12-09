@@ -116,7 +116,12 @@ services:
   # most 64 tunnels per agent, closed after 15 idle minutes or 3 hours.
   egress:
     image: project-lore:latest
-    build: .
+    build:
+      context: .
+      target: ${LORE_BUILD_MODE:-source}
+      args:
+        LORE_RELEASE_TAG: ${LORE_RELEASE_TAG:-}
+        LORE_RELEASE_SHA256: ${LORE_RELEASE_SHA256:-}
     restart: unless-stopped
     command: ["proxy"]
     environment:

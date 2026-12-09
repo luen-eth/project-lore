@@ -28,7 +28,12 @@
 
 services:
   lore:
-    build: .
+    build:
+      context: .
+      target: ${LORE_BUILD_MODE:-source}
+      args:
+        LORE_RELEASE_TAG: ${LORE_RELEASE_TAG:-}
+        LORE_RELEASE_SHA256: ${LORE_RELEASE_SHA256:-}
     image: project-lore:latest
     restart: unless-stopped
     env_file: .env

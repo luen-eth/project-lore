@@ -2137,6 +2137,50 @@ Search uses keywords until the model is ready.
 For real use, put it behind a reverse proxy that terminates TLS. The admin session
 cookie is marked `Secure`, so the admin view needs HTTPS (or `localhost`).
 
+### Deploying prebuilt binaries
+
+Set these build inputs in the Compose environment or the Dokploy Compose
+environment. Use the release asset published for the deployment server's
+architecture.
+
+```dotenv
+LORE_BUILD_MODE=release
+LORE_RELEASE_TAG=build-<commit>
+LORE_RELEASE_SHA256=<64-character archive SHA-256>
+```
+
+Use the archive digest from your verified local build or the release's
+trusted digest. The release target downloads `project-lore-linux-<arch>.tar.gz`
+from GitHub Releases and verifies the configured SHA-256 before extracting
+`lore` and `lore-whatsapp`. This target builds the runtime image without
+running Cargo or Go. In the agents Compose stack, both Lore and its
+egress proxy use the selected artifact. The agent and browser images have
+their own build definitions. Use `LORE_BUILD_MODE=source` for a source
+build, including when a release is unavailable for the target architecture.
+
+#### Build and publish from a local machine
+
+Use a local Docker Engine with Buildx, the GitHub CLI, GNU tar and
+`sha256sum`. In a clean checkout of a commit already pushed to GitHub, run:
+
+```sh
+release_dir=$(mktemp -d)
+./scripts/build-local-release.sh "$release_dir" amd64
+(cd "$release_dir" && sha256sum --check --strict project-lore-linux-amd64.tar.gz.sha256)
+
+tag="build-$(git rev-parse --short=12 HEAD)"
+gh release create "$tag" --target "$(git rev-parse HEAD)" --prerelease \
+  --title "Project Lore $tag" --notes "Local Linux amd64 build from this commit." \
+  "$release_dir/project-lore-linux-amd64.tar.gz" \
+  "$release_dir/project-lore-linux-amd64.tar.gz.sha256"
+```
+
+The script builds the committed tree with the pinned container toolchains.
+Use `arm64` as the script argument and in the asset names when publishing an
+ARM64 build. Give each commit its own tag. You can use a new version tag
+for a regular release. Verify the checksum after downloading the published
+asset, and record the tag and digest together when deploying or rolling back.
+
 ## Connecting agents
 
 Replace the URL with your own and use the token you assigned to that agent.
