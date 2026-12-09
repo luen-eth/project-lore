@@ -35,6 +35,11 @@ x-lore-image: &lore-image
       LORE_RELEASE_TAG: ${LORE_RELEASE_TAG:-}
       LORE_RELEASE_SHA256: ${LORE_RELEASE_SHA256:-}
 
+x-runner-build: &runner-build
+  context: .
+  additional_contexts:
+    lore-runtime: service:lore
+
 x-agent: &agent
   restart: unless-stopped
   entrypoint: ["lore-runner-auth", "runner"]
@@ -210,7 +215,7 @@ services:
   agent-claude:
     <<: *agent
     build:
-      context: .
+      <<: *runner-build
       dockerfile: Dockerfile.agent
       args:
         AGENT: claude
@@ -228,7 +233,7 @@ services:
   agent-codex:
     <<: *agent
     build:
-      context: .
+      <<: *runner-build
       dockerfile: Dockerfile.agent
       args:
         AGENT: codex
@@ -249,7 +254,7 @@ services:
   agent-deepseek:
     <<: *agent
     build:
-      context: .
+      <<: *runner-build
       dockerfile: Dockerfile.agent
       args:
         AGENT: deepseek
@@ -281,7 +286,7 @@ services:
   agent-opencode:
     <<: *agent
     build:
-      context: .
+      <<: *runner-build
       dockerfile: Dockerfile.agent
       args:
         AGENT: deepseek
@@ -309,7 +314,7 @@ services:
   agent-gemini:
     <<: *agent
     build:
-      context: .
+      <<: *runner-build
       dockerfile: Dockerfile.agent
       args:
         AGENT: gemini
@@ -333,7 +338,7 @@ services:
   # with a noexec /tmp, under memory and process caps.
   browser:
     build:
-      context: .
+      <<: *runner-build
       dockerfile: Dockerfile.browser
     image: project-lore-browser:latest
     restart: unless-stopped
