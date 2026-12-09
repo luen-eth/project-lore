@@ -14,6 +14,7 @@ mod events;
 mod filevault;
 mod gitproxy;
 mod leakscan;
+mod localnet;
 mod mail;
 mod mailsend;
 mod oauth;
@@ -22,6 +23,7 @@ mod packscan;
 mod runner;
 mod runscope;
 mod server;
+mod service_secrets;
 mod servers;
 mod shutdown;
 mod ssh;
@@ -103,7 +105,21 @@ async fn run() -> Result<()> {
     }
 
     let tokens = auth::load_tokens(&env_or("LORE_TOKEN", ""), &env_or("LORE_TOKENS", ""))?;
-    let runner_tokens = builtin::parse_runner_tokens(&env_or("LORE_RUNNER_TOKENS", ""))?;
+    let admin_credential = admin_password()?;
+    if tokens.is_empty() && admin_credential.is_none() {
+        bail!(
+            "set LORE_ADMIN_PASSWORD to enable the admin page and OAuth agent authorization; \
+             headless legacy installations may instead provide LORE_TOKEN or LORE_TOKENS"
+        );
+    }
+    let runner_tokens = builtin::parse_runner_tokens(&service_secrets::env_or_file(
+        "LORE_RUNNER_TOKENS",
+        "LORE_RUNNER_TOKENS_FILE",
+        service_secrets::MAX_RUNNER_MANIFEST_BYTES,
+    )?)?;
+    // Read a file-backed browser secret once, before constructing the guard,
+    // so the same value is used for authentication and response redaction.
+    let browser_config = browser::BrowserConfig::from_env()?;
     if let Some(shared) = runner_tokens
         .iter()
         .find(|runner| tokens.iter().any(|token| token.agent == runner.agent))
@@ -161,6 +177,7 @@ async fn run() -> Result<()> {
             .iter()
             .map(|token| token.secret().to_string())
             .chain(runner_tokens.iter().map(|token| token.secret().to_string()))
+            .chain(browser_config.token.iter().cloned())
             .chain(
                 [
                     "LORE_ADMIN_PASSWORD",
@@ -227,7 +244,7 @@ async fn run() -> Result<()> {
     // avatar and a note, or be disabled, before it first connects.
     db.register_token_agents(&tokens.iter().map(|t| t.agent.clone()).collect::<Vec<_>>())?;
     // Built-in agents: a registry row each, and the internal listener their
-    // runners dial in to. Nothing of it without LORE_RUNNER_TOKENS.
+    // runners dial in to. Nothing of it without configured runner credentials.
     let hub = if runner_tokens.is_empty() {
         None
     } else {
@@ -302,7 +319,7 @@ async fn run() -> Result<()> {
         .with_file_vault(file_vault.clone())
         .with_db_vault(db_vault.clone())
         .with_wallets(wallet_hub.clone());
-    let admin = match admin_password()? {
+    let admin = match admin_credential {
         Some(password) => {
             let viewer_password = viewer_password(&password)?;
             if viewer_password.is_some() {
@@ -407,6 +424,14 @@ async fn run() -> Result<()> {
             );
         }
         runner_listener = Some((listeners, hub.clone().router()));
+    }
+    // The browser network is also internal: include it in the public-port,
+    // forwarded-address, SSH, database and wallet exclusions from the start.
+    if let Some(browser_bind) = browser_config
+        .proxy_bind
+        .filter(|_| browser_config.token.is_some())
+    {
+        agent_addresses.push(browser_bind.ip());
     }
     // SSH never reaches the agent networks (nor the configured agent
     // subnets, when lore's environment names them).
@@ -525,13 +550,6 @@ async fn run() -> Result<()> {
     // The agent browser: its proxy listens on lore's address on the
     // browser network, which the public listener closes like an agent
     // network's.
-    let browser_config = browser::BrowserConfig::from_env()?;
-    if let Some(bind) = browser_config
-        .proxy_bind
-        .filter(|_| browser_config.token.is_some())
-    {
-        agent_addresses.push(bind.ip());
-    }
     let browser = {
         let mut never = builtin::agent_networks(&agent_addresses);
         never.extend(
@@ -555,10 +573,10 @@ async fn run() -> Result<()> {
         );
         browser.start_background().await?;
         if browser.configured() {
-            tracing::info!(url = %browser.config().url, "agent browser enabled (LORE_BROWSER_TOKEN set)");
+            tracing::info!(url = %browser.config().url, "agent browser configured (shared credential available)");
         } else {
             tracing::info!(
-                "agent browser disabled: set LORE_BROWSER_TOKEN and run the browser service"
+                "agent browser disabled: configure its shared credential and run the browser service"
             );
         }
         browser

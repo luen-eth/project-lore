@@ -20,7 +20,8 @@
 //!   separated like `LORE_PROXY_ALLOW`. With any such entry, a client is
 //!   allowed only its own subnet's hosts, and a client in none of the
 //!   subnets is refused; without one, `LORE_PROXY_ALLOW` is every
-//!   client's.
+//!   client's. `@<local-network-alias> <hosts>` discovers the connected
+//!   subnet from this container's real interface instead of fixing a CIDR.
 
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -132,16 +133,39 @@ impl Policy {
     }
 
     /// Adds one network's allowlist, `<subnet> <hosts>` (the value of
-    /// `LORE_PROXY_ALLOW_<NAME>`).
+    /// `LORE_PROXY_ALLOW_<NAME>`), or `@<local-network-alias> <hosts>`.
     pub fn add_network(&mut self, name: &str, value: &str) -> Result<()> {
+        self.add_network_with(name, value, |alias| {
+            crate::localnet::resolve_local_ipv4(alias).map(|(_, subnet)| subnet)
+        })
+    }
+
+    fn add_network_with(
+        &mut self,
+        name: &str,
+        value: &str,
+        resolve: impl Fn(&str) -> Result<crate::auth::Cidr>,
+    ) -> Result<()> {
         let value = value.trim();
-        let (subnet, hosts) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
-        let Some(subnet) = crate::auth::Cidr::parse(subnet) else {
-            anyhow::bail!(
-                "LORE_PROXY_ALLOW_{}: \"{subnet}\" is not a subnet; write `<subnet> <hosts>`",
-                name.to_ascii_uppercase()
-            );
+        let (source, hosts) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
+        let subnet = if let Some(alias) = source.strip_prefix('@') {
+            crate::localnet::validate_alias(alias)?;
+            resolve(alias).with_context(|| format!("discovering {}'s egress network", name.to_ascii_lowercase()))?
+        } else {
+            crate::auth::Cidr::parse(source).with_context(|| format!(
+                "LORE_PROXY_ALLOW_{}: expected `<subnet> <hosts>` or `@<local-network-alias> <hosts>`",
+                name.to_ascii_uppercase(),
+            ))?
         };
+        if let Some(other) = self.networks.iter().find(|other| {
+            other.subnet.contains(subnet.net()) || subnet.contains(other.subnet.net())
+        }) {
+            anyhow::bail!(
+                "egress networks {} and {} overlap; each agent must have a separate source network",
+                other.name,
+                name.to_ascii_lowercase(),
+            );
+        }
         self.networks.push(SourceNet {
             name: name.to_ascii_lowercase(),
             subnet,
@@ -257,7 +281,7 @@ pub async fn main_from_env() -> Result<()> {
     for (name, value) in &networks {
         policy.add_network(name, value)?;
         let net = policy.networks.last().expect("just added");
-        tracing::info!(network = %net.name, subnet = %value.split_whitespace().next().unwrap_or(""),
+        tracing::info!(network = %net.name, subnet = %net.subnet,
             allow = %net.allow.join(","), "egress proxy network");
     }
     let listener = TcpListener::bind(bind)
@@ -562,6 +586,50 @@ mod tests {
                 .is_err()
         );
         assert!(policy.add_network("X", "").is_err());
+    }
+
+    #[test]
+    fn automatic_network_policies_use_only_the_discovered_source_range() {
+        let mut policy = Policy::parse("global.example", "443").unwrap();
+        policy.add_network_with(
+            "CLAUDE",
+            "@egress-claude api.anthropic.com",
+            |alias| {
+                assert_eq!(alias, "egress-claude");
+                Ok(crate::auth::Cidr::parse("192.0.2.32/28").unwrap())
+            },
+        ).unwrap();
+        let (name, hosts) = policy.for_client("192.0.2.40".parse().unwrap()).unwrap();
+        assert_eq!(name, "claude");
+        assert!(allowed(hosts, "api.anthropic.com"));
+        assert!(!allowed(hosts, "global.example"));
+        assert!(policy.for_client("192.0.2.50".parse().unwrap()).is_none());
+        assert!(policy.add_network_with("CODEX", "@egress-codex api.openai.com", |_| {
+            anyhow::bail!("network alias is not a local interface")
+        }).is_err());
+        assert_eq!(policy.networks.len(), 1);
+        assert!(policy.add_network("EMPTY", "@ api.openai.com").is_err());
+    }
+
+    #[test]
+    fn overlapping_manual_or_discovered_source_networks_are_rejected() {
+        let mut policy = Policy::parse("", "443").unwrap();
+        policy.add_network("ONE", "192.0.2.32/28 one.example").unwrap();
+        for value in [
+            "192.0.2.32/28 two.example",
+            "192.0.2.34/32 two.example",
+            "192.0.2.0/24 two.example",
+        ] {
+            assert!(policy.add_network("TWO", value).is_err(), "{value}");
+        }
+        assert!(policy.add_network_with("TWO", "@egress-two two.example", |_| {
+            Ok(crate::auth::Cidr::parse("192.0.2.32/28").unwrap())
+        }).is_err());
+        assert_eq!(policy.networks.len(), 1);
+        policy.add_network("THREE", "192.0.2.48/28 three.example").unwrap();
+        policy.add_network("V6", "2001:db8::/64 v6.example").unwrap();
+        assert!(policy.add_network("V6-OTHER", "2001:db8::8/128 other.example").is_err());
+        assert_eq!(policy.networks.len(), 3);
     }
 
     /// Over a real connection: a client outside the listed networks is

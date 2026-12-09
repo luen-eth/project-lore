@@ -247,22 +247,46 @@ pub fn parse_runner_tokens(value: &str) -> Result<Vec<RunnerToken>> {
 }
 
 /// `LORE_RUNNER_BIND`: one address, or several, comma separated (one per
-/// agent network, so the runner listener is on those networks only).
+/// agent network, so the runner listener is on those networks only). Docker
+/// aliases resolve to verified local IPv4 interfaces, never to a wildcard.
 pub fn parse_runner_binds(value: &str) -> Result<Vec<SocketAddr>> {
+    parse_runner_binds_with(value, |alias| {
+        crate::localnet::resolve_local_ipv4(alias).map(|(address, _)| address)
+    })
+}
+
+fn parse_runner_binds_with(
+    value: &str,
+    resolve: impl Fn(&str) -> Result<std::net::Ipv4Addr>,
+) -> Result<Vec<SocketAddr>> {
     let binds = value
         .split(',')
         .map(str::trim)
         .filter(|bind| !bind.is_empty())
         .map(|bind| {
-            bind.parse::<SocketAddr>().map_err(|_| {
-                anyhow::anyhow!(
-                    "LORE_RUNNER_BIND must be addresses like 172.30.1.2:8081, comma separated"
-                )
-            })
+            if let Ok(address) = bind.parse::<SocketAddr>() {
+                return Ok(address);
+            }
+            let (alias, port) = bind.rsplit_once(':').ok_or_else(|| {
+                anyhow::anyhow!("LORE_RUNNER_BIND must contain IP:port or network-alias:port entries")
+            })?;
+            crate::localnet::validate_alias(alias)?;
+            let port = port.parse::<u16>().map_err(|_| {
+                anyhow::anyhow!("LORE_RUNNER_BIND has an invalid port")
+            })?;
+            if port == 0 {
+                bail!("LORE_RUNNER_BIND aliases must name a nonzero port");
+            }
+            Ok(SocketAddr::new(std::net::IpAddr::V4(resolve(alias)?), port))
         })
         .collect::<Result<Vec<_>>>()?;
     if binds.is_empty() {
         bail!("LORE_RUNNER_BIND is empty");
+    }
+    for (index, address) in binds.iter().enumerate() {
+        if binds[..index].contains(address) {
+            bail!("LORE_RUNNER_BIND entries resolve to the same listener address");
+        }
     }
     Ok(binds)
 }
@@ -4932,14 +4956,9 @@ esac
         assert_eq!(kind_and_avatar("deepseek-builtin"), ("opencode", "wave"));
     }
 
-    /// docker-compose.agents.yml: the five agents' default blocks follow
-    /// one pattern (subnet `.N/28`, lore at `.N+2`, the others from
-    /// `.N+8/29`; the Gemini agent's after the browser's `.64/28`), no two
-    /// blocks overlap, lore's listener and network addresses use the same
-    /// defaults, the egress proxy reaches every agent network, each agent
-    /// takes its own secret (empty by default: idle), the opencode agents
-    /// get the exec tmpfs and share one image, and the Gemini agent has its
-    /// own image and no exec mount.
+    /// Docker allocates addresses, while distinct network aliases keep the
+    /// listeners and per-agent egress lists scoped to the separate internal
+    /// networks. Agent images and writable mounts remain unchanged.
     #[test]
     fn the_compose_file_s_agent_defaults_are_consistent() {
         let compose = include_str!("../docker-compose.agents.yml");
@@ -4948,40 +4967,27 @@ esac
             .find(|line| line.trim_start().starts_with("LORE_RUNNER_BIND:"))
             .unwrap();
         let blocks = [
-            ("CLAUDE", "agent-claude", 0),
-            ("CODEX", "agent-codex", 16),
-            ("DEEPSEEK", "agent-deepseek", 32),
-            ("OPENCODE", "agent-opencode", 48),
-            ("GEMINI", "agent-gemini", 80),
+            ("CLAUDE", "agent-claude"),
+            ("CODEX", "agent-codex"),
+            ("DEEPSEEK", "agent-deepseek"),
+            ("OPENCODE", "agent-opencode"),
+            ("GEMINI", "agent-gemini"),
         ];
-        // The browser's network holds .64/28.
-        assert!(compose.contains("subnet: ${LORE_BROWSER_SUBNET:-172.31.250.64/28}"));
-        let mut bases: Vec<usize> = blocks.iter().map(|(_, _, base)| *base).collect();
-        bases.push(64);
-        bases.sort_unstable();
-        bases.dedup();
-        assert_eq!(bases.len(), blocks.len() + 1, "two blocks overlap");
-        for (upper, service, base) in blocks {
-            let ip = format!("${{LORE_AGENT_IP_{upper}:-172.31.250.{}}}", base + 2);
-            assert!(bind.contains(&format!("{ip}:8081")), "{upper}: {bind}");
+        assert!(!compose.contains("ipv4_address:"));
+        assert!(!compose.contains("ipam:"));
+        let network_config = compose.split("\nnetworks:\n").nth(1).unwrap();
+        for (upper, service) in blocks {
+            let alias = format!("lore-runner-{}", upper.to_ascii_lowercase());
+            assert!(bind.contains(&format!("{alias}:8081")), "{upper}: {bind}");
+            assert!(network_config.contains(&format!("  {service}:\n    internal: true")));
+            // Each allowlist derives from the proxy's own alias on that network.
+            let policy_line = compose.lines().find(|line| {
+                line.trim_start().starts_with(&format!("LORE_PROXY_ALLOW_{upper}:"))
+            }).unwrap();
             assert!(
-                compose.contains(&format!("ipv4_address: {ip}")),
-                "{upper}: lore's address"
-            );
-            assert!(compose.contains(&format!(
-                "subnet: ${{LORE_AGENT_SUBNET_{upper}:-172.31.250.{base}/28}}"
-            )));
-            assert!(compose.contains(&format!(
-                "ip_range: ${{LORE_AGENT_RANGE_{upper}:-172.31.250.{}/29}}",
-                base + 8
-            )));
-            assert!(compose.contains(&format!(
-                "LORE_RUNNER_TOKEN: ${{LORE_RUNNER_TOKEN_{upper}:-}}"
-            )));
-            // The egress proxy's list for this network, from the same subnet.
-            assert!(
-                compose.contains(&format!(
-                    "LORE_PROXY_ALLOW_{upper}: ${{LORE_AGENT_SUBNET_{upper}:-172.31.250.{base}/28}} ${{LORE_PROXY_HOSTS_{upper}:-"
+                policy_line.contains(&format!(
+                    "@egress-{} ${{LORE_PROXY_HOSTS_{upper}:-",
+                    upper.to_ascii_lowercase(),
                 )),
                 "{upper}'s egress list"
             );
@@ -4998,11 +5004,13 @@ esac
                 "{service}'s volume"
             );
         }
+        assert!(network_config.contains("  browser:\n    internal: true"));
+        assert!(compose.contains("lore-browser"));
         // The egress proxy is on all five agent networks.
         let egress = &compose[compose.find("  egress:\n").unwrap()..];
         let egress = &egress[..egress.find("\n\n").unwrap()];
-        for (_, service, _) in blocks {
-            assert!(egress.contains(&format!("- {service}")), "{service}");
+        for (_, service) in blocks {
+            assert!(egress.contains(&format!("      {service}:")), "{service}");
         }
         // The OpenCode agent: its name and provider, the exec mount, and
         // the DeepSeek agent's image.
@@ -5176,8 +5184,37 @@ esac
                 .len(),
             2
         );
-        assert!(parse_runner_binds("lore:8081").is_err());
+        assert!(parse_runner_binds("bad alias:8081").is_err());
         assert!(parse_runner_binds(" ").is_err());
+    }
+
+    #[test]
+    fn runner_aliases_use_validated_local_addresses_and_fail_closed() {
+        let resolve = |alias: &str| -> Result<std::net::Ipv4Addr> {
+            match alias {
+                "lore-runner-claude" => Ok("192.0.2.34".parse().unwrap()),
+                "lore-runner-codex" => Ok("192.0.2.50".parse().unwrap()),
+                _ => bail!("not a verified local alias"),
+            }
+        };
+        let binds = parse_runner_binds_with(
+            "lore-runner-claude:8081, lore-runner-codex:8081, [::1]:9090",
+            resolve,
+        ).unwrap();
+        assert_eq!(binds, [
+            "192.0.2.34:8081".parse().unwrap(),
+            "192.0.2.50:8081".parse().unwrap(),
+            "[::1]:9090".parse().unwrap(),
+        ]);
+        for value in [
+            "not-local:8081",
+            "lore-runner-claude:0",
+            "lore-runner-claude:65536",
+            "lore-runner-claude:8081,lore-runner-claude:8081",
+            "lore-runner-claude:8081,192.0.2.34:8081",
+        ] {
+            assert!(parse_runner_binds_with(value, resolve).is_err(), "{value}");
+        }
     }
 
     /// A runner whose hello claims another CLI than the agent's is refused.

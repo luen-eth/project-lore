@@ -4,8 +4,8 @@
 #
 # The built-in coding agents live in docker-compose.agents.yml, a complete
 # file of its own that takes lore from this one (`extends`) and adds the
-# egress proxy, the four agents, their networks and lore's attachments to
-# them. Nothing of the agents (no network, no fixed subnet, no runner
+# egress proxy, the five agents, their networks and lore's attachments to
+# them. Nothing of the agents (no network, no runner
 # listener) exists unless that file is used:
 #
 #   docker compose -f docker-compose.agents.yml up -d --build
@@ -41,6 +41,7 @@ services:
       # Built-in agents only with docker-compose.agents.yml, which sets
       # these: lore alone never opens a runner listener, whatever .env says.
       LORE_RUNNER_TOKENS: ""
+      LORE_RUNNER_TOKENS_FILE: ""
       # The Codex agent's optional API key is for that agent only.
       LORE_AGENT_CODEX_API_KEY: ""
     expose:

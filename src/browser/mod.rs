@@ -103,29 +103,25 @@ pub struct BrowserConfig {
 
 impl BrowserConfig {
     pub fn from_env() -> anyhow::Result<Self> {
-        use anyhow::Context;
         let var = |name: &str| std::env::var(name).unwrap_or_default().trim().to_string();
-        let token = match var("LORE_BROWSER_TOKEN") {
+        let token = match crate::service_secrets::env_or_file(
+            "LORE_BROWSER_TOKEN",
+            "LORE_BROWSER_TOKEN_FILE",
+            crate::service_secrets::MAX_SERVICE_TOKEN_BYTES,
+        )? {
             token if token.is_empty() => None,
             token if token.len() < crate::browserhost::MIN_TOKEN_LEN => anyhow::bail!(
-                "LORE_BROWSER_TOKEN must be at least {} characters (`openssl rand -hex 32`)",
+                "the browser token must be at least {} characters",
                 crate::browserhost::MIN_TOKEN_LEN
             ),
             token => Some(token),
         };
-        let proxy_bind =
-            match var("LORE_BROWSER_PROXY_BIND") {
-                bind if bind.is_empty() => token
-                    .as_ref()
-                    .map(|_| "172.31.250.66:3128".parse().expect("a fixed address")),
-                bind => Some(bind.parse().context(
-                    "LORE_BROWSER_PROXY_BIND must be an address like 172.31.250.66:3128",
-                )?),
-            };
-        let subnet = match var("LORE_BROWSER_SUBNET") {
-            subnet if subnet.is_empty() => Cidr::parse("172.31.250.64/28"),
-            subnet => Some(Cidr::parse(&subnet).context("LORE_BROWSER_SUBNET must be a subnet")?),
-        };
+        let (proxy_bind, subnet) = proxy_network(
+            &var("LORE_BROWSER_PROXY_BIND"),
+            &var("LORE_BROWSER_SUBNET"),
+            token.is_some(),
+            crate::localnet::resolve_local_ipv4,
+        )?;
         let number = |name: &str,
                       default: u64,
                       range: std::ops::RangeInclusive<u64>|
@@ -174,6 +170,46 @@ impl BrowserConfig {
             watch_every: Duration::from_secs(5),
         })
     }
+}
+
+/// A named bind belongs to this container's browser network, not whichever
+/// interface DNS happens to name. Its verified interface mask also fixes the
+/// clients the proxy may serve. Literal binds retain the legacy configuration.
+fn proxy_network(
+    bind: &str,
+    subnet: &str,
+    configured: bool,
+    resolve: impl FnOnce(&str) -> anyhow::Result<(std::net::Ipv4Addr, Cidr)>,
+) -> anyhow::Result<(Option<SocketAddr>, Option<Cidr>)> {
+    use anyhow::Context;
+    let subnet = (!subnet.is_empty())
+        .then(|| Cidr::parse(subnet).context("LORE_BROWSER_SUBNET must be a subnet"))
+        .transpose()?;
+    if bind.is_empty() {
+        return Ok((
+            configured.then(|| "172.31.250.66:3128".parse().expect("a fixed address")),
+            subnet.or_else(|| Cidr::parse("172.31.250.64/28")),
+        ));
+    }
+    if let Ok(bind) = bind.parse::<SocketAddr>() {
+        return Ok((Some(bind), subnet.or_else(|| Cidr::parse("172.31.250.64/28"))));
+    }
+    let (alias, port) = bind.rsplit_once(':').context(
+        "LORE_BROWSER_PROXY_BIND must be an address or local network alias followed by a port",
+    )?;
+    let port = port.parse::<u16>().ok().filter(|port| *port != 0)
+        .context("LORE_BROWSER_PROXY_BIND must name a port between 1 and 65535")?;
+    crate::localnet::validate_alias(alias)?;
+    let (ip, network) = resolve(alias)
+        .context("resolving LORE_BROWSER_PROXY_BIND on the local browser network")?;
+    if let Some(subnet) = &subnet
+        && (subnet.prefix() != network.prefix() || !network.contains(subnet.net()))
+    {
+        anyhow::bail!(
+            "LORE_BROWSER_SUBNET disagrees with the named browser network; remove the legacy subnet override"
+        );
+    }
+    Ok((Some(SocketAddr::new(ip.into(), port)), Some(network)))
 }
 
 /// Who calls an agent tool.

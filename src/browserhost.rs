@@ -4,9 +4,10 @@
 //! container; this small process stays up in it instead and starts
 //! Chrome only while lore holds a connection to it:
 //!
-//! - It listens on `0.0.0.0:9300`, but serves only lore's fixed address
-//!   (`LORE_BROWSER_LORE_IP`) presenting the shared token
-//!   (`LORE_BROWSER_TOKEN`, at least 32 characters) as a bearer on the
+//! - It listens on `0.0.0.0:9300`, but serves only lore's network alias
+//!   (`LORE_BROWSER_LORE_HOST`, resolved for each connection) or fixed address
+//!   (`LORE_BROWSER_LORE_IP`) presenting the shared token (from
+//!   `LORE_BROWSER_TOKEN_FILE` or `LORE_BROWSER_TOKEN`) as a bearer on the
 //!   WebSocket upgrade of `GET /host`. Anything else is closed; a second
 //!   connection while one is open is answered 409.
 //! - lore's first frame is `{"op":"start","width":…,"height":…}`. A fresh
@@ -67,12 +68,75 @@ pub enum Launcher {
     Program(String, Vec<String>),
 }
 
+/// The trusted Lore endpoint. Docker may give a recreated container a new
+/// address, so a named endpoint must be resolved for every new connection.
+#[derive(Debug, Clone)]
+pub enum LorePeer {
+    Address(IpAddr),
+    Host(String),
+}
+
+impl LorePeer {
+    fn from_config(ip: &str, host: &str) -> Result<Self> {
+        if !host.is_empty() {
+            crate::localnet::validate_alias(host)?;
+            if !ip.is_empty() {
+                bail!("set LORE_BROWSER_LORE_HOST or LORE_BROWSER_LORE_IP, not both");
+            }
+            return Ok(Self::Host(host.to_string()));
+        }
+        Ok(Self::Address(ip.parse().context(
+            "set LORE_BROWSER_LORE_HOST to lore's browser-network alias, or LORE_BROWSER_LORE_IP to its fixed address",
+        )?))
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::Address(ip) => ip.to_string(),
+            Self::Host(host) => host.clone(),
+        }
+    }
+
+    async fn address(&self) -> Result<IpAddr> {
+        match self {
+            Self::Address(ip) => Ok(*ip),
+            Self::Host(host) => {
+                let addresses = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    tokio::net::lookup_host((host.as_str(), 0)),
+                )
+                .await
+                .context("resolving lore's browser-network alias timed out")?
+                .context("could not resolve lore's browser-network alias")?;
+                single_peer_address(addresses.map(|address| address.ip()))
+            }
+        }
+    }
+}
+
+/// An alias with no IPv4 address or several distinct ones is not a trusted
+/// peer. In particular, never fall back to an address from an earlier lookup.
+fn single_peer_address(addresses: impl IntoIterator<Item = IpAddr>) -> Result<IpAddr> {
+    let mut found = None;
+    for address in addresses {
+        let IpAddr::V4(ip) = address else { continue };
+        if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast() {
+            bail!("lore's browser-network alias did not name a usable IPv4 peer");
+        }
+        if found.is_some_and(|previous| previous != ip) {
+            bail!("lore's browser-network alias resolves to more than one IPv4 address");
+        }
+        found = Some(ip);
+    }
+    found.map(IpAddr::V4).context("lore's browser-network alias has no IPv4 address")
+}
+
 #[derive(Debug, Clone)]
 pub struct HostConfig {
     pub token: String,
     /// The only peer served.
-    pub lore_ip: IpAddr,
-    /// lore's proxy, `http://<ip>:3128`.
+    pub lore_peer: LorePeer,
+    /// lore's proxy, `http://<network-alias-or-ip>:3128`.
     pub proxy: String,
     pub launcher: Launcher,
     pub debug_port: u16,
@@ -113,25 +177,32 @@ impl Host {
 /// (one log line), so the container does not restart in a loop.
 pub async fn main_from_env() -> Result<()> {
     let var = |name: &str| std::env::var(name).unwrap_or_default().trim().to_string();
-    let token = var("LORE_BROWSER_TOKEN");
+    let token = crate::service_secrets::env_or_file(
+        "LORE_BROWSER_TOKEN",
+        "LORE_BROWSER_TOKEN_FILE",
+        crate::service_secrets::MAX_SERVICE_TOKEN_BYTES,
+    )?;
     if token.len() < MIN_TOKEN_LEN {
         if token.is_empty() {
             tracing::info!(
-                "LORE_BROWSER_TOKEN is not set: the browser host idles (the agent browser is off)"
+                "no browser token is configured: the browser host idles (the agent browser is off)"
             );
         } else {
             tracing::error!(
-                "LORE_BROWSER_TOKEN must be at least {MIN_TOKEN_LEN} characters \
-                 (`openssl rand -hex 32`): the browser host idles"
+                "the browser token must be at least {MIN_TOKEN_LEN} characters: the browser host idles"
             );
         }
         std::future::pending::<()>().await;
     }
-    let lore_ip: IpAddr = var("LORE_BROWSER_LORE_IP")
-        .parse()
-        .context("LORE_BROWSER_LORE_IP must be lore's address on the browser network")?;
+    let lore_peer = LorePeer::from_config(
+        &var("LORE_BROWSER_LORE_IP"),
+        &var("LORE_BROWSER_LORE_HOST"),
+    )?;
     let proxy = match var("LORE_BROWSER_PROXY") {
-        proxy if proxy.is_empty() => format!("http://{lore_ip}:3128"),
+        proxy if proxy.is_empty() => match &lore_peer {
+            LorePeer::Address(IpAddr::V6(ip)) => format!("http://[{ip}]:3128"),
+            _ => format!("http://{}:3128", lore_peer.name()),
+        },
         proxy => proxy,
     };
     let bind: SocketAddr = match var("LORE_BROWSER_HOST_BIND") {
@@ -142,7 +213,7 @@ pub async fn main_from_env() -> Result<()> {
     };
     let config = HostConfig {
         token,
-        lore_ip,
+        lore_peer,
         proxy,
         launcher: Launcher::Chrome(CHROME.into()),
         debug_port: DEBUG_PORT,
@@ -154,7 +225,7 @@ pub async fn main_from_env() -> Result<()> {
     let listener = TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
-    tracing::info!(%bind, lore = %lore_ip, "browser host waiting for lore");
+    tracing::info!(%bind, lore = %config.lore_peer.name(), "browser host waiting for lore");
     serve(listener, Host::new(config)).await;
     Ok(())
 }
@@ -169,7 +240,14 @@ pub async fn serve(listener: TcpListener, host: Arc<Host>) {
             IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(peer.ip(), IpAddr::V4),
             v4 => v4,
         };
-        if peer_ip != host.config.lore_ip {
+        let expected = match host.config.lore_peer.address().await {
+            Ok(ip) => ip,
+            Err(error) => {
+                tracing::warn!(%error, "browser host: Lore's address could not be verified; connection closed");
+                continue;
+            }
+        };
+        if peer_ip != expected {
             tracing::warn!(%peer, "browser host: a connection from another address was closed");
             continue;
         }
@@ -243,7 +321,7 @@ pub fn chrome_flags(config: &HostConfig, profile: &Path, width: u32, height: u32
         "--proxy-bypass-list=<-loopback>".into(),
         format!(
             "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {}",
-            config.lore_ip
+            config.lore_peer.name()
         ),
         "--disable-quic".into(),
         "--block-new-web-contents".into(),
@@ -592,6 +670,37 @@ mod tests {
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
+    #[test]
+    fn a_peer_name_cannot_be_a_resolver_rule_or_a_second_identity() {
+        assert!(matches!(
+            LorePeer::from_config("", "lore-browser").unwrap(),
+            LorePeer::Host(_)
+        ));
+        assert!(matches!(
+            LorePeer::from_config("10.22.0.2", "").unwrap(),
+            LorePeer::Address(_)
+        ));
+        for host in ["*", "lore-browser , EXCLUDE *", "http://lore-browser", "lore-browser:3128"] {
+            assert!(LorePeer::from_config("", host).is_err());
+        }
+        assert!(LorePeer::from_config("10.22.0.2", "lore-browser").is_err());
+        assert!(LorePeer::from_config("", "").is_err());
+    }
+
+    #[test]
+    fn each_peer_lookup_requires_one_current_ipv4_address() {
+        let old: IpAddr = "10.22.0.2".parse().unwrap();
+        let current: IpAddr = "10.22.0.7".parse().unwrap();
+        assert_eq!(single_peer_address([old, old]).unwrap(), old);
+        assert_eq!(single_peer_address([current]).unwrap(), current);
+        assert!(single_peer_address([old, current]).is_err());
+        assert!(single_peer_address([]).is_err());
+        assert!(single_peer_address(["::1".parse().unwrap()]).is_err());
+        for ip in ["0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255"] {
+            assert!(single_peer_address([ip.parse().unwrap()]).is_err());
+        }
+    }
+
     /// A fake Chrome CDP endpoint: `/json/version` and a WebSocket that
     /// echoes every text frame.
     async fn fake_devtools() -> u16 {
@@ -646,7 +755,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let host = Host::new(HostConfig {
             token: TOKEN.into(),
-            lore_ip: lore_ip.parse().unwrap(),
+            lore_peer: LorePeer::Address(lore_ip.parse().unwrap()),
             proxy: "http://127.0.0.1:1".into(),
             launcher: Launcher::Program("sleep".into(), vec!["600".into()]),
             debug_port,
@@ -768,7 +877,7 @@ mod tests {
     fn the_flags_keep_chrome_on_the_proxy() {
         let config = HostConfig {
             token: TOKEN.into(),
-            lore_ip: "172.31.250.66".parse().unwrap(),
+            lore_peer: LorePeer::Address("172.31.250.66".parse().unwrap()),
             proxy: "http://172.31.250.66:3128".into(),
             launcher: Launcher::Chrome(CHROME.into()),
             debug_port: DEBUG_PORT,
@@ -795,5 +904,15 @@ mod tests {
                 .iter()
                 .any(|f| f.starts_with("--remote-debugging-address"))
         );
+        let named = HostConfig {
+            lore_peer: LorePeer::Host("lore-browser".into()),
+            proxy: "http://lore-browser:3128".into(),
+            ..config
+        };
+        let flags = chrome_flags(&named, Path::new("/tmp/profile-x"), 1280, 800);
+        assert!(flags.iter().any(|flag| flag == "--proxy-server=http://lore-browser:3128"));
+        assert!(flags.iter().any(|flag| {
+            flag == "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE lore-browser"
+        }));
     }
 }

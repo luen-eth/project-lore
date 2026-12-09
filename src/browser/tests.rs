@@ -4,6 +4,44 @@ use super::*;
 use crate::db::{NewBrowserAllow, NewSession};
 use cdp::fake;
 
+#[test]
+fn a_named_proxy_uses_only_its_verified_local_network() {
+    let resolve = |alias: &str| {
+        assert_eq!(alias, "lore-browser");
+        Ok((
+            "10.22.0.2".parse().unwrap(),
+            Cidr::parse("10.22.0.0/24").unwrap(),
+        ))
+    };
+    let (bind, subnet) = proxy_network("lore-browser:3128", "", true, resolve).unwrap();
+    assert_eq!(bind.unwrap(), "10.22.0.2:3128".parse().unwrap());
+    let subnet = subnet.unwrap();
+    assert!(subnet.contains("10.22.0.3".parse().unwrap()));
+    assert!(!subnet.contains("10.23.0.3".parse().unwrap()));
+    assert!(proxy_network("lore-browser:3128", "10.22.0.0/16", true, resolve).is_err());
+    assert!(proxy_network("lore-browser:3128", "10.23.0.0/24", true, resolve).is_err());
+    assert!(proxy_network("lore-browser:3128", "10.22.0.0/24", true, resolve).is_ok());
+}
+
+#[test]
+fn named_proxy_failures_never_fall_back_to_a_wildcard_bind() {
+    for bind in ["lore-browser", "lore-browser:0", "lore-browser:65536", "*:3128"] {
+        assert!(proxy_network(bind, "", true, |_| panic!("invalid bind was resolved")).is_err());
+    }
+    assert!(proxy_network("lore-browser:3128", "", true, |_| {
+        anyhow::bail!("not a local interface")
+    }).is_err());
+    let (bind, subnet) = proxy_network("", "", false, |_| panic!("disabled browser resolved DNS"))
+        .unwrap();
+    assert!(bind.is_none());
+    assert!(subnet.is_some());
+    let (bind, subnet) = proxy_network("10.22.0.2:3128", "10.22.0.0/24", true, |_| {
+        panic!("a literal legacy bind does not use DNS")
+    }).unwrap();
+    assert_eq!(bind.unwrap(), "10.22.0.2:3128".parse().unwrap());
+    assert_eq!(subnet.unwrap().prefix(), 24);
+}
+
 fn db(name: &str) -> Db {
     let dir = crate::testdir::temp(format!("lore-browser-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

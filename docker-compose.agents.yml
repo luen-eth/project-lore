@@ -11,19 +11,18 @@
 # compose service's compose path to ./docker-compose.agents.yml. Without
 # this file (docker-compose.yml alone) none of what follows exists.
 #
-# An agent whose LORE_RUNNER_TOKEN_* is not set still gets its container,
-# which logs one line ("this built-in agent is not configured") and stays
-# idle: no link to lore, no restart loop. lore itself knows only the agents
-# in LORE_RUNNER_TOKENS.
+# The one-shot secrets-init service creates persistent, separate service
+# credentials. Each runner sees only its own read-only secret volume;
+# work remains off until its agent is enabled in Lore's Agents panel.
 #
 # Networks: each built-in agent has an internal network of its own (no route
-# out), shared only with lore (at a fixed address, where the runner listener
+# out), shared only with lore (where the runner listener
 # binds) and with the egress proxy, the agents' only way to the internet,
 # which lets through HTTPS to the model providers' hosts and nothing else.
-# The subnets are fixed so lore's runner listener can bind to its address on
-# each; if they clash with a network on your host (check first, see the
-# README), set the LORE_AGENT_SUBNET_* / LORE_AGENT_RANGE_* / LORE_AGENT_IP_*
-# variables. lore closes every connection from these networks to its public
+# Docker allocates subnets and addresses. Unique aliases identify lore's
+# and egress's own interfaces; each process verifies its local address and
+# derives the network before opening a listener. lore closes connections
+# arriving on these interfaces at its public
 # port: from an agent only the runner listener (/runner/ws, and /mcp and
 # /git for a run's token) answers.
 
@@ -62,7 +61,7 @@ x-agent: &agent
     - SETGID
     - CHOWN
     - KILL
-  # Neither the data volume nor a Docker socket is mounted.
+  # Neither Lore's data volume nor a Docker socket is mounted.
 
 x-agent-env: &agent-env
   LORE_RUNNER_URL: ws://lore:8081/runner/ws
@@ -72,44 +71,93 @@ x-agent-env: &agent-env
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
 
 services:
+  # A trusted initializer with no network or Docker socket. Existing
+  # credentials survive restarts. Legacy env values are imported once;
+  # conflicting values stop startup instead of silently rotating a key.
+  secrets-init:
+    image: project-lore:latest
+    build:
+      context: .
+      target: ${LORE_BUILD_MODE:-source}
+      args:
+        LORE_RELEASE_TAG: ${LORE_RELEASE_TAG:-}
+        LORE_RELEASE_SHA256: ${LORE_RELEASE_SHA256:-}
+    user: "0:0"
+    entrypoint: ["/bin/sh", "/usr/local/libexec/lore-init-service-secrets"]
+    network_mode: none
+    read_only: true
+    restart: "no"
+    healthcheck:
+      disable: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    environment:
+      LORE_RUNNER_TOKENS: ${LORE_RUNNER_TOKENS:-}
+      LORE_RUNNER_TOKEN_CLAUDE: ${LORE_RUNNER_TOKEN_CLAUDE:-}
+      LORE_RUNNER_TOKEN_CODEX: ${LORE_RUNNER_TOKEN_CODEX:-}
+      LORE_RUNNER_TOKEN_DEEPSEEK: ${LORE_RUNNER_TOKEN_DEEPSEEK:-}
+      LORE_RUNNER_TOKEN_OPENCODE: ${LORE_RUNNER_TOKEN_OPENCODE:-}
+      LORE_RUNNER_TOKEN_GEMINI: ${LORE_RUNNER_TOKEN_GEMINI:-}
+      LORE_BROWSER_TOKEN: ${LORE_BROWSER_TOKEN:-}
+    volumes:
+      - lore-service-secrets:/run/lore-service-secrets/lore
+      - agent-claude-secrets:/run/lore-service-secrets/claude
+      - agent-codex-secrets:/run/lore-service-secrets/codex
+      - agent-deepseek-secrets:/run/lore-service-secrets/deepseek
+      - agent-opencode-secrets:/run/lore-service-secrets/opencode
+      - agent-gemini-secrets:/run/lore-service-secrets/gemini
+      - browser-service-secrets:/run/lore-service-secrets/browser
+
   lore:
     extends:
       file: docker-compose.yml
       service: lore
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
     environment:
-      LORE_RUNNER_TOKENS: ${LORE_RUNNER_TOKENS:-}
-      # One listener per agent network, at lore's fixed address there:
+      LORE_RUNNER_TOKENS: ""
+      LORE_RUNNER_TOKENS_FILE: /run/lore-service-secrets/runner-tokens
+      # One listener per agent network, at lore's discovered address there:
       # nothing else (not the network a reverse proxy attaches) reaches it.
-      LORE_RUNNER_BIND: ${LORE_RUNNER_BIND:-${LORE_AGENT_IP_CLAUDE:-172.31.250.2}:8081,${LORE_AGENT_IP_CODEX:-172.31.250.18}:8081,${LORE_AGENT_IP_DEEPSEEK:-172.31.250.34}:8081,${LORE_AGENT_IP_OPENCODE:-172.31.250.50}:8081,${LORE_AGENT_IP_GEMINI:-172.31.250.82}:8081}
+      LORE_RUNNER_BIND: lore-runner-claude:8081,lore-runner-codex:8081,lore-runner-deepseek:8081,lore-runner-opencode:8081,lore-runner-gemini:8081
       # Where the agents' runs reach lore's MCP endpoint and git proxy.
       LORE_RUNNER_LORE_URL: ${LORE_RUNNER_LORE_URL:-http://lore:8081}
-      # The agent browser (off without LORE_BROWSER_TOKEN): browser-host's
-      # address, the shared secret, and lore's proxy for the browser at
-      # its fixed address on the browser network.
+      # The browser's credential is generated alongside the runner keys.
+      # Its proxy binds only to lore's discovered browser-network address.
       LORE_BROWSER_URL: ${LORE_BROWSER_URL:-ws://browser:9300/host}
-      LORE_BROWSER_TOKEN: ${LORE_BROWSER_TOKEN:-}
-      LORE_BROWSER_PROXY_BIND: ${LORE_BROWSER_IP_LORE:-172.31.250.66}:3128
-      LORE_BROWSER_SUBNET: ${LORE_BROWSER_SUBNET:-172.31.250.64/28}
+      LORE_BROWSER_TOKEN: ""
+      LORE_BROWSER_TOKEN_FILE: /run/lore-service-secrets/browser-token
+      LORE_BROWSER_PROXY_BIND: lore-browser:3128
+      LORE_BROWSER_SUBNET: ""
       LORE_BROWSER_DENY: ${LORE_BROWSER_DENY:-}
       LORE_BROWSER_IDLE_SECONDS: ${LORE_BROWSER_IDLE_SECONDS:-300}
       LORE_BROWSER_MAX_MINUTES: ${LORE_BROWSER_MAX_MINUTES:-60}
       LORE_BROWSER_LOG_DAYS: ${LORE_BROWSER_LOG_DAYS:-90}
       LORE_BROWSER_OPEN_INTERNET: ${LORE_BROWSER_OPEN_INTERNET:-}
       LORE_BROWSER_SERVER_IP: ${LORE_BROWSER_SERVER_IP:-}
+    volumes:
+      - lore-service-secrets:/run/lore-service-secrets:ro
     networks:
       default:
       agent-claude:
-        ipv4_address: ${LORE_AGENT_IP_CLAUDE:-172.31.250.2}
+        aliases: [lore-runner-claude]
       agent-codex:
-        ipv4_address: ${LORE_AGENT_IP_CODEX:-172.31.250.18}
+        aliases: [lore-runner-codex]
       agent-deepseek:
-        ipv4_address: ${LORE_AGENT_IP_DEEPSEEK:-172.31.250.34}
+        aliases: [lore-runner-deepseek]
       agent-opencode:
-        ipv4_address: ${LORE_AGENT_IP_OPENCODE:-172.31.250.50}
+        aliases: [lore-runner-opencode]
       agent-gemini:
-        ipv4_address: ${LORE_AGENT_IP_GEMINI:-172.31.250.82}
+        aliases: [lore-runner-gemini]
       browser:
-        ipv4_address: ${LORE_BROWSER_IP_LORE:-172.31.250.66}
+        aliases: [lore-browser]
 
   # The agents' only way out: `lore proxy`, HTTPS (CONNECT) to the hosts on
   # its allowlist, never to a private, loopback or link-local address; at
@@ -126,7 +174,7 @@ services:
     command: ["proxy"]
     environment:
       LORE_PROXY_ALLOW: ${LORE_PROXY_ALLOW:-}
-      # Each agent network's own allowlist, `<subnet> <hosts>`: a client
+      # Each agent network's own allowlist, `@<local-alias> <hosts>`: a client
       # gets only its own network's hosts, and a client in none of these
       # subnets is refused (LORE_PROXY_ALLOW then applies to nobody). The
       # host lists can be replaced with LORE_PROXY_HOSTS_<AGENT>.
@@ -143,14 +191,14 @@ services:
       # LORE_PROXY_DEV_HOSTS=<hosts>, or set it empty to allow none. The
       # default is repeated on each line below: compose has no variables of
       # its own.
-      LORE_PROXY_ALLOW_CLAUDE: ${LORE_AGENT_SUBNET_CLAUDE:-172.31.250.0/28} ${LORE_PROXY_HOSTS_CLAUDE:-api.anthropic.com,claude.ai,console.anthropic.com,platform.claude.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org,repo.yarnpkg.com,sh.rustup.rs,dl.google.com,go.dev,api.nuget.org,globalcdn.nuget.org,www.nuget.org,dot.net,builds.dotnet.microsoft.com,ci.dot.net,dotnetcli.azureedge.net,dotnetbuilds.azureedge.net,fastdl.mongodb.org,downloads.mongodb.com,downloads.mongodb.org,ftp.postgresql.org,repo.maven.apache.org,repo1.maven.org,services.gradle.org,downloads.gradle.org,plugins.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,getcomposer.org,bun.sh,deno.land,jsr.io,astral.sh,github.com,codeload.github.com,.githubusercontent.com}
-      LORE_PROXY_ALLOW_CODEX: ${LORE_AGENT_SUBNET_CODEX:-172.31.250.16/28} ${LORE_PROXY_HOSTS_CODEX:-api.openai.com,auth.openai.com,chatgpt.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org,repo.yarnpkg.com,sh.rustup.rs,dl.google.com,go.dev,api.nuget.org,globalcdn.nuget.org,www.nuget.org,dot.net,builds.dotnet.microsoft.com,ci.dot.net,dotnetcli.azureedge.net,dotnetbuilds.azureedge.net,fastdl.mongodb.org,downloads.mongodb.com,downloads.mongodb.org,ftp.postgresql.org,repo.maven.apache.org,repo1.maven.org,services.gradle.org,downloads.gradle.org,plugins.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,getcomposer.org,bun.sh,deno.land,jsr.io,astral.sh,github.com,codeload.github.com,.githubusercontent.com}
-      LORE_PROXY_ALLOW_DEEPSEEK: ${LORE_AGENT_SUBNET_DEEPSEEK:-172.31.250.32/28} ${LORE_PROXY_HOSTS_DEEPSEEK:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org,repo.yarnpkg.com,sh.rustup.rs,dl.google.com,go.dev,api.nuget.org,globalcdn.nuget.org,www.nuget.org,dot.net,builds.dotnet.microsoft.com,ci.dot.net,dotnetcli.azureedge.net,dotnetbuilds.azureedge.net,fastdl.mongodb.org,downloads.mongodb.com,downloads.mongodb.org,ftp.postgresql.org,repo.maven.apache.org,repo1.maven.org,services.gradle.org,downloads.gradle.org,plugins.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,getcomposer.org,bun.sh,deno.land,jsr.io,astral.sh,github.com,codeload.github.com,.githubusercontent.com}
-      LORE_PROXY_ALLOW_OPENCODE: ${LORE_AGENT_SUBNET_OPENCODE:-172.31.250.48/28} ${LORE_PROXY_HOSTS_OPENCODE:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org,repo.yarnpkg.com,sh.rustup.rs,dl.google.com,go.dev,api.nuget.org,globalcdn.nuget.org,www.nuget.org,dot.net,builds.dotnet.microsoft.com,ci.dot.net,dotnetcli.azureedge.net,dotnetbuilds.azureedge.net,fastdl.mongodb.org,downloads.mongodb.com,downloads.mongodb.org,ftp.postgresql.org,repo.maven.apache.org,repo1.maven.org,services.gradle.org,downloads.gradle.org,plugins.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,getcomposer.org,bun.sh,deno.land,jsr.io,astral.sh,github.com,codeload.github.com,.githubusercontent.com}
+      LORE_PROXY_ALLOW_CLAUDE: "@egress-claude ${LORE_PROXY_HOSTS_CLAUDE:-api.anthropic.com,claude.ai,console.anthropic.com,platform.claude.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org,repo.yarnpkg.com,sh.rustup.rs,dl.google.com,go.dev,api.nuget.org,globalcdn.nuget.org,www.nuget.org,dot.net,builds.dotnet.microsoft.com,ci.dot.net,dotnetcli.azureedge.net,dotnetbuilds.azureedge.net,fastdl.mongodb.org,downloads.mongodb.com,downloads.mongodb.org,ftp.postgresql.org,repo.maven.apache.org,repo1.maven.org,services.gradle.org,downloads.gradle.org,plugins.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,getcomposer.org,bun.sh,deno.land,jsr.io,astral.sh,github.com,codeload.github.com,.githubusercontent.com}"
+      LORE_PROXY_ALLOW_CODEX: "@egress-codex ${LORE_PROXY_HOSTS_CODEX:-api.openai.com,auth.openai.com,chatgpt.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org,repo.yarnpkg.com,sh.rustup.rs,dl.google.com,go.dev,api.nuget.org,globalcdn.nuget.org,www.nuget.org,dot.net,builds.dotnet.microsoft.com,ci.dot.net,dotnetcli.azureedge.net,dotnetbuilds.azureedge.net,fastdl.mongodb.org,downloads.mongodb.com,downloads.mongodb.org,ftp.postgresql.org,repo.maven.apache.org,repo1.maven.org,services.gradle.org,downloads.gradle.org,plugins.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,getcomposer.org,bun.sh,deno.land,jsr.io,astral.sh,github.com,codeload.github.com,.githubusercontent.com}"
+      LORE_PROXY_ALLOW_DEEPSEEK: "@egress-deepseek ${LORE_PROXY_HOSTS_DEEPSEEK:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org,repo.yarnpkg.com,sh.rustup.rs,dl.google.com,go.dev,api.nuget.org,globalcdn.nuget.org,www.nuget.org,dot.net,builds.dotnet.microsoft.com,ci.dot.net,dotnetcli.azureedge.net,dotnetbuilds.azureedge.net,fastdl.mongodb.org,downloads.mongodb.com,downloads.mongodb.org,ftp.postgresql.org,repo.maven.apache.org,repo1.maven.org,services.gradle.org,downloads.gradle.org,plugins.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,getcomposer.org,bun.sh,deno.land,jsr.io,astral.sh,github.com,codeload.github.com,.githubusercontent.com}"
+      LORE_PROXY_ALLOW_OPENCODE: "@egress-opencode ${LORE_PROXY_HOSTS_OPENCODE:-api.deepseek.com,opencode.ai,api.anthropic.com,api.openai.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org,repo.yarnpkg.com,sh.rustup.rs,dl.google.com,go.dev,api.nuget.org,globalcdn.nuget.org,www.nuget.org,dot.net,builds.dotnet.microsoft.com,ci.dot.net,dotnetcli.azureedge.net,dotnetbuilds.azureedge.net,fastdl.mongodb.org,downloads.mongodb.com,downloads.mongodb.org,ftp.postgresql.org,repo.maven.apache.org,repo1.maven.org,services.gradle.org,downloads.gradle.org,plugins.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,getcomposer.org,bun.sh,deno.land,jsr.io,astral.sh,github.com,codeload.github.com,.githubusercontent.com}"
       # The Antigravity CLI's backend, Google's token refresh and the
       # Gemini API (for an API key); not its auto-updater, not
       # www.googleapis.com (Drive, Cloud Storage: a place to send data to).
-      LORE_PROXY_ALLOW_GEMINI: ${LORE_AGENT_SUBNET_GEMINI:-172.31.250.80/28} ${LORE_PROXY_HOSTS_GEMINI:-daily-cloudcode-pa.googleapis.com,aicode.googleapis.com,www.googleapis.com,play.googleapis.com,www.gstatic.com,oauth2.googleapis.com,generativelanguage.googleapis.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org,repo.yarnpkg.com,sh.rustup.rs,dl.google.com,go.dev,api.nuget.org,globalcdn.nuget.org,www.nuget.org,dot.net,builds.dotnet.microsoft.com,ci.dot.net,dotnetcli.azureedge.net,dotnetbuilds.azureedge.net,fastdl.mongodb.org,downloads.mongodb.com,downloads.mongodb.org,ftp.postgresql.org,repo.maven.apache.org,repo1.maven.org,services.gradle.org,downloads.gradle.org,plugins.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,getcomposer.org,bun.sh,deno.land,jsr.io,astral.sh,github.com,codeload.github.com,.githubusercontent.com}
+      LORE_PROXY_ALLOW_GEMINI: "@egress-gemini ${LORE_PROXY_HOSTS_GEMINI:-daily-cloudcode-pa.googleapis.com,aicode.googleapis.com,www.googleapis.com,play.googleapis.com,www.gstatic.com,oauth2.googleapis.com,generativelanguage.googleapis.com},${LORE_PROXY_DEV_HOSTS-crates.io,index.crates.io,static.crates.io,static.rust-lang.org,cdn.pyke.io,registry.npmjs.org,registry.yarnpkg.com,pypi.org,files.pythonhosted.org,nodejs.org,proxy.golang.org,sum.golang.org,repo.yarnpkg.com,sh.rustup.rs,dl.google.com,go.dev,api.nuget.org,globalcdn.nuget.org,www.nuget.org,dot.net,builds.dotnet.microsoft.com,ci.dot.net,dotnetcli.azureedge.net,dotnetbuilds.azureedge.net,fastdl.mongodb.org,downloads.mongodb.com,downloads.mongodb.org,ftp.postgresql.org,repo.maven.apache.org,repo1.maven.org,services.gradle.org,downloads.gradle.org,plugins.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,getcomposer.org,bun.sh,deno.land,jsr.io,astral.sh,github.com,codeload.github.com,.githubusercontent.com}"
     healthcheck:
       disable: true
     read_only: true
@@ -159,12 +207,17 @@ services:
     cap_drop:
       - ALL
     networks:
-      - egress
-      - agent-claude
-      - agent-codex
-      - agent-deepseek
-      - agent-opencode
-      - agent-gemini
+      egress:
+      agent-claude:
+        aliases: [egress-claude]
+      agent-codex:
+        aliases: [egress-codex]
+      agent-deepseek:
+        aliases: [egress-deepseek]
+      agent-opencode:
+        aliases: [egress-opencode]
+      agent-gemini:
+        aliases: [egress-gemini]
 
   agent-claude:
     <<: *agent
@@ -177,9 +230,10 @@ services:
     environment:
       <<: *agent-env
       LORE_RUNNER_AGENT: claude-builtin
-      LORE_RUNNER_TOKEN: ${LORE_RUNNER_TOKEN_CLAUDE:-}
+      LORE_RUNNER_TOKEN_FILE: /run/lore-service-secret/token
     volumes:
       - agent-claude-state:/var/lib/lore-runner
+      - agent-claude-secrets:/run/lore-service-secret:ro
     networks:
       - agent-claude
 
@@ -194,12 +248,13 @@ services:
     environment:
       <<: *agent-env
       LORE_RUNNER_AGENT: codex-builtin
-      LORE_RUNNER_TOKEN: ${LORE_RUNNER_TOKEN_CODEX:-}
+      LORE_RUNNER_TOKEN_FILE: /run/lore-service-secret/token
       # Optional: an OpenAI API key instead of the ChatGPT sign-in. It is
       # interpolated here only; lore's own environment has it empty.
       CODEX_API_KEY: ${LORE_AGENT_CODEX_API_KEY:-}
     volumes:
       - agent-codex-state:/var/lib/lore-runner
+      - agent-codex-secrets:/run/lore-service-secret:ro
     networks:
       - agent-codex
 
@@ -223,10 +278,11 @@ services:
     environment:
       <<: *agent-env
       LORE_RUNNER_AGENT: deepseek-builtin
-      LORE_RUNNER_TOKEN: ${LORE_RUNNER_TOKEN_DEEPSEEK:-}
+      LORE_RUNNER_TOKEN_FILE: /run/lore-service-secret/token
       LORE_RUNNER_EXEC_TMP: /run/lore-exec
     volumes:
       - agent-deepseek-state:/var/lib/lore-runner
+      - agent-deepseek-secrets:/run/lore-service-secret:ro
     networks:
       - agent-deepseek
 
@@ -250,10 +306,11 @@ services:
       <<: *agent-env
       LORE_RUNNER_AGENT: opencode-builtin
       LORE_RUNNER_PROVIDER: opencode-go
-      LORE_RUNNER_TOKEN: ${LORE_RUNNER_TOKEN_OPENCODE:-}
+      LORE_RUNNER_TOKEN_FILE: /run/lore-service-secret/token
       LORE_RUNNER_EXEC_TMP: /run/lore-exec
     volumes:
       - agent-opencode-state:/var/lib/lore-runner
+      - agent-opencode-secrets:/run/lore-service-secret:ro
     networks:
       - agent-opencode
 
@@ -272,16 +329,18 @@ services:
     environment:
       <<: *agent-env
       LORE_RUNNER_AGENT: gemini-builtin
-      LORE_RUNNER_TOKEN: ${LORE_RUNNER_TOKEN_GEMINI:-}
+      LORE_RUNNER_TOKEN_FILE: /run/lore-service-secret/token
     volumes:
       - agent-gemini-state:/var/lib/lore-runner
+      - agent-gemini-secrets:/run/lore-service-secret:ro
     networks:
       - agent-gemini
 
   # The agent browser: headless Chrome, started by `lore browser-host` only
   # while an agent (or the owner) holds it. Its one network is internal and
   # shared with lore alone; every request leaves through lore's proxy for
-  # the browser (the owner's allowlist). Nothing is mounted. Chrome's own
+  # the browser (the owner's allowlist). Only its own read-only credential is
+  # mounted. Chrome's own
   # sandbox needs namespaces Docker's seccomp profile refuses, so it runs
   # with --no-sandbox, as nobody, without capabilities, on a read-only root
   # with a noexec /tmp, under memory and process caps.
@@ -305,59 +364,35 @@ services:
     cap_drop:
       - ALL
     environment:
-      # Empty: the container idles and logs one line.
-      LORE_BROWSER_TOKEN: ${LORE_BROWSER_TOKEN:-}
-      LORE_BROWSER_LORE_IP: ${LORE_BROWSER_IP_LORE:-172.31.250.66}
-      LORE_BROWSER_PROXY: http://${LORE_BROWSER_IP_LORE:-172.31.250.66}:3128
+      LORE_BROWSER_TOKEN_FILE: /run/lore-service-secret/token
+      LORE_BROWSER_LORE_HOST: lore-browser
+      LORE_BROWSER_PROXY: http://lore-browser:3128
       LORE_BROWSER_LOW_MEMORY: ${LORE_BROWSER_LOW_MEMORY:-}
+    volumes:
+      - browser-service-secrets:/run/lore-service-secret:ro
     networks:
       - browser
 
 networks:
   default:
   egress:
-  # Internal: no route to the internet, the host's LAN, the Docker host's
-  # published ports or the other agents.
+  # Docker chooses each non-overlapping subnet and its container addresses.
+  # Separate internal networks keep the agents apart; the application still
+  # enforces listener, source-network and destination allowlists.
   agent-claude:
     internal: true
-    ipam:
-      config:
-        - subnet: ${LORE_AGENT_SUBNET_CLAUDE:-172.31.250.0/28}
-          # Others get addresses from here, never lore's.
-          ip_range: ${LORE_AGENT_RANGE_CLAUDE:-172.31.250.8/29}
   agent-codex:
     internal: true
-    ipam:
-      config:
-        - subnet: ${LORE_AGENT_SUBNET_CODEX:-172.31.250.16/28}
-          ip_range: ${LORE_AGENT_RANGE_CODEX:-172.31.250.24/29}
   agent-deepseek:
     internal: true
-    ipam:
-      config:
-        - subnet: ${LORE_AGENT_SUBNET_DEEPSEEK:-172.31.250.32/28}
-          ip_range: ${LORE_AGENT_RANGE_DEEPSEEK:-172.31.250.40/29}
   agent-opencode:
     internal: true
-    ipam:
-      config:
-        - subnet: ${LORE_AGENT_SUBNET_OPENCODE:-172.31.250.48/28}
-          ip_range: ${LORE_AGENT_RANGE_OPENCODE:-172.31.250.56/29}
-  # After the browser's block (.64/28).
   agent-gemini:
     internal: true
-    ipam:
-      config:
-        - subnet: ${LORE_AGENT_SUBNET_GEMINI:-172.31.250.80/28}
-          ip_range: ${LORE_AGENT_RANGE_GEMINI:-172.31.250.88/29}
 
-  # The agent browser's network: lore and the browser only, no route out.
+  # Only Lore and browser-host share this internal network.
   browser:
     internal: true
-    ipam:
-      config:
-        - subnet: ${LORE_BROWSER_SUBNET:-172.31.250.64/28}
-          ip_range: ${LORE_BROWSER_RANGE:-172.31.250.72/29}
 
 volumes:
   lore-data:
@@ -370,3 +405,12 @@ volumes:
   agent-deepseek-state:
   agent-opencode-state:
   agent-gemini-state:
+  # Service credentials persist independently of CLI state and Lore's data.
+  # Keep these volumes when recreating containers; never use down -v to upgrade.
+  lore-service-secrets:
+  agent-claude-secrets:
+  agent-codex-secrets:
+  agent-deepseek-secrets:
+  agent-opencode-secrets:
+  agent-gemini-secrets:
+  browser-service-secrets:
