@@ -791,6 +791,24 @@ impl Run {
         }
     }
 
+    /// A session can arrive while the process runs or while its pipes are
+    /// draining after exit. Both paths must notify Lore before RunExit.
+    async fn report_cli_session(&mut self, session: Option<String>, sent: &mut bool) {
+        if let Some(session_id) = session.filter(|_| !*sent) {
+            *sent = true;
+            self.flush().await;
+            let _ = self
+                .out
+                .send(FromRunner::RunStarted {
+                    run_id: self.spec.run_id.clone(),
+                    session_id: Some(self.redact(&session_id)),
+                    base: None,
+                    model: None,
+                })
+                .await;
+        }
+    }
+
     /// Starts the CLI and relays its output until it ends, is stopped,
     /// runs out of time or prints too much.
     async fn run_cli(
@@ -880,16 +898,7 @@ impl Run {
                             parse_event(kind, &line)
                         };
                         self.stream(&mut streamed, &parsed).await;
-                        if let Some(session_id) = parsed.session.filter(|_| !session_sent) {
-                            session_sent = true;
-                            self.flush().await;
-                            let _ = self.out.send(FromRunner::RunStarted {
-                                run_id: self.spec.run_id.clone(),
-                                session_id: Some(self.redact(&session_id)),
-                                base: None,
-                                model: None,
-                            }).await;
-                        }
+                        self.report_cli_session(parsed.session, &mut session_sent).await;
                         if let Some(answer) = parsed.answer {
                             self.answer = Some(answer);
                         }
@@ -930,6 +939,7 @@ impl Run {
                                             parse_event(kind, &line)
                                         };
                                         self.stream(&mut streamed, &parsed).await;
+                                        self.report_cli_session(parsed.session, &mut session_sent).await;
                                         if let Some(answer) = parsed.answer {
                                             self.answer = Some(answer);
                                         }
@@ -2467,6 +2477,55 @@ esac
     }
 
     const QUIET_CLI: &str = "#!/bin/sh\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"result\":\"ok\"}'\n";
+
+    /// The writer waits until the CLI parent has been reaped, so its
+    /// session arrives through the post-exit drain rather than depending
+    /// on which ready branch tokio::select chooses first.
+    #[tokio::test]
+    async fn a_session_in_drained_output_is_reported_once_before_exit() {
+        let mut bench = bench(
+            "drained-session",
+            r#"#!/bin/sh
+parent=$$
+(
+    while kill -0 "$parent" 2>/dev/null; do sleep 0.01; done
+    echo '{"type":"system","subtype":"init","session_id":"late-session","model":"claude-test","mcp_servers":[{"name":"lore","status":"connected"}]}'
+    echo '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"Done.","session_id":"late-session"}'
+) &
+exit 0
+"#,
+        )
+        .await;
+        bench.runs.handle(ToRunner::RunStart {
+            spec: spec("r1", "", &bench.mcp),
+        });
+        let mut sessions = Vec::new();
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(20), bench.rx.recv())
+                .await
+                .expect("the drained session did not finish")
+                .expect("the runner channel closed");
+            match message {
+                FromRunner::RunStarted {
+                    session_id: Some(id),
+                    ..
+                } => sessions.push(id),
+                FromRunner::RunExit {
+                    code,
+                    reason,
+                    answer,
+                    ..
+                } => {
+                    assert_eq!(code, Some(0));
+                    assert!(reason.is_none(), "{reason:?}");
+                    assert_eq!(answer.as_deref(), Some("Done."));
+                    assert_eq!(sessions, ["late-session"]);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
 
     /// Every line of a run until its end, and how many frames carried them.
     async fn lines_of(rx: &mut mpsc::Receiver<FromRunner>, run_id: &str) -> (Vec<String>, usize) {

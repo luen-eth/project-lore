@@ -5521,6 +5521,16 @@ mod tests {
         options: SignInOptions,
         proxy: Option<crate::auth::ProxyTrust>,
     ) -> (String, Arc<Admin>) {
+        serve_configured(vault, extra, options, proxy, |admin| admin).await
+    }
+
+    async fn serve_configured(
+        vault: Option<VaultKey>,
+        extra: Router<Arc<Admin>>,
+        options: SignInOptions,
+        proxy: Option<crate::auth::ProxyTrust>,
+        configure: impl FnOnce(Admin) -> Admin,
+    ) -> (String, Arc<Admin>) {
         // A counter keeps every server, even two in one test, on its own
         // database.
         static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -5546,7 +5556,7 @@ mod tests {
         )
         .with_sign_in(options);
         admin.proxy_trust = proxy;
-        let admin = Arc::new(admin);
+        let admin = Arc::new(configure(admin));
         sign_in(&admin, "admin-token", SignedIn::builtin_admin());
         sign_in(&admin, "viewer-token", SignedIn::builtin_viewer());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -10442,7 +10452,26 @@ mod tests {
 
     #[tokio::test]
     async fn whatsapp_admin_settings_contacts_and_messages_work_and_seal_deepseek_key() {
-        let (base, admin) = serve().await;
+        // Saving a key must discover the models available to that key. Run
+        // the real provider adapter against a local fixture, without a
+        // WhatsApp process or an external provider account.
+        let models = Router::new().route("/models", axum::routing::get(|headers: HeaderMap| async move {
+            assert_eq!(headers[header::AUTHORIZATION], "Bearer sk-test-deepseek-wa-key-7890"); // lore:allow-secret (fake test value)
+            Json(json!({"data": [{"id": "deepseek-flash"}]}))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let models_url = format!("http://{}/models", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, models).await.unwrap(); });
+        let (base, admin) = serve_configured(
+            Some(test_vault_key()), Router::new(), SignInOptions::default(), None,
+            |admin| {
+                let hub = crate::whatsapp::WhatsappHub::new(
+                    admin.db.clone(), admin.db.data_dir(), admin.events.clone(),
+                    admin.vault.clone(), admin.guard.clone(), crate::whatsapp::EnvFallbacks::default(),
+                ).with_test_models_url(models_url);
+                admin.with_whatsapp(hub)
+            },
+        ).await;
         sign_in(&admin, "wa-admin", SignedIn::builtin_admin());
 
         // Save personal phone + DeepSeek API key.
@@ -10462,6 +10491,16 @@ mod tests {
         )
         .await;
         assert_eq!(res.status(), 200);
+
+        // The canonical vault owns the only encrypted copy; WhatsApp stores
+        // a reference and the legacy credential columns remain empty.
+        let selected = admin.db.model_key_selection("whatsapp", "deepseek").unwrap().flatten().unwrap();
+        let stored_key = admin.db.model_key(&selected).unwrap().unwrap();
+        assert!(!stored_key.nonce.is_empty());
+        assert!(!String::from_utf8_lossy(&stored_key.secret).contains("sk-test-deepseek-wa-key-7890")); // lore:allow-secret (fake test value)
+        assert_eq!(crate::modelkeys::open(admin.vault.as_ref().unwrap(), &stored_key).unwrap().expose(), "sk-test-deepseek-wa-key-7890"); // lore:allow-secret (fake test value)
+        let settings = admin.db.whatsapp_settings().unwrap();
+        assert!(settings.secret.is_empty() && settings.secret_nonce.is_empty());
 
         // Save and list a contact in Rehber.
         let res = send_as(

@@ -113,12 +113,15 @@ The [managed MCP reference](https://code.claude.com/docs/en/managed-mcp) documen
 how strict configuration excludes other servers or refuses incompatible managed
 configuration.
 
-## Verification without a build
+## Verification
 
 `node --test tests/gateway-panel.test.cjs tests/gateway-policy.test.cjs` checks
 browser form behavior and the policy asset consumed by the runner. The
 `lore-gateway` dependency includes a small Python SQLite test using its production
 schema and queue predicates. Rust source parsing and `git diff --check` are
-available without compiling. Rust unit tests for grants, typed endpoints,
-RunScope and CLI arguments are included for a future authorized test run.
-These checks do not establish a compiled or deployed end-to-end result.
+available without compiling and were used for the initial implementation.
+Rust unit tests cover grants, typed endpoints, RunScope and CLI arguments.
+The [release workflow](../.github/workflows/release.yml) runs the Rust suite and
+builds and smoke-tests native amd64/arm64 archives before publication. Its run
+results record the evidence for each release. Offline checks do not establish
+a live cross-node, credentialed model-task result.

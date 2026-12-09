@@ -11,6 +11,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY assets ./assets
+COPY scripts/security-update-helper.py ./scripts/security-update-helper.py
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked && cp target/release/lore /lore
@@ -39,6 +40,13 @@ COPY whatsapp-bridge/main.go ./
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /lore-whatsapp .
+
+# CI uses the same pinned Go toolchain as the shipped bridge.
+FROM whatsapp-build AS whatsapp-tests
+COPY whatsapp-bridge/main_test.go ./
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go test ./...
 
 FROM scratch AS source-binaries
 COPY --from=build /lore /lore

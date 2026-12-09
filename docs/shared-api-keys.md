@@ -74,8 +74,12 @@ Restoring a full backup still requires the original `LORE_VAULT_KEY`.
 Lore and its runners must use the same new source release (runner protocol 3).
 Older binaries do not understand the shared-key synchronization and restricted
 Gateway task mode. Publishing this source does not replace a running binary or
-create a release. No build, Docker operation, GitHub Actions run or live account
-call was used to validate this change.
+create a release. Initial implementation was checked without compiling or
+calling live accounts. The [release workflow](../.github/workflows/release.yml)
+now gates publication on native builds, Rust/Go and offline UI/database tests,
+archive verification and isolated startup checks on both Linux architectures.
+Use its run results as the release-specific evidence; no owner account is
+required by those checks.
 
 Small checks run directly against the production SQL and JavaScript:
 
@@ -87,5 +91,5 @@ node --test tests/model-keys.test.cjs tests/whatsapp-models.test.cjs
 They cover provider/reference boundaries, rotation, deletion, transactional
 rollback, durable opt-outs, stale UI responses and exact-key model discovery.
 Rust migration, cryptographic-domain and runner/account regression tests are
-included for a later permitted test build; Rust type checking and live
-runner/WhatsApp integration remain unexecuted under the no-build instruction.
+included in the normal Rust suite. Live provider accounts and end-to-end
+WhatsApp sessions remain separate from the offline release gate.

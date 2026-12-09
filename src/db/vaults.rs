@@ -2589,11 +2589,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The schema 11 migration on a copy of a database the production
-    /// build wrote (`LORE_FIXTURE_DB`; the copies go to `LORE_SCRATCH_DIR`
-    /// or the temporary directory; the original is only read).
+    /// The schema 11 vault migration and later migrations on a copy of a
+    /// database written by the production build (`LORE_FIXTURE_DB`). Copies
+    /// go to `LORE_SCRATCH_DIR` or the temporary directory; the original is only read.
     #[test]
-    #[ignore = "needs LORE_FIXTURE_DB pointing at a production-written database"]
+    #[ignore = "needs LORE_FIXTURE_DB pointing at a production-written database from before schema 11"]
     fn the_vault_migration_on_a_copy_of_a_production_database() {
         let source = std::path::PathBuf::from(std::env::var("LORE_FIXTURE_DB").unwrap());
         let dir = std::env::var("LORE_SCRATCH_DIR")
@@ -2613,7 +2613,10 @@ mod tests {
             let version = super::super::schema_version(&conn).unwrap();
             (version, super::super::table_counts(&conn).unwrap())
         };
-        assert!(old_version < super::super::SCHEMA_VERSION, "{old_version}");
+        assert!(
+            old_version < 11,
+            "the fixture must predate the schema 11 vault migration; got schema {old_version}"
+        );
         let old_export = {
             // The JSON export of the unmigrated database, through a build
             // that migrates a scratch copy only as far as it must: the
@@ -2628,7 +2631,10 @@ mod tests {
 
         // 2. Open with this build.
         let db = Db::open(&copy).unwrap();
-        assert_eq!(super::super::schema_version(&db.lock()).unwrap(), 11);
+        assert_eq!(
+            super::super::schema_version(&db.lock()).unwrap(),
+            super::super::SCHEMA_VERSION
+        );
         let counts = db.table_counts().unwrap();
         for (table, count) in &old_counts {
             let now = counts
@@ -2673,7 +2679,10 @@ mod tests {
         assert!(dir.join(&safety).exists());
         let (restored, _) = db.load_full_backup(&pristine).unwrap();
         assert_eq!(restored, restore_counts);
-        assert_eq!(super::super::schema_version(&db.lock()).unwrap(), 11);
+        assert_eq!(
+            super::super::schema_version(&db.lock()).unwrap(),
+            super::super::SCHEMA_VERSION
+        );
 
         // 6. The JSON export is unchanged apart from its time.
         let mut export = serde_json::to_value(db.export().unwrap()).unwrap();
@@ -2684,7 +2693,8 @@ mod tests {
             assert!(!text.contains(&format!("\"{table}\"")), "{table}");
         }
         eprintln!(
-            "fixture: schema {old_version} -> 11, {} tables, {} rows",
+            "fixture: schema {old_version} -> {}, {} tables, {} rows",
+            super::super::SCHEMA_VERSION,
             counts.len(),
             counts.iter().map(|(_, c)| c).sum::<i64>()
         );

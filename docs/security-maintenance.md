@@ -60,7 +60,7 @@ node --check assets/security-updates.js
 node --check assets/security-candidates.js
 ```
 
-The fixtures exercise CVSS examples, backport/epoch comparisons through `dpkg --compare-versions`, missing severity/fixes, signature/origin rejection, selected-package scope, dependency widening, holds/downgrades/removals, expired windows, failed health checks and database run locking. They do not connect to SSH hosts, query live advisory services or alter installed packages. Rust authorization/schema tests are also supplied for a later permitted test build. The source was implemented under a no-build instruction; Rust type checking, live SSH/APT integration and production rollout are separate validation steps and have not been claimed as completed.
+The fixtures exercise CVSS examples, backport/epoch comparisons through `dpkg --compare-versions`, missing severity/fixes, signature/origin rejection, selected-package scope, dependency widening, holds/downgrades/removals, expired windows, failed health checks and database run locking. They do not connect to SSH hosts, query live advisory services or alter installed packages. Rust authorization/schema tests belong to the normal Rust suite. Initial implementation used no-build checks; the [release workflow](../.github/workflows/release.yml) now requires native builds, automated tests and isolated startup checks before publication. Consult its run results for release-specific evidence. Live SSH/APT integration and production rollout remain separate from the offline release gate.
 
 ## Primary specifications
 

@@ -180,6 +180,21 @@ pub async fn discover_models(
     provider: AssistantProvider,
     api_key: &Secret,
 ) -> Result<Vec<AssistantModel>, String> {
+    let url = match provider {
+        AssistantProvider::DeepSeek => DEEPSEEK_MODELS_URL,
+        AssistantProvider::Anthropic => ANTHROPIC_MODELS_URL,
+    };
+    discover_models_at(client, provider, api_key, url).await
+}
+
+// Production callers select only the fixed provider origins above. The
+// WhatsApp integration fixture uses the same adapter against loopback.
+pub(super) async fn discover_models_at(
+    client: &reqwest::Client,
+    provider: AssistantProvider,
+    api_key: &Secret,
+    url: &str,
+) -> Result<Vec<AssistantModel>, String> {
     validate_api_key(api_key.expose())?;
     let mut models = Vec::new();
     let mut model_ids = HashSet::new();
@@ -187,10 +202,7 @@ pub async fn discover_models(
     let mut cursor = None;
     for _ in 0..MAX_MODEL_PAGES {
         let mut request = client
-            .get(match provider {
-                AssistantProvider::DeepSeek => DEEPSEEK_MODELS_URL,
-                AssistantProvider::Anthropic => ANTHROPIC_MODELS_URL,
-            })
+            .get(url)
             .timeout(std::time::Duration::from_secs(18));
         if provider == AssistantProvider::Anthropic {
             request = request.query(&[("limit", "100")]);

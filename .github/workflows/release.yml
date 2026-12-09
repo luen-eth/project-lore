@@ -1,0 +1,153 @@
+name: Validate and release
+
+on:
+  push:
+    branches: [release/approved-plan-20261209]
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full commit SHA already on main to validate and publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lore-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Guard the source revision and publication event
+        id: source
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SOURCE_REF: ${{ github.ref }}
+          SOURCE_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == luen-eth/project-lore ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$SOURCE_REF" == refs/heads/main ]]
+            [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$SOURCE_SHA" == "$EXPECTED_SHA" ]]
+            current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            [[ "$current" == "$SOURCE_SHA" ]]
+          else
+            [[ "$EVENT_NAME" == push && "$SOURCE_REF" == refs/heads/release/approved-plan-20261209 ]]
+          fi
+          printf 'sha=%s\n' "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: source
+    name: Test and build Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      SOURCE_SHA: ${{ needs.source.outputs.sha }}
+      ARCH: ${{ matrix.arch }}
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Install the pinned Rust toolchain and test dependencies
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          rustc +1.100.0 --version
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml perl
+      - name: Run the normal Rust suite as a nonroot user
+        run: cargo +1.100.0 test --locked --all-targets
+      - name: Run the supported privileged tests separately
+        run: |
+          set -euo pipefail
+          cargo +1.100.0 test --locked --all-targets --no-run --message-format=json > "$RUNNER_TEMP/test-artifacts.json"
+          test_bin=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "lore" and .profile.test == true and .executable != null) | .executable' "$RUNNER_TEMP/test-artifacts.json")
+          test -n "$test_bin" && test -x "$test_bin"
+          # These hosted VMs are disposable. The PID-exhaustion stress test,
+          # external-model downloads and owner database fixtures stay excluded.
+          extra_skip=()
+          if [[ "$ARCH" == arm64 ]]; then extra_skip=(--skip vfork_parent); fi
+          timeout 180s sudo env -u TMPDIR "$test_bin" --ignored kill_all --skip fork_bomb "${extra_skip[@]}" --test-threads=1
+          timeout 180s sudo env -u TMPDIR "$test_bin" --ignored a_terminal_home_is_prepared --test-threads=1
+      - name: Run JavaScript and offline Python checks
+        run: |
+          set -euo pipefail
+          node --test tests/*.test.cjs
+          for test_file in tests/*.test.py; do
+            PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 "$test_file"
+          done
+          git diff --exit-code HEAD --
+          # Only generated host test outputs are removed; Docker has its own cache.
+          cargo +1.100.0 clean
+      - name: Test the WhatsApp bridge with the pinned Go image
+        run: |
+          set -euo pipefail
+          git archive --format=tar "$SOURCE_SHA" | docker buildx build --platform "linux/$ARCH" --target whatsapp-tests -
+      - name: Build archives from the committed tree
+        run: |
+          set -euo pipefail
+          ./scripts/build-local-release.sh "$RUNNER_TEMP/release" "$ARCH"
+          python3 scripts/release.py verify "$RUNNER_TEMP/release" "$SOURCE_SHA" --arch "$ARCH"
+      - name: Smoke test the actual release binaries in their native runtime image
+        run: |
+          set -euo pipefail
+          image="lore-release-smoke:$SOURCE_SHA"
+          git archive --format=tar "$SOURCE_SHA" | docker buildx build --platform "linux/$ARCH" --target source --load --tag "$image" -
+          bash scripts/smoke-release.sh "$ARCH" "$RUNNER_TEMP/release" "$image"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release/project-lore-linux-${{ matrix.arch }}.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [source, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      - name: Verify, upload to a draft, download again, then publish Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        run: python3 scripts/release.py publish "$RUNNER_TEMP/release" "$SOURCE_SHA"

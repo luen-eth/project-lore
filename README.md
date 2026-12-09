@@ -2200,6 +2200,29 @@ Docker must support both target architectures (natively or via emulation).
 Publish both architecture archives to the same draft before marking it Latest.
 Prereleases stay available by explicit pin.
 
+#### Validate and publish with GitHub Actions
+
+The [release workflow](.github/workflows/release.yml) uses native Linux amd64 and
+arm64 runners. Pushes to `release/approved-plan-20261209` validate only. Publishing
+requires a manual dispatch on `main` with `expected_sha` set to the full commit
+hash; the workflow checks that `main` still names it before and after building.
+Normal pushes to `main` do not publish a release.
+
+The gate runs the normal Rust suite as a nonroot user, the applicable documented
+privileged tests separately (the vfork case is x86-64 only), the JavaScript/Python
+checks and the Go bridge tests. It builds the committed source with the pinned container toolchains and
+smoke-tests the actual archived binaries on each native architecture. The
+PID-exhaustion stress case, two model-download tests and two owner database
+fixtures are outside this automated gate; their requirements remain documented
+under Development.
+
+Only the final publication job receives `contents: write`. It checks the exact
+archive members, architecture, commit timestamp and checksums, creates a draft,
+uploads both architectures, downloads them again, verifies GitHub's asset digests,
+then marks the complete release Latest. Existing assets are never overwritten.
+It does not deploy any service. Check the linked workflow run for the results of
+a particular release.
+
 ## Connecting agents
 
 Replace the URL with your own and use the token you assigned to that agent.

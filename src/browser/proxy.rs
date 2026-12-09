@@ -1322,20 +1322,16 @@ mod tests {
                 });
             }
         });
-        let mut policy = local_policy(port);
-        let mut wild = entry(".localhost");
-        wild.ports = vec![port];
-        policy.allow.push(wild);
-        let proxy = start(policy).await;
+        let proxy = start(local_policy(port)).await;
         let tunnel = |host: &'static str, first: Vec<u8>| async move {
             let mut stream = TcpStream::connect(proxy.addr).await.unwrap();
             stream
                 .write_all(format!("CONNECT {host}:{port} HTTP/1.1\r\n\r\n").as_bytes())
                 .await
                 .unwrap();
-            let mut reply = [0u8; 64];
-            let n = stream.read(&mut reply).await.unwrap();
-            assert!(String::from_utf8_lossy(&reply[..n]).starts_with("HTTP/1.1 200"));
+            let (reply, end) = read_head(&mut stream, 1024).await.unwrap();
+            let reply = String::from_utf8_lossy(&reply[..end]);
+            assert!(reply.starts_with("HTTP/1.1 200"), "CONNECT {host}: {reply}");
             stream.write_all(&first).await.unwrap();
             let mut echoed = vec![0u8; first.len()];
             tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut echoed))
@@ -1349,8 +1345,18 @@ mod tests {
         assert!(!tunnel("localhost", client_hello("evil.test")).await);
         // No server name: only for an exact entry.
         assert!(tunnel("localhost", client_hello("")).await);
-        assert!(!tunnel("a.localhost", client_hello("")).await);
-        assert!(tunnel("a.localhost", client_hello("a.localhost")).await);
+        // Keep real DNS confined to localhost: subdomains of localhost
+        // are not resolved by every platform's system resolver. Swap the
+        // fixture to a wildcard matching the same loopback destination,
+        // so the full proxy path still checks the wildcard's SNI rule.
+        // As in local_policy, this constructs the entry directly; owner
+        // pattern validation is covered by the separate pattern tests.
+        let mut wildcard = local_policy(port);
+        wildcard.allow[0].pattern = "*host".into();
+        proxy.shared.set(wildcard);
+        assert!(!tunnel("localhost", client_hello("")).await);
+        assert!(tunnel("localhost", client_hello("localhost")).await);
+        proxy.shared.set(local_policy(port));
         // A plain request in the tunnel (ws://) must name the host too.
         assert!(
             tunnel(

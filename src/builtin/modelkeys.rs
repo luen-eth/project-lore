@@ -107,7 +107,7 @@ impl Hub {
         Ok(())
     }
 
-    fn start_model_key_sync(self:&Arc<Self>,agent:String,generation:u64) {
+    pub(super) fn start_model_key_sync(self:&Arc<Self>,agent:String,generation:u64) {
         if self.model_vault.is_none(){return;}
         self.invalidate_model_keys(&agent);
         let weak=Arc::downgrade(self);

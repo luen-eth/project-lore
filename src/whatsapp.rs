@@ -487,6 +487,8 @@ pub struct WhatsappHub {
     assistant_turn: AsyncMutex<()>,
     next_id: AtomicU64,
     http: reqwest::Client,
+    #[cfg(test)]
+    models_test_url: Option<String>,
 }
 
 impl WhatsappHub {
@@ -576,7 +578,27 @@ impl WhatsappHub {
             assistant_turn: AsyncMutex::new(()),
             next_id: AtomicU64::new(1),
             http,
+            #[cfg(test)]
+            models_test_url: None,
         })
+    }
+
+    /// A loopback-only fixture for exercising model discovery without
+    /// contacting a provider or using a real account. Absent from releases.
+    #[cfg(test)]
+    pub(crate) fn with_test_models_url(mut self: Arc<Self>, url: String) -> Arc<Self> {
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        assert_eq!(parsed.scheme(), "http");
+        assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+        let hub = Arc::get_mut(&mut self).expect("configure the test hub before sharing it");
+        hub.models_test_url = Some(url);
+        hub.http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(ASSISTANT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        self
     }
 
     pub fn set_host(&self, host: Arc<dyn AssistantHost>) {
@@ -727,6 +749,10 @@ impl WhatsappHub {
             Some(raw) => Secret::new(validate_api_key(raw)?),
             None => self.resolve_provider_key(provider).ok_or("enter an API key for the selected provider")?,
         };
+        #[cfg(test)]
+        if let Some(url) = self.models_test_url.as_deref() {
+            return providers::discover_models_at(&self.http, provider, &key, url).await;
+        }
         providers::discover_models(&self.http, provider, &key).await
     }
 
