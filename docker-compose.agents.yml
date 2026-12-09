@@ -11,10 +11,9 @@
 # compose service's compose path to ./docker-compose.agents.yml. Without
 # this file (docker-compose.yml alone) none of what follows exists.
 #
-# An agent whose LORE_RUNNER_TOKEN_* is not set still gets its container,
-# which logs one line ("this built-in agent is not configured") and stays
-# idle: no link to lore, no restart loop. lore itself knows only the agents
-# in LORE_RUNNER_TOKENS.
+# The runner-auth service generates one secret per agent in its own
+# persistent volume. Existing explicit LORE_RUNNER_TOKENS configurations
+# still use their matching LORE_RUNNER_TOKEN_* values.
 #
 # Networks: each built-in agent has an internal network of its own (no route
 # out), shared only with lore (at a fixed address, where the runner listener
@@ -27,8 +26,18 @@
 # port: from an agent only the runner listener (/runner/ws, and /mcp and
 # /git for a run's token) answers.
 
+x-lore-image: &lore-image
+  image: project-lore:latest
+  build:
+    context: .
+    target: ${LORE_BUILD_MODE:-release}
+    args:
+      LORE_RELEASE_TAG: ${LORE_RELEASE_TAG:-}
+      LORE_RELEASE_SHA256: ${LORE_RELEASE_SHA256:-}
+
 x-agent: &agent
   restart: unless-stopped
+  entrypoint: ["lore-runner-auth", "runner"]
   # docker-init as PID 1: orphans the CLI leaves are reaped.
   init: true
   depends_on:
@@ -66,6 +75,7 @@ x-agent: &agent
 
 x-agent-env: &agent-env
   LORE_RUNNER_URL: ws://lore:8081/runner/ws
+  LORE_RUNNER_AUTH_MODE: ${LORE_RUNNER_TOKENS:+manual}
   HTTPS_PROXY: http://egress:3128
   HTTP_PROXY: http://egress:3128
   NO_PROXY: lore,localhost,127.0.0.1
@@ -76,6 +86,18 @@ services:
     extends:
       file: docker-compose.yml
       service: lore
+    entrypoint: ["lore-runner-auth", "server"]
+    depends_on:
+      runner-auth:
+        condition: service_completed_successfully
+    group_add:
+      - "10001"
+    volumes:
+      - agent-claude-auth:/run/lore-runner-auth/claude-builtin:ro
+      - agent-codex-auth:/run/lore-runner-auth/codex-builtin:ro
+      - agent-deepseek-auth:/run/lore-runner-auth/deepseek-builtin:ro
+      - agent-opencode-auth:/run/lore-runner-auth/opencode-builtin:ro
+      - agent-gemini-auth:/run/lore-runner-auth/gemini-builtin:ro
     environment:
       LORE_RUNNER_TOKENS: ${LORE_RUNNER_TOKENS:-}
       # One listener per agent network, at lore's fixed address there:
@@ -111,17 +133,36 @@ services:
       browser:
         ipv4_address: ${LORE_BROWSER_IP_LORE:-172.31.250.66}
 
+  runner-auth:
+    <<: *lore-image
+    entrypoint: ["lore-runner-auth", "init"]
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /data
+    healthcheck:
+      disable: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    environment:
+      LORE_RUNNER_AUTH_MODE: ${LORE_RUNNER_TOKENS:+manual}
+    volumes:
+      - agent-claude-auth:/run/lore-runner-auth/claude-builtin
+      - agent-codex-auth:/run/lore-runner-auth/codex-builtin
+      - agent-deepseek-auth:/run/lore-runner-auth/deepseek-builtin
+      - agent-opencode-auth:/run/lore-runner-auth/opencode-builtin
+      - agent-gemini-auth:/run/lore-runner-auth/gemini-builtin
+
   # The agents' only way out: `lore proxy`, HTTPS (CONNECT) to the hosts on
   # its allowlist, never to a private, loopback or link-local address; at
   # most 64 tunnels per agent, closed after 15 idle minutes or 3 hours.
   egress:
-    image: project-lore:latest
-    build:
-      context: .
-      target: ${LORE_BUILD_MODE:-release}
-      args:
-        LORE_RELEASE_TAG: ${LORE_RELEASE_TAG:-}
-        LORE_RELEASE_SHA256: ${LORE_RELEASE_SHA256:-}
+    <<: *lore-image
     restart: unless-stopped
     command: ["proxy"]
     environment:
@@ -180,6 +221,7 @@ services:
       LORE_RUNNER_TOKEN: ${LORE_RUNNER_TOKEN_CLAUDE:-}
     volumes:
       - agent-claude-state:/var/lib/lore-runner
+      - agent-claude-auth:/run/lore-runner-auth:ro
     networks:
       - agent-claude
 
@@ -200,6 +242,7 @@ services:
       CODEX_API_KEY: ${LORE_AGENT_CODEX_API_KEY:-}
     volumes:
       - agent-codex-state:/var/lib/lore-runner
+      - agent-codex-auth:/run/lore-runner-auth:ro
     networks:
       - agent-codex
 
@@ -227,6 +270,7 @@ services:
       LORE_RUNNER_EXEC_TMP: /run/lore-exec
     volumes:
       - agent-deepseek-state:/var/lib/lore-runner
+      - agent-deepseek-auth:/run/lore-runner-auth:ro
     networks:
       - agent-deepseek
 
@@ -254,6 +298,7 @@ services:
       LORE_RUNNER_EXEC_TMP: /run/lore-exec
     volumes:
       - agent-opencode-state:/var/lib/lore-runner
+      - agent-opencode-auth:/run/lore-runner-auth:ro
     networks:
       - agent-opencode
 
@@ -275,6 +320,7 @@ services:
       LORE_RUNNER_TOKEN: ${LORE_RUNNER_TOKEN_GEMINI:-}
     volumes:
       - agent-gemini-state:/var/lib/lore-runner
+      - agent-gemini-auth:/run/lore-runner-auth:ro
     networks:
       - agent-gemini
 
@@ -370,3 +416,8 @@ volumes:
   agent-deepseek-state:
   agent-opencode-state:
   agent-gemini-state:
+  agent-claude-auth:
+  agent-codex-auth:
+  agent-deepseek-auth:
+  agent-opencode-auth:
+  agent-gemini-auth:

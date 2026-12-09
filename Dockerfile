@@ -99,6 +99,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /data lore \
     && mkdir /data && chown lore:lore /data
+COPY --chmod=0555 scripts/compose-runner-auth.sh /usr/local/bin/lore-runner-auth
 USER lore
 ENV LORE_DATA_DIR=/data \
     LORE_BIND=0.0.0.0:8080 \

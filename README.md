@@ -1421,13 +1421,13 @@ the last nonce per chain for EVM wallets) and the signing log.
 project, lines join entries that are about related things. Agents sit around the
 graph as diamonds.
 
-**Lore Gateway → Discover Lore** shows this Lore and the other visible
-Gateway members as illuminated spheres in an interactive 3D map. Drag to
-rotate, scroll or pinch to zoom, and select a sphere to see its shared memory
-and project counts. The same records remain available in the keyboard-accessible
-list below the map. Names and counts come from the authenticated directory;
-viewing a sphere does not grant access to another Lore's memories. Connection
-and sharing settings and access requests remain in the same Lore page.
+**Lore Gateway → Discover Lore** shows this Lore and other visible Gateway
+members as miniature graphs in an interactive 3D map. Project and memory counts
+determine each preview's size and density. Its clusters and lines are illustrative.
+Drag to rotate, scroll or pinch to zoom, and select a graph to see the exact
+shared counts. The keyboard-accessible list below the map also has the access
+request form link for administrators. Reading shared records requires approval
+from the other Lore.
 
 ![An agent searching: beams run from the agent to the entries it found](docs/live.jpg)
 
@@ -2107,13 +2107,19 @@ cd project-lore
 cp .env.example .env
 ```
 
-Put one secret per agent in `.env` (generate each with `openssl rand -hex 32`) and
-choose an admin password:
+Set an admin password and the hostname that MCP clients will use:
 
 ```dotenv
-LORE_TOKENS=claude:<secret>,codex:<secret>,opencode:<secret>
 LORE_ADMIN_PASSWORD=<at least 12 characters>
+LORE_ALLOWED_HOSTS=localhost
 ```
+
+Use the public hostname in place of `localhost` when deploying behind HTTPS.
+Connect clients to `/mcp` with [OAuth](#without-a-token-authorize-in-the-browser-oauth)
+and approve the request in the admin panel. For an existing installation, switch
+any clients still using `LORE_TOKENS` or `LORE_TOKEN` to OAuth before removing
+those values. If you use the vault, set and back up `LORE_VAULT_KEY` yourself
+(`openssl rand -hex 32`). Keep the same key when upgrading or restoring the vault.
 
 Then create the data volume (once; compose never creates it, see
 [Moving a single-container install to compose](#moving-a-single-container-install-to-compose))
@@ -2728,42 +2734,22 @@ connections arriving on that network, as on the agent networks.
 
 ### Setting it up
 
-1. Make one secret per agent (`openssl rand -hex 32`, five times) and put them in
-   `.env`, each twice: once in lore's list and once for the agent's container.
+1. Use the agents Compose file. Its `runner-auth` job generates a random
+   credential per runner on the first start and reuses it across restarts and
+   deployments. Each runner mounts only its own credential volume read-only.
+   The credential links the runner to Lore. Sign in to the model provider as
+   described below.
 
-   ```dotenv
-   LORE_RUNNER_TOKENS=claude-builtin:<secret-1>,codex-builtin:<secret-2>,deepseek-builtin:<secret-3>,opencode-builtin:<secret-4>,gemini-builtin:<secret-5>
-   LORE_RUNNER_TOKEN_CLAUDE=<secret-1>
-   LORE_RUNNER_TOKEN_CODEX=<secret-2>
-   LORE_RUNNER_TOKEN_DEEPSEEK=<secret-3>
-   LORE_RUNNER_TOKEN_OPENCODE=<secret-4>
-   LORE_RUNNER_TOKEN_GEMINI=<secret-5>
-   ```
+   If you already use `LORE_RUNNER_TOKENS`, that list and the matching
+   `LORE_RUNNER_TOKEN_*` values still take precedence. Keep them if you use custom
+   runner names or manually select which runners can connect. To switch a
+   standard five-runner deployment to generated credentials, remove the list
+   and the individual values together and recreate Lore and the runners.
 
-   List only the agents you want; an agent not in `LORE_RUNNER_TOKENS` is refused.
-   An agent whose name does not say its CLI names it: `helper:opencode/qwen:<secret>`
-   (`opencode-builtin` may also be written `opencode-builtin:opencode/opencode-go:<secret>`).
-   The compose file starts all five containers; one whose `LORE_RUNNER_TOKEN_*` is
-   empty logs *this built-in agent is not configured* once and stays idle (no link to
-   lore, no restart loop), so an install that leaves out an agent behaves as before.
-   No compose profile is used, because Dokploy's compose deployment starts every
-   service of the file.
-
-   If you set your own subnets, give the fourth and fifth agents blocks of their
-   own too, clear of the browser's. For example, with `10.250.42.0/28`, `.16/28` and
-   `.32/28` for the first three and the browser at `10.250.42.64/28`:
-
-   ```dotenv
-   LORE_AGENT_SUBNET_OPENCODE=10.250.42.48/28
-   LORE_AGENT_RANGE_OPENCODE=10.250.42.56/29
-   LORE_AGENT_IP_OPENCODE=10.250.42.50
-   LORE_AGENT_SUBNET_GEMINI=10.250.42.80/28
-   LORE_AGENT_RANGE_GEMINI=10.250.42.88/29
-   LORE_AGENT_IP_GEMINI=10.250.42.82
-   ```
-
-   (and, if `LORE_RUNNER_BIND` is set explicitly rather than left to follow the
-   `LORE_AGENT_IP_*`, append `,10.250.42.50:8081,10.250.42.82:8081` to it).
+   Compose fills in the network addresses from its defaults. Existing custom
+   subnets, ranges and addresses are still honored. If the defaults overlap a
+   host network, choose disjoint blocks for each runner and the browser, and
+   set all three matching overrides for each affected network.
 2. Check the subnets (*Network* above), then start the stack with the agents file:
    `docker compose -f docker-compose.agents.yml up -d --build` (or put
    `COMPOSE_FILE=docker-compose.agents.yml` in `.env`; for just one agent, `… up -d
@@ -3291,20 +3277,10 @@ owner allows.
    (`LORE_BROWSER_SUBNET` / `_RANGE` / `_IP_LORE` if it clashes). lore's proxy for the
    browser listens there (`:3128`); browser-host answers only that address with the
    token.
-   On the production server the `172.31.x` defaults clash with existing networks;
-   its stack sets:
-
-   ```
-   LORE_BROWSER_TOKEN=<openssl rand -hex 32>
-   LORE_BROWSER_SUBNET=10.250.42.64/28
-   LORE_BROWSER_RANGE=10.250.42.72/29
-   LORE_BROWSER_IP_LORE=10.250.42.66
-   LORE_BROWSER_DENY=<the dashboards and admin UIs under the owner's domain>
-   LORE_BROWSER_SERVER_IP=<the server's public address>
-   ```
-3. Set `LORE_BROWSER_SERVER_IP` to the server's public address to get the Dokploy
-   preview suggestion, and add the first allowlist entries on the Browser panel
-   (header button **Browser**, `agents` permission).
+3. Add the first allowlist entries on the Browser panel (header button **Browser**,
+   `agents` permission). For Dokploy preview host suggestions, optionally set
+   `LORE_BROWSER_SERVER_IP` to the server's public IPv4 address. Compose's internal
+   IPAM does not know the public address those previews resolve to.
 4. **Check the hairpin once.** Your own sites and Dokploy previews resolve to the
    server's own public address; a container reaching the host's public address goes
    through Docker's NAT, which usually works. Open an allowed site of yours with
@@ -4077,8 +4053,7 @@ when the name is wrong instead of starting lore on an empty database.
    service if you want it.
 9. **Only now, if you want the built-in agents:** run the subnet check (*Network*
    above) on the server, then change the compose path to
-   `./docker-compose.agents.yml` and add `LORE_RUNNER_TOKENS` and the
-   `LORE_RUNNER_TOKEN_*` lines (*Setting it up* above). Deploy. lore restarts once
+   `./docker-compose.agents.yml` (*Setting it up* above). Deploy. Lore restarts once
    (a few seconds; the agents' images build first, which takes several minutes, while
    the old lore keeps serving). Then inspect what Dokploy made of the networks:
 
@@ -4305,7 +4280,7 @@ only ask less, never more, than before.
 | `LORE_CLOUDFLARE_PROXIES` | | For Cloudflare in front of a listed reverse proxy: comma-separated [Cloudflare edge IP ranges](https://www.cloudflare.com/ips/). The proxy must append its immediate upstream address to X-Forwarded-For. When that address matches an edge range, Lore uses CF-Connecting-IP for rate limiting and session binding. Keep the ranges current. |
 | `LORE_DATA_DIR` | `/data` in Docker | Where the database and model cache live. |
 | `LORE_BIND` | `0.0.0.0:8080` | Listen address. |
-| `LORE_RUNNER_TOKENS` | | The built-in agents: `agent:secret` pairs (`claude-builtin:<hex>,codex-builtin:<hex>,deepseek-builtin:<hex>,opencode-builtin:<hex>,gemini-builtin:<hex>`), each secret 24 characters or longer. An entry may name the agent's CLI and provider, `agent:kind:secret` or `agent:opencode/<provider>:secret`, which a name not starting with `claude`, `codex`, `deepseek`, `opencode` or `gemini` must (the provider `opencode`, opencode's own, and any provider whose key variable would be one of the four providers' are refused at start-up); a runner claiming anything else is refused. Unset: no built-in agent, no runner listener, nothing changes. A name may not also be in `LORE_TOKENS` or belong to another agent. |
+| `LORE_RUNNER_TOKENS` | | The built-in agents: `agent:secret` pairs (`claude-builtin:<hex>,codex-builtin:<hex>,deepseek-builtin:<hex>,opencode-builtin:<hex>,gemini-builtin:<hex>`), each secret 24 characters or longer. An entry may name the agent's CLI and provider, `agent:kind:secret` or `agent:opencode/<provider>:secret`, which a name not starting with `claude`, `codex`, `deepseek`, `opencode` or `gemini` must (the provider `opencode`, opencode's own, and any provider whose key variable would be one of the four providers' are refused at start-up); a runner claiming anything else is refused. Unset: the agents Compose stack generates credentials. Standalone Lore leaves the runner listener off. A name may not also be in `LORE_TOKENS` or belong to another agent. |
 | `LORE_AUTO_TASK_IDLE_MINUTES` | `120` | Minutes without a change after which an open, unclaimed task may be taken by a built-in agent. |
 | `LORE_RUN_WALL_CLOCK_MINUTES` | `45` | The runner interrupts a run's CLI after this long. Must be below the hard limit. |
 | `LORE_RUN_HARD_LIMIT_MINUTES` | `90` | A run's token dies and lore stops the run after this long. |

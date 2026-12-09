@@ -103,6 +103,10 @@ async fn run() -> Result<()> {
     }
 
     let tokens = auth::load_tokens(&env_or("LORE_TOKEN", ""), &env_or("LORE_TOKENS", ""))?;
+    let admin_password = admin_password()?;
+    if tokens.is_empty() && admin_password.is_none() {
+        bail!("set LORE_ADMIN_PASSWORD for OAuth, or configure an MCP bearer token");
+    }
     let runner_tokens = builtin::parse_runner_tokens(&env_or("LORE_RUNNER_TOKENS", ""))?;
     if let Some(shared) = runner_tokens
         .iter()
@@ -302,7 +306,7 @@ async fn run() -> Result<()> {
         .with_file_vault(file_vault.clone())
         .with_db_vault(db_vault.clone())
         .with_wallets(wallet_hub.clone());
-    let admin = match admin_password()? {
+    let admin = match admin_password {
         Some(password) => {
             let viewer_password = viewer_password(&password)?;
             if viewer_password.is_some() {

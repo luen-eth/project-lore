@@ -62,7 +62,8 @@ impl Token {
 }
 
 /// Reads `LORE_TOKEN` (one shared secret) and `LORE_TOKENS`
-/// (`agent:secret,agent:secret`, one secret per agent). Either or both may be set.
+/// (`agent:secret,agent:secret`, one secret per agent). OAuth-only servers
+/// leave both empty.
 pub fn load_tokens(shared: &str, per_agent: &str) -> Result<Vec<Token>> {
     let mut tokens = Vec::new();
     if !shared.trim().is_empty() {
@@ -90,12 +91,6 @@ pub fn load_tokens(shared: &str, per_agent: &str) -> Result<Vec<Token>> {
             agent,
             secret: secret.trim().to_string(),
         });
-    }
-    if tokens.is_empty() {
-        bail!(
-            "set LORE_TOKEN, or LORE_TOKENS as agent:secret pairs \
-             (generate a secret with: openssl rand -hex 32)"
-        );
     }
     if let Some(short) = tokens.iter().find(|t| t.secret.len() < MIN_TOKEN_LEN) {
         bail!(
@@ -1059,7 +1054,8 @@ mod tests {
     #[test]
     fn tokens_are_validated() {
         let long = "x".repeat(32);
-        assert!(load_tokens("", "").is_err());
+        assert!(load_tokens("", "").unwrap().is_empty());
+        assert!(load_tokens("", ",").unwrap().is_empty());
         assert!(load_tokens("short", "").is_err());
         assert!(load_tokens("", &format!("claude:{long},claude:{long}")).is_err());
         let tokens = load_tokens(&long, &format!("Claude:{long}, codex:{long}")).unwrap();

@@ -287,4 +287,5 @@ ENV HOME=/var/lib/lore-runner/home \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 
 WORKDIR /
+COPY --chmod=0555 scripts/compose-runner-auth.sh /usr/local/bin/lore-runner-auth
 ENTRYPOINT ["lore", "runner"]
