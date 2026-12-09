@@ -26,6 +26,11 @@
 # port: from an agent only the runner listener (/runner/ws, and /mcp and
 # /git for a run's token) answers.
 
+x-dependent-build: &dependent-build
+  context: .
+  additional_contexts:
+    lore-runtime: service:lore
+
 x-agent: &agent
   restart: unless-stopped
   # docker-init as PID 1: orphans the CLI leaves are reaped.
@@ -78,7 +83,7 @@ services:
     image: project-lore:latest
     build:
       context: .
-      target: ${LORE_BUILD_MODE:-source}
+      target: ${LORE_BUILD_MODE:-release}
       args:
         LORE_RELEASE_TAG: ${LORE_RELEASE_TAG:-}
         LORE_RELEASE_SHA256: ${LORE_RELEASE_SHA256:-}
@@ -166,7 +171,7 @@ services:
     image: project-lore:latest
     build:
       context: .
-      target: ${LORE_BUILD_MODE:-source}
+      target: ${LORE_BUILD_MODE:-release}
       args:
         LORE_RELEASE_TAG: ${LORE_RELEASE_TAG:-}
         LORE_RELEASE_SHA256: ${LORE_RELEASE_SHA256:-}
@@ -222,7 +227,7 @@ services:
   agent-claude:
     <<: *agent
     build:
-      context: .
+      <<: *dependent-build
       dockerfile: Dockerfile.agent
       args:
         AGENT: claude
@@ -240,7 +245,7 @@ services:
   agent-codex:
     <<: *agent
     build:
-      context: .
+      <<: *dependent-build
       dockerfile: Dockerfile.agent
       args:
         AGENT: codex
@@ -261,7 +266,7 @@ services:
   agent-deepseek:
     <<: *agent
     build:
-      context: .
+      <<: *dependent-build
       dockerfile: Dockerfile.agent
       args:
         AGENT: deepseek
@@ -293,7 +298,7 @@ services:
   agent-opencode:
     <<: *agent
     build:
-      context: .
+      <<: *dependent-build
       dockerfile: Dockerfile.agent
       args:
         AGENT: deepseek
@@ -321,7 +326,7 @@ services:
   agent-gemini:
     <<: *agent
     build:
-      context: .
+      <<: *dependent-build
       dockerfile: Dockerfile.agent
       args:
         AGENT: gemini
@@ -346,7 +351,7 @@ services:
   # with a noexec /tmp, under memory and process caps.
   browser:
     build:
-      context: .
+      <<: *dependent-build
       dockerfile: Dockerfile.browser
     image: project-lore-browser:latest
     restart: unless-stopped

@@ -30,7 +30,7 @@ services:
   lore:
     build:
       context: .
-      target: ${LORE_BUILD_MODE:-source}
+      target: ${LORE_BUILD_MODE:-release}
       args:
         LORE_RELEASE_TAG: ${LORE_RELEASE_TAG:-}
         LORE_RELEASE_SHA256: ${LORE_RELEASE_SHA256:-}

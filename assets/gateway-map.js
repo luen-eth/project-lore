@@ -1,6 +1,6 @@
 /* A separate, panel-sized 3D scene for Gateway. The dashboard renderer keeps
-   its existing window/worker lifecycle. This scene projects real directory
-   cards only; it does not fetch peers, invent links, or reveal extra fields. */
+   its existing window/worker lifecycle. This scene depicts aggregate directory
+   counts as abstract graphs. Its lines carry no relationship data. */
 (() => {
   "use strict";
 
@@ -8,6 +8,7 @@
   const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
   const count = (value) => ["string", "number"].includes(typeof value) && /^(0|[1-9]\d*)$/.test(String(value)) &&
     Number.isSafeInteger(Number(value)) && Number(value) <= 4294967295 ? Number(value) : null;
+  const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
   function colorFor(name) {
     let hash = 2166136261;
@@ -26,7 +27,7 @@
       if (!own) {
         const i = remote++;
         const y = 1 - 2 * (i + 0.5) / Math.max(others, 1);
-        const angle = i * Math.PI * (3 - Math.sqrt(5)) + 0.45;
+        const angle = i * GOLDEN_ANGLE + 0.45;
         const ring = Math.sqrt(Math.max(0, 1 - y * y));
         const distance = 210 + Math.sqrt(others) * 18;
         position = [Math.cos(angle) * ring * distance, y * distance * 0.8,
@@ -34,8 +35,29 @@
       }
       return { key: "lore-" + index, alias, memories, projects, own, position,
         color: own ? "#7ee6cc" : colorFor(alias),
-        radius: own ? 46 : 27 + Math.min(14, Math.log2(1 + (memories ?? 0))) };
+        radius: (54 + Math.min(43, Math.log2(1 + (memories ?? 0)) * 1.65 +
+          Math.log2(1 + (projects ?? 0)) * 2.2)) / Math.max(1, others ** .13) };
     });
+  }
+
+  function previewGraph(memories, projects) {
+    const hubCount = Math.min(10, Math.ceil(Math.log2(1 + (projects ?? 0)) * 1.3));
+    const dotCount = Math.min(54, Math.ceil(Math.log2(1 + (memories ?? 0)) * 4.5));
+    const hubs = Array.from({ length: hubCount }, (_, index) => {
+      const angle = index * GOLDEN_ANGLE + .45;
+      const distance = hubCount === 1 ? 0 : .55 * Math.sqrt((index + .4) / hubCount);
+      return { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance };
+    });
+    const dots = Array.from({ length: dotCount }, (_, index) => {
+      const hub = hubCount ? index % hubCount : null;
+      const center = hubs[hub] ?? { x: 0, y: 0 };
+      const angle = index * GOLDEN_ANGLE + (hub ?? 0) * .7;
+      const distance = hubCount > 1
+        ? .1 + .28 * Math.sqrt((Math.floor(index / hubCount) + 1) / Math.ceil(dotCount / hubCount))
+        : .12 + .76 * Math.sqrt((index + .4) / dotCount);
+      return { x: center.x + Math.cos(angle) * distance, y: center.y + Math.sin(angle) * distance, hub };
+    });
+    return { hubs, dots };
   }
 
   function projectPoint(point, camera, width, height) {
@@ -124,41 +146,60 @@
     const reduced = environment.matchMedia("(prefers-reduced-motion: reduce)");
     let motion = !reduced.matches;
     const extent = nodes.reduce((size, node) => Math.max(size, Math.hypot(...node.position) + node.radius), 180);
-    const camera = { yaw: 0.48, pitch: 0.18, zoom: 1, distance: extent * 3.2, target: [0, 0, 0] };
+    const initialZoom = nodes.length <= 3 ? 1.45 : 1;
+    const camera = { yaw: 0.48, pitch: 0.18, zoom: initialZoom, distance: extent * 3.2, target: [0, 0, 0] };
     function listen(node, name, handler, options) {
       node.addEventListener(name, handler, options);
       cleanup.push(() => node.removeEventListener(name, handler, options));
     }
-    function rgb(hex) {
-      const value = parseInt(hex.slice(1), 16);
-      return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
-    }
-    function sprite(color) {
-      if (sprites.has(color)) return sprites.get(color);
+    function sprite(node) {
+      const key = `${node.color}/${node.memories}/${node.projects}`;
+      if (sprites.has(key)) return sprites.get(key);
       const image = document.createElement("canvas");
-      image.width = image.height = 256;
+      image.width = image.height = 192;
       const brush = image.getContext("2d");
-      const [r, g, b] = rgb(color);
-      const halo = brush.createRadialGradient(128, 128, 42, 128, 128, 125);
-      halo.addColorStop(0, `rgba(${r},${g},${b},.55)`);
-      halo.addColorStop(.45, `rgba(${r},${g},${b},.14)`);
-      halo.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      const halo = brush.createRadialGradient(96, 96, 4, 96, 96, 94);
+      halo.addColorStop(0, node.color + "2e");
+      halo.addColorStop(.60, node.color + "10");
+      halo.addColorStop(1, node.color + "00");
       brush.fillStyle = halo;
-      brush.fillRect(0, 0, 256, 256);
-      const sphere = brush.createRadialGradient(108, 104, 1, 133, 137, 70);
-      sphere.addColorStop(0, "#f5ffff");
-      sphere.addColorStop(.25, color);
-      sphere.addColorStop(.66, `rgb(${Math.round(r * .54)},${Math.round(g * .54)},${Math.round(b * .64)})`);
-      sphere.addColorStop(1, `rgb(${Math.round(r * .08)},${Math.round(g * .1)},${Math.round(b * .18)})`);
-      brush.fillStyle = sphere;
-      brush.beginPath(); brush.arc(128, 128, 61, 0, Math.PI * 2); brush.fill();
-      brush.strokeStyle = `rgba(${r},${g},${b},.65)`;
-      brush.lineWidth = 1.5; brush.stroke();
-      sprites.set(color, image);
+      brush.fillRect(0, 0, 192, 192);
+      brush.translate(96, 96);
+      const { hubs, dots } = previewGraph(node.memories, node.projects);
+      const color = (index) => index === null || index === 0 ? node.color : COLORS[(index + COLORS.indexOf(node.color)) % COLORS.length];
+      const line = (a, b, shade) => {
+        brush.strokeStyle = shade;
+        brush.beginPath(); brush.moveTo(a.x * 90, a.y * 90); brush.lineTo(b.x * 90, b.y * 90);
+        brush.stroke();
+      };
+      const mark = ({ x, y }, radius) => {
+        brush.beginPath(); brush.arc(x * 90, y * 90, radius, 0, Math.PI * 2);
+      };
+      for (const [index, hub] of hubs.entries()) {
+        if (index > 0) line(hubs[index - 1], hub, node.color + "52");
+      }
+      for (const [index, dot] of dots.entries()) {
+        const parent = hubs[dot.hub] ?? dots[index - 1];
+        if (parent) line(parent, dot, color(dot.hub) + "52");
+        brush.fillStyle = color(dot.hub) + "54"; mark(dot, 4.5); brush.fill();
+        brush.fillStyle = color(dot.hub); mark(dot, 2.2); brush.fill();
+        brush.fillStyle = "#eaffff"; mark(dot, .8); brush.fill();
+      }
+      for (const [index, hub] of hubs.entries()) {
+        brush.strokeStyle = color(index); mark(hub, 8); brush.stroke();
+        brush.fillStyle = color(index); mark(hub, 4); brush.fill();
+        brush.fillStyle = "#efffff"; mark(hub, 1.5); brush.fill();
+      }
+      if (!hubs.length && !dots.length) {
+        brush.strokeStyle = node.color;
+        mark({ x: 0, y: 0 }, 12); brush.stroke();
+      }
+      sprites.set(key, image);
       return image;
     }
-    // Cache the illuminated spheres once instead of allocating gradients each frame.
-    try { for (const node of nodes) sprite(node.color); }
+    // Draw each preview once. Rotation only projects and composites the cached images.
+    let previews;
+    try { previews = nodes.map(sprite); }
     catch (_) {
       status.textContent = "The visual map is unavailable here. Every visible Lore is listed below.";
       return null;
@@ -176,7 +217,7 @@
     function input() { lastInput = environment.performance.now(); loop.invalidate(); }
     function zoom(factor) { camera.zoom = clamp(camera.zoom * factor, .45, 2.3); input(); }
     function reset() {
-      Object.assign(camera, { yaw: .48, pitch: .18, zoom: 1, target: [0, 0, 0] });
+      Object.assign(camera, { yaw: .48, pitch: .18, zoom: initialZoom, target: [0, 0, 0] });
       input();
     }
     function motionLabel() {
@@ -195,13 +236,12 @@
         if (point.x + radius * 3 < 0 || point.x - radius * 3 > width ||
             point.y + radius * 3 < 0 || point.y - radius * 3 > height) continue;
         context.globalAlpha = point.index === selected || point.index === hover ? 1 : .82;
-        context.drawImage(sprites.get(node.color), point.x - radius * 2.1, point.y - radius * 2.1,
-          radius * 4.2, radius * 4.2);
+        context.drawImage(previews[point.index], point.x - radius * 1.13, point.y - radius * 1.13,
+          radius * 2.26, radius * 2.26);
         if (point.index === selected || point.index === hover) {
           context.strokeStyle = node.color;
           context.lineWidth = point.index === selected ? 1.5 : 1;
-          context.beginPath(); context.ellipse(point.x, point.y, radius * 1.4, radius * .42,
-            -.25, 0, Math.PI * 2); context.stroke();
+          context.beginPath(); context.arc(point.x, point.y, radius * 1.03, 0, Math.PI * 2); context.stroke();
         }
       }
       context.globalAlpha = 1;
@@ -349,7 +389,7 @@
       observer.observe(stage); cleanup.push(() => observer.disconnect());
     }
     stage.hidden = controls.hidden = false;
-    status.textContent = "Select a sphere to see its shared counts. The list below contains every visible Lore.";
+    status.textContent = "Select a graph to see its shared counts.";
     motionLabel(); resize(); select(0);
     return {
       destroy() {
@@ -365,7 +405,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { sceneNodes, projectPoint, viewportPoint, pickNode, createFrameLoop, mount };
+    module.exports = { sceneNodes, previewGraph, projectPoint, viewportPoint, pickNode, createFrameLoop, mount };
   } else {
     window.LoreGatewayMap = { mount };
   }

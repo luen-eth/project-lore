@@ -1421,13 +1421,13 @@ the last nonce per chain for EVM wallets) and the signing log.
 project, lines join entries that are about related things. Agents sit around the
 graph as diamonds.
 
-**Lore Gateway → Discover Lore** shows this Lore and the other visible
-Gateway members as illuminated spheres in an interactive 3D map. Drag to
-rotate, scroll or pinch to zoom, and select a sphere to see its shared memory
-and project counts. The same records remain available in the keyboard-accessible
-list below the map. Names and counts come from the authenticated directory;
-viewing a sphere does not grant access to another Lore's memories. Connection
-and sharing settings and access requests remain in the same Lore page.
+**Lore Gateway → Discover Lore** shows this Lore and other visible Gateway
+members as miniature graphs in an interactive 3D map. Project and memory counts
+determine each preview's size and density. Its clusters and lines are illustrative.
+Drag to rotate, scroll or pinch to zoom, and select a graph to see the exact
+shared counts. The keyboard-accessible list below the map also has the access
+request form link for administrators. Reading shared records requires approval
+from the other Lore.
 
 ![An agent searching: beams run from the agent to the entries it found](docs/live.jpg)
 
@@ -2145,24 +2145,28 @@ cookie is marked `Secure`, so the admin view needs HTTPS (or `localhost`).
 
 ### Deploying prebuilt binaries
 
-Set these build inputs in the Compose environment or the Dokploy Compose
-environment. Use the release asset published for the deployment server's
-architecture.
+By default, Docker and Docker Compose resolve the repository's
+[Latest GitHub Release](https://github.com/luen-eth/project-lore/releases/latest)
+at each build. They download the archive for the server's architecture and
+verify its SHA-256 against GitHub's release metadata before installing
+`lore` and `lore-whatsapp`. Each deployment runs the artifact selected
+when its image was built. Rebuild the image to pick up a newer release.
+
+To pin or roll back, set both values in the Compose or Dokploy Compose
+environment. Use the trusted digest of that architecture's archive.
 
 ```dotenv
-LORE_BUILD_MODE=release
 LORE_RELEASE_TAG=build-<commit>
 LORE_RELEASE_SHA256=<64-character archive SHA-256>
 ```
 
-Use the archive digest from your verified local build or the release's
-trusted digest. The release target downloads `project-lore-linux-<arch>.tar.gz`
-from GitHub Releases and verifies the configured SHA-256 before extracting
-`lore` and `lore-whatsapp`. This target builds the runtime image without
-running Cargo or Go. In the agents Compose stack, both Lore and its
-egress proxy use the selected artifact. The agent and browser images have
-their own build definitions. Use `LORE_BUILD_MODE=source` for a source
-build, including when a release is unavailable for the target architecture.
+Leaving both empty selects Latest. A partial pin, a missing asset or an
+invalid digest fails the build. A complete pin verifies the downloaded
+archive against the configured hash. The agents Compose stack also uses that
+artifact for the egress proxy, all runner containers and the browser host. It
+still installs their CLI and browser dependencies. Use `LORE_BUILD_MODE=source` in
+Compose or `docker build --target source .` for a source build, including
+on architectures where the release package is unavailable.
 
 #### Build and publish from a local machine
 
@@ -2171,21 +2175,30 @@ Use a local Docker Engine with Buildx, the GitHub CLI, GNU tar and
 
 ```sh
 release_dir=$(mktemp -d)
-./scripts/build-local-release.sh "$release_dir" amd64
-(cd "$release_dir" && sha256sum --check --strict project-lore-linux-amd64.tar.gz.sha256)
+for arch in amd64 arm64; do
+  ./scripts/build-local-release.sh "$release_dir" "$arch" || exit
+done
+(cd "$release_dir" && sha256sum --check --strict ./*.tar.gz.sha256) || exit
 
 tag="build-$(git rev-parse --short=12 HEAD)"
-gh release create "$tag" --target "$(git rev-parse HEAD)" --prerelease \
-  --title "Project Lore $tag" --notes "Local Linux amd64 build from this commit." \
-  "$release_dir/project-lore-linux-amd64.tar.gz" \
-  "$release_dir/project-lore-linux-amd64.tar.gz.sha256"
+gh release create "$tag" --target "$(git rev-parse HEAD)" --draft \
+  --title "Project Lore $tag" --notes "Local Linux builds from this commit." \
+  "$release_dir"/*.tar.gz "$release_dir"/*.tar.gz.sha256 || exit
+
+download_dir=$(mktemp -d)
+gh release download "$tag" --dir "$download_dir" --pattern 'project-lore-linux-*.tar.gz*' || exit
+for arch in amd64 arm64; do
+  sums="project-lore-linux-${arch}.tar.gz.sha256"
+  cmp "$release_dir/$sums" "$download_dir/$sums" || exit
+  (cd "$download_dir" && sha256sum --check --strict "$sums") || exit
+done
+gh release edit "$tag" --draft=false --latest
 ```
 
-The script builds the committed tree with the pinned container toolchains.
-Use `arm64` as the script argument and in the asset names when publishing an
-ARM64 build. Give each commit its own tag. You can use a new version tag
-for a regular release. Verify the checksum after downloading the published
-asset, and record the tag and digest together when deploying or rolling back.
+The script builds the committed tree with pinned container toolchains.
+Docker must support both target architectures (natively or via emulation).
+Publish both architecture archives to the same draft before marking it Latest.
+Prereleases stay available by explicit pin.
 
 ## Connecting agents
 

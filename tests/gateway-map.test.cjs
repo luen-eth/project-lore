@@ -1,9 +1,9 @@
 // Small geometry and rendering-lifecycle checks; no browser, Rust build, or live peers.
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { sceneNodes, projectPoint, viewportPoint, pickNode, createFrameLoop } = require("../assets/gateway-map.js");
+const { sceneNodes, previewGraph, projectPoint, viewportPoint, pickNode, createFrameLoop } = require("../assets/gateway-map.js");
 
-test("only supplied, visible Lore records become spheres; extra fields are discarded", () => {
+test("only supplied, visible Lore records become previews; extra fields are discarded", () => {
   assert.deepEqual(sceneNodes([]), []);
   const input = [
     { alias: "My Lore", memories: 120, projects: 4, own: true, fingerprint: "not-for-map", records: ["private"] },
@@ -33,7 +33,24 @@ test("unknown counts stay unavailable rather than becoming zero", () => {
   assert.equal(sceneNodes([{ alias: "Large", memories: 4294967295, projects: "2" }])[0].memories, 4294967295);
 });
 
-test("all real peers have deterministic finite positions and bounded sphere sizes", () => {
+test("previews use synthetic clusters scaled by both counts", () => {
+  assert.deepEqual(previewGraph(null, null), { hubs: [], dots: [] });
+  const small = previewGraph(5, 1);
+  const large = previewGraph(2525, 347);
+  assert.deepEqual(large, previewGraph(2525, 347));
+  assert.ok(small.hubs.length < large.hubs.length && small.dots.length < large.dots.length);
+  assert.equal(previewGraph(0, 4).dots.length, 0);
+  assert.equal(previewGraph(10, 0).dots.every((dot) => dot.hub === null), true);
+  for (const dot of large.dots) {
+    assert.ok(large.hubs[dot.hub]);
+    assert.ok(Math.hypot(dot.x, dot.y) <= 1);
+  }
+  const max = previewGraph(4294967295, 4294967295);
+  assert.equal(max.hubs.length, 10);
+  assert.equal(max.dots.length, 54);
+});
+
+test("all real peers have deterministic finite positions and bounded preview sizes", () => {
   const records = [{ alias: "Local", own: true, memories: 45, projects: 2 },
     ...Array.from({ length: 150 }, (_, i) => ({ alias: `Visible ${i}`, memories: i * 100000, projects: i }))];
   const first = sceneNodes(records), again = sceneNodes(records);
@@ -42,7 +59,7 @@ test("all real peers have deterministic finite positions and bounded sphere size
   assert.equal(new Set(first.map(({ position }) => position.join(","))).size, records.length);
   for (const node of first) {
     assert.ok(node.position.every(Number.isFinite));
-    assert.ok(node.radius > 0 && node.radius <= 46);
+    assert.ok(node.radius > 0 && node.radius <= 97);
   }
 });
 
