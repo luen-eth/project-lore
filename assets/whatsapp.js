@@ -1,13 +1,61 @@
 /* WhatsApp integration panel:
    - Multi-Device login via QR code SVG OR 8-character phone pairing code;
-   - Owner personal phone (`+...`) + DeepSeek v4 Flash (`deepseek-flash`)
-     API key and prompt configuration;
+   - Owner personal phone (`+...`), DeepSeek or Claude API key, available
+     model selection and prompt configuration;
    - Phone address book (Rehber): view numbers seen in chats, name/rename/edit
      or delete contacts (shared with agents' `whatsapp_contacts` tool);
    - Incoming and outgoing message monitor with filters and quick send.
    Built with plain DOM (`textContent` only) so it satisfies the page CSP. */
 (() => {
   "use strict";
+
+  function modelChoices(body, provider) {
+    if (!body || body.provider !== provider || !Array.isArray(body.models)) {
+      throw new Error("The model list could not be read. Please try again.");
+    }
+    const seen = new Set();
+    return body.models.map((model) => {
+      if (!model || typeof model.id !== "string" || !model.id.trim() ||
+          model.id.length > 200 || /[\u0000-\u001f\u007f]/.test(model.id)) {
+        throw new Error("The provider returned an invalid model list.");
+      }
+      return { id: model.id, name: typeof model.name === "string" && model.name.trim() ? model.name : model.id,
+        lifecycle: model.lifecycle || "" };
+    }).filter((model) => {
+      if (seen.has(model.id) || model.lifecycle === "retired") return false;
+      seen.add(model.id);
+      return true;
+    });
+  }
+
+  // A provider/key change or a closed form invalidates an in-flight list,
+  // even when the shared reauthentication request cannot be aborted.
+  function createModelDiscovery({ request, apply, pending, fail }) {
+    let revision = 0;
+    return {
+      cancel() { revision++; pending(false); },
+      async load(provider, apiKey) {
+        const own = ++revision;
+        pending(true);
+        try {
+          const payload = { provider };
+          if (apiKey && apiKey.trim()) payload.api_key = apiKey.trim();
+          const body = await request(payload);
+          if (own !== revision) return;
+          apply(modelChoices(body, provider));
+        } catch (error) {
+          if (own === revision) fail(error.message || "Could not load models. Please try again.");
+        } finally {
+          if (own === revision) pending(false);
+        }
+      },
+    };
+  }
+
+  if (typeof module === "object" && module.exports) {
+    module.exports = { modelChoices, createModelDiscovery };
+    return;
+  }
 
   const $ = (id) => document.getElementById(id);
   const app = $("app");
@@ -57,6 +105,8 @@
     editingContact: null,
     pairPhoneInput: "",
     pollTimer: null,
+    settingsCleanup: null,
+    loadRevision: 0,
   };
 
   const toggle = el("button", "ghost", "WhatsApp");
@@ -114,9 +164,12 @@
   }
 
   function closePanel() {
+    ui.loadRevision++;
     panel.hidden = true;
     toggle.setAttribute("aria-expanded", "false");
     ui.editingContact = null;
+    if (ui.settingsCleanup) ui.settingsCleanup();
+    ui.settingsCleanup = null;
     stopPolling();
   }
 
@@ -224,38 +277,58 @@
     return body;
   }
 
+  function currentLoad(revision) {
+    const loginNode = $("login");
+    return revision === ui.loadRevision && !panel.hidden && (!loginNode || loginNode.hidden);
+  }
+
   async function load() {
+    const revision = ++ui.loadRevision;
+    if (!currentLoad(revision)) return;
     try {
-      ui.data = await requestJson("/admin/api/whatsapp");
+      const data = await requestJson("/admin/api/whatsapp");
+      if (!currentLoad(revision)) return;
+      ui.data = data;
       if (ui.filter.contact || ui.filter.direction || ui.filter.search) {
-        await loadFilteredMessages();
+        await loadFilteredMessages(revision);
       }
-      render();
+      if (currentLoad(revision)) render();
     } catch (err) {
-      say(err.message || "Could not load WhatsApp status.", "bad");
+      if (currentLoad(revision)) say(err.message || "Could not load WhatsApp status.", "bad");
     }
   }
 
   async function refreshSilent() {
+    const revision = ui.loadRevision;
+    if (!currentLoad(revision)) return;
     try {
       const fresh = await requestJson("/admin/api/whatsapp");
+      if (!currentLoad(revision)) return;
       const prevQr = ui.data && ui.data.bridge ? ui.data.bridge.qr_svg : null;
       const prevState = ui.data && ui.data.bridge ? ui.data.bridge.state : null;
       const prevCount = ui.data && ui.data.messages ? ui.data.messages.length : 0;
       const prevTop = prevCount ? ui.data.messages[0].id : 0;
       ui.data = fresh;
       if (ui.filter.contact || ui.filter.direction || ui.filter.search) {
-        await loadFilteredMessages();
+        await loadFilteredMessages(revision);
       }
+      if (!currentLoad(revision)) return;
       const nextTop = ui.data.messages && ui.data.messages.length ? ui.data.messages[0].id : 0;
       if (
         fresh.bridge.qr_svg !== prevQr ||
         fresh.bridge.state !== prevState ||
         nextTop !== prevTop
       ) {
-        // Avoid wiping inputs while the admin is typing in Connection/Settings or Contact edit.
         const active = document.activeElement;
-        if (!active || !panel.contains(active) || (active.tagName !== "INPUT" && active.tagName !== "TEXTAREA")) {
+        if (ui.tab === "connection") {
+          // QR updates must not replace a provider/key draft or a pending
+          // model discovery request, even while a button/select has focus.
+          const connection = scroll.querySelector(".wa-connection");
+          if (connection && (!active || !connection.contains(active))) {
+            connection.replaceWith(renderConnectionSection());
+          }
+          updateBadge();
+        } else if (!active || !panel.contains(active) || !["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) {
           render();
         } else {
           updateBadge();
@@ -266,14 +339,14 @@
     }
   }
 
-  async function loadFilteredMessages() {
+  async function loadFilteredMessages(revision = ui.loadRevision) {
     const params = new URLSearchParams();
     if (ui.filter.contact) params.set("contact", ui.filter.contact);
     if (ui.filter.direction) params.set("direction", ui.filter.direction);
     if (ui.filter.search) params.set("search", ui.filter.search);
     params.set("limit", "80");
     const res = await requestJson("/admin/api/whatsapp/messages?" + params.toString());
-    if (ui.data) ui.data.messages = res.messages || [];
+    if (currentLoad(revision) && ui.data) ui.data.messages = res.messages || [];
   }
 
   function updateBadge() {
@@ -292,6 +365,9 @@
   }
 
   function render() {
+    if (!currentLoad(ui.loadRevision)) return;
+    if (ui.settingsCleanup) ui.settingsCleanup();
+    ui.settingsCleanup = null;
     scroll.replaceChildren();
     updateBadge();
     if (!ui.data) {
@@ -303,7 +379,7 @@
     for (const [id, label] of [
       ["messages", `Messages (${(ui.data.messages || []).length})`],
       ["contacts", `Contacts / Rehber (${(ui.data.contacts || []).length})`],
-      ["connection", "Login & DeepSeek Config"],
+      ["connection", "Login & Assistant"],
     ]) {
       const btn = button(label, ui.tab === id ? "active" : "", () => {
         ui.tab = id;
@@ -326,7 +402,7 @@
 
   function renderConnectionSection() {
     const b = ui.data.bridge || {};
-    const card = el("section", "board-item");
+    const card = el("section", "board-item wa-connection");
     const headRow = el("div", "board-item-head");
     headRow.append(
       el("span", "board-title", "1. WhatsApp Login (QR Code or Phone Pairing Code)"),
@@ -455,15 +531,23 @@
 
   function renderSettingsSection() {
     const s = ui.data.settings || {};
+    const activeProvider = s.assistant_provider || "deepseek";
+    const activeModel = s.assistant_model || s.deepseek_model || "";
+    const providerInfo = (id) => (s.providers || []).find((p) => p.id === id) || {
+      id, name: id === "anthropic" ? "Claude (Anthropic)" : "DeepSeek",
+      model: id === "deepseek" ? s.deepseek_model || "" : "",
+      has_key: id === "deepseek" && !!s.has_deepseek_key,
+      key_hint: id === "deepseek" ? s.deepseek_hint || "" : "",
+    };
     const card = el("section", "board-item");
     card.append(
-      el("div", "board-item-head", "2. Personal Number & DeepSeek v4 Flash Lore Assistant")
+      el("div", "board-item-head", "2. Personal Number & Lore Assistant")
     );
     card.append(
       el(
         "p",
         "muted small-text",
-        "When a direct WhatsApp message arrives from your personal phone number below, DeepSeek v4 Flash (`deepseek-flash`) answers using your API key and executes your commands directly on Lore (memory, tasks, contacts, mail, servers, Dokploy, GitHub)."
+        "When a direct WhatsApp message arrives from your personal phone number, your selected model answers using your API key and works with Lore. Your existing permissions and confirmation password still apply."
       )
     );
 
@@ -472,7 +556,7 @@
         el(
           "p",
           "small-text",
-          `Owner phone: ${s.owner_phone || "not set"} · Model: ${s.deepseek_model || "deepseek-flash"} · API key: ${s.has_deepseek_key ? "set (••••" + s.deepseek_hint + ")" : "not set"}`
+          `Owner phone: ${s.owner_phone || "not set"} · Provider: ${providerInfo(activeProvider).name} · Model: ${activeModel || "not selected"} · API key: ${providerInfo(activeProvider).has_key ? "set" : "not set"}`
         )
       );
       return card;
@@ -484,82 +568,194 @@
     enabledLabel.append(enabledBox, el("span", "", " Auto-reply & execute Lore commands for messages from my personal number"));
 
     const ownerInput = input("text", "+900001234567", s.owner_phone || "");
-    const modelSelect = document.createElement("select");
-    for (const [val, label] of [
-      ["deepseek-flash", "DeepSeek v4 Flash (deepseek-flash)"],
-      ["deepseek-v4-pro", "DeepSeek v4 Pro (deepseek-v4-pro)"],
-    ]) {
-      const opt = el("option", "", label);
-      opt.value = val;
-      modelSelect.append(opt);
+    const providerSelect = document.createElement("select");
+    providerSelect.dataset.waProvider = "";
+    for (const [id, name] of [["deepseek", "DeepSeek"], ["anthropic", "Claude (Anthropic)"]]) {
+      const opt = el("option", "", name);
+      opt.value = id;
+      providerSelect.append(opt);
     }
-    modelSelect.value = s.deepseek_model || "deepseek-flash";
+    providerSelect.value = activeProvider;
 
-    const keyHint = s.has_deepseek_key
-      ? `Saved (ends in ••••${s.deepseek_hint}) — leave empty to keep`
-      : "sk-… (stored encrypted in Vault)";
-    const keyInput = input("password", keyHint, "");
+    const keyInput = input("password", "", "");
+    keyInput.dataset.waKey = "";
+    const modelSelect = document.createElement("select");
+    modelSelect.dataset.waModel = "";
+    modelSelect.setAttribute("aria-describedby", "wa-model-status");
+    const modelStatus = el("p", "small-text muted wa-model-status");
+    modelStatus.id = "wa-model-status";
+    modelStatus.setAttribute("role", "status");
+    modelStatus.setAttribute("aria-live", "polite");
     const promptInput = document.createElement("textarea");
     promptInput.rows = 3;
     promptInput.placeholder = "Optional extra instructions for your WhatsApp assistant…";
     promptInput.value = s.system_prompt || "";
 
-    const actionsRow = el("div", "board-actions");
-    actionsRow.append(
-      button("Save Config", "", async () => {
-        try {
-          await requestJson("/admin/api/whatsapp/settings", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              assistant_enabled: enabledBox.checked,
-              owner_phone: ownerInput.value.trim(),
-              deepseek_model: modelSelect.value,
-              deepseek_key: keyInput.value.trim(),
-              system_prompt: promptInput.value,
-            }),
-          });
-          keyInput.value = "";
-          say("Saved WhatsApp & DeepSeek configuration.", "ok");
-          load();
-        } catch (err) {
-          say(err.message, "bad");
-        }
-      })
-    );
-    if (s.has_deepseek_key) {
-      actionsRow.append(
-        button("Remove API Key", "danger", async () => {
-          try {
-            await requestJson("/admin/api/whatsapp/settings", {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ clear_deepseek_key: true }),
-            });
-            say("Removed stored DeepSeek API key.", "ok");
-            load();
-          } catch (err) {
-            say(err.message, "bad");
-          }
-        })
-      );
+    let loading = false, saving = false, closed = false;
+    let available = new Set();
+    function report(text, bad) {
+      modelStatus.textContent = text;
+      modelStatus.className = "small-text wa-model-status " + (bad ? "bad" : "muted");
     }
+    function option(value, label, disabled) {
+      const node = el("option", "", label);
+      node.value = value;
+      node.disabled = !!disabled;
+      modelSelect.append(node);
+    }
+    function busy() {
+      providerSelect.disabled = saving;
+      keyInput.disabled = saving;
+      modelSelect.disabled = saving || loading || !available.size;
+      loadButton.disabled = saving || loading || (!keyInput.value.trim() && !providerInfo(providerSelect.value).has_key);
+      saveButton.disabled = saving || loading;
+      removeButton.disabled = saving || loading;
+      loadButton.textContent = loading ? "Loading models…" : "Load available models";
+    }
+    function seedSelection(changedKey) {
+      available = new Set();
+      modelSelect.replaceChildren();
+      const info = providerInfo(providerSelect.value);
+      if (!changedKey && info.model) option(info.model, `${info.model} · saved selection`, true);
+      else option("", "Load models, then choose a model", true);
+      modelSelect.value = !changedKey ? info.model || "" : "";
+      keyInput.placeholder = info.has_key
+        ? `${info.key_source === "environment" ? "Configured on server" : "Saved"}${info.key_hint ? " (••••" + info.key_hint + ")" : ""} — leave empty to keep`
+        : "Enter your API key";
+      removeButton.hidden = !info.has_stored_key;
+      report(changedKey ? "Load models with this key before saving." :
+        info.has_key ? "Load the provider's available models to change your selection." : "Enter an API key, then load its available models.");
+      busy();
+    }
+    const loadButton = button("Load available models", "", () => loadModels());
+    loadButton.dataset.waLoadModels = "";
+    const discovery = createModelDiscovery({
+      request: (payload) => requestJson("/admin/api/whatsapp/models", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      }),
+      pending: (value) => { loading = value; busy(); },
+      apply: (models) => {
+        const selected = modelSelect.value;
+        available = new Set(models.map((model) => model.id));
+        modelSelect.replaceChildren();
+        const info = providerInfo(providerSelect.value);
+        if (!available.has(selected)) {
+          if (!keyInput.value.trim() && selected && selected === info.model) {
+            option(selected, `${selected} · saved model is not in this list`, true);
+          } else option("", "Choose a model", true);
+        }
+        for (const model of models) {
+          option(model.id, (model.name === model.id ? model.id : `${model.name} · ${model.id}`) +
+            (model.lifecycle === "deprecated" ? " · deprecated" : ""));
+        }
+        modelSelect.value = available.has(selected) || (!keyInput.value.trim() && selected === info.model) ? selected : "";
+        report(models.length ? `${models.length} model${models.length === 1 ? "" : "s"} returned for this API key.` : "The provider returned no available models for this key.");
+      },
+      fail: (message) => report(message, true),
+    });
+    function loadModels() {
+      if (closed || saving || !currentLoad(ui.loadRevision)) return;
+      if (!keyInput.value.trim() && !providerInfo(providerSelect.value).has_key) {
+        report("Enter an API key first.", true);
+        keyInput.focus();
+        return;
+      }
+      return discovery.load(providerSelect.value, keyInput.value);
+    }
+    const saveButton = button("Save Config", "", async () => {
+      const provider = providerSelect.value, model = modelSelect.value, key = keyInput.value.trim();
+      const changed = provider !== activeProvider || model !== activeModel || !!key;
+      if (changed && (!model || !available.has(model))) {
+        report("Load models with this API key and choose a model before saving.", true);
+        return;
+      }
+      saving = true;
+      busy();
+      try {
+        await requestJson("/admin/api/whatsapp/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            assistant_enabled: enabledBox.checked,
+            owner_phone: ownerInput.value.trim(),
+            assistant_provider: provider,
+            assistant_model: model,
+            assistant_key: key,
+            system_prompt: promptInput.value,
+          }),
+        });
+        keyInput.value = "";
+        if (closed) return;
+        say("Saved WhatsApp assistant configuration.", "ok");
+        await load();
+      } catch (err) {
+        if (!closed) say(err.message, "bad");
+      } finally {
+        saving = false;
+        busy();
+      }
+    });
+    saveButton.dataset.waSave = "";
+    const removeButton = button("Remove saved API key", "danger", async () => {
+      saving = true;
+      busy();
+      try {
+        await requestJson("/admin/api/whatsapp/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ assistant_provider: providerSelect.value, clear_assistant_key: true }),
+        });
+        keyInput.value = "";
+        if (closed) return;
+        say("Removed the provider's saved API key.", "ok");
+        await load();
+      } catch (err) {
+        if (!closed) say(err.message, "bad");
+      } finally {
+        saving = false;
+        busy();
+      }
+    });
+    removeButton.dataset.waRemoveKey = "";
+    providerSelect.addEventListener("change", () => {
+      discovery.cancel();
+      keyInput.value = "";
+      seedSelection(false);
+      if (providerInfo(providerSelect.value).has_key) loadModels();
+    });
+    keyInput.addEventListener("input", () => {
+      discovery.cancel();
+      seedSelection(!!keyInput.value.trim());
+    });
+    const actionsRow = el("div", "board-actions");
+    actionsRow.append(saveButton, removeButton);
+    const keyRow = el("div", "wa-key-controls");
+    keyRow.append(field("API key (stored encrypted)", keyInput), loadButton);
+    ui.settingsCleanup = () => {
+      closed = true;
+      discovery.cancel();
+      keyInput.value = "";
+    };
+    seedSelection(false);
 
     card.append(
       enabledLabel,
       field("My personal phone number (+country code)", ownerInput),
-      field("DeepSeek model", modelSelect),
-      field("DeepSeek API key", keyInput),
+      field("Assistant provider", providerSelect),
+      keyRow,
+      field("Assistant model", modelSelect),
+      modelStatus,
       field("Extra assistant instructions (optional)", promptInput),
       actionsRow,
       renderPasswordBox(s),
       renderReportsBox(s)
     );
+    if (providerInfo(activeProvider).has_key) loadModels();
     return card;
   }
 
   /* The password WhatsApp asks for before a change or a vault read. lore
-     checks it itself: it never reaches DeepSeek or the message log. */
+     checks it itself: it never reaches the model provider or message log. */
   function renderPasswordBox(s) {
     const box = el("section", "board-item wa-box");
     box.append(
@@ -796,13 +992,14 @@
     dirSelect.value = ui.filter.direction;
     const searchFilter = input("text", "Search text…", ui.filter.search);
     const apply = async () => {
+      const revision = ++ui.loadRevision;
       ui.filter = {
         contact: contactFilter.value.trim(),
         direction: dirSelect.value,
         search: searchFilter.value.trim(),
       };
-      await loadFilteredMessages();
-      render();
+      await loadFilteredMessages(revision);
+      if (currentLoad(revision)) render();
     };
     dirSelect.addEventListener("change", apply);
     contactFilter.addEventListener("change", apply);

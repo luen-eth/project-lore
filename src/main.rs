@@ -168,6 +168,7 @@ async fn run() -> Result<()> {
                     "LORE_RECAPTCHA_SECRET_KEY",
                     "LORE_VAULT_KEY",
                     "LORE_WHATSAPP_DEEPSEEK_KEY",
+                    "LORE_WHATSAPP_ANTHROPIC_KEY",
                 ]
                 .map(|name| env_or(name, "")),
             )

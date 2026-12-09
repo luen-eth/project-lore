@@ -78,9 +78,16 @@
   let current = null;
   let busy = false;
   let initialized = false;
+  let mapView = null;
   let restoringHistory = false;
   let returnTo = location.pathname === "/admin" ? location.pathname + location.search + location.hash : "/admin";
   const mayManage = () => ALL_PERMISSIONS.every(can);
+
+  function replaceContent(...nodes) {
+    mapView?.destroy();
+    mapView = null;
+    content.replaceChildren(...nodes);
+  }
 
   function say(text, bad = false) {
     status.textContent = text;
@@ -124,6 +131,8 @@
     say("");
     syncControls();
     focusSection();
+    mapView?.destroy();
+    mapView = window.LoreGatewayMap?.mount(fragment) || null;
     // Server-side action errors are HTML with role=alert even at HTTP 200.
     // Keep that alert visible; never infer a successful save from the status.
   }
@@ -141,7 +150,7 @@
       const documentPage = new DOMParser().parseFromString(html, "text/html");
       const fragment = documentPage.querySelector("#gateway-content > [data-gateway-page]");
       if (!fragment) throw new Error("This Gateway view is unavailable. Reload Lore and try again.");
-      content.replaceChildren(document.importNode(fragment, true));
+      replaceContent(document.importNode(fragment, true));
       // Successful native actions redirect to settings or notifications. Error
       // responses remain on /action, which is never used as a page address.
       const redirected = gatewayTarget(responseUrl, location.origin);
@@ -160,7 +169,7 @@
     const wasOpen = !panel.hidden;
     requests.cancel();
     panel.hidden = true;
-    content.replaceChildren();
+    replaceContent();
     say("");
     current = null;
     syncControls();
@@ -176,7 +185,7 @@
     if (location.pathname === "/admin") returnTo = location.pathname + location.search + location.hash;
     if (url.pathname === SETTINGS && !mayManage()) {
       url = new URL(MAP, location.origin);
-      content.replaceChildren();
+      replaceContent();
       address(url, true);
     }
     // Some older modules have their own open/close lifecycle instead of a
@@ -260,7 +269,7 @@
       }
     } else if (reload && !panel.hidden && target) {
       // A changed account or permission set must not inherit rendered records.
-      content.replaceChildren();
+      replaceContent();
       open(target.href, { fromHistory: true });
     }
   }

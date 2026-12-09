@@ -12,8 +12,10 @@ const MAP: &str = "/admin/gateway/map";
 const ACTION: &str = "/admin/gateway/action";
 const STYLE_PATH: &str = "/admin/gateway.css";
 const SCRIPT_PATH: &str = "/admin/gateway.js";
+const MAP_SCRIPT_PATH: &str = "/admin/gateway-map.js";
 pub(super) const STYLE: &str = include_str!("../../assets/gateway.css");
 pub(super) const SCRIPT: &str = include_str!("../../assets/gateway.js");
+pub(super) const MAP_SCRIPT: &str = include_str!("../../assets/gateway-map.js");
 
 pub(super) const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", PAGE, Access::Everything),
@@ -21,6 +23,7 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
     // Static shell assets contain no Gateway data, like the other admin assets.
     ("GET", STYLE_PATH, Access::Public),
     ("GET", SCRIPT_PATH, Access::Public),
+    ("GET", MAP_SCRIPT_PATH, Access::Public),
     ("POST", ACTION, Access::Everything),
 ];
 
@@ -35,6 +38,10 @@ pub(super) fn routes() -> Router<Arc<Admin>> {
         .route(
             SCRIPT_PATH,
             get(|| async { asset("text/javascript; charset=utf-8", SCRIPT) }),
+        )
+        .route(
+            MAP_SCRIPT_PATH,
+            get(|| async { asset("text/javascript; charset=utf-8", MAP_SCRIPT) }),
         )
         .route(ACTION, post(action).layer(DefaultBodyLimit::max(8192)))
 }
@@ -78,24 +85,38 @@ async fn settings(State(admin): State<Arc<Admin>>, Query(query): Query<PageQuery
 }
 
 async fn map(State(admin): State<Arc<Admin>>, Extension(user): Extension<SignedIn>) -> Response {
-    let result = match &admin.gateway {
-        Some(node) if node.settings().is_ok_and(|settings| settings.connected) => {
-            node.directory().await
-        }
-        _ => {
-            return page(
-                "Discover Lore",
-                "<p>Connect this server under Gateway settings to discover other Lore servers.</p>",
-            );
-        }
+    let Some(node) = &admin.gateway else {
+        return page("Discover Lore", "<p>Gateway is unavailable on this server.</p>");
     };
-    match result {
-        Ok(peers) => page("Discover Lore", &render_map(&peers, user.perms.is_all())),
-        Err(_) => page(
-            "Discover Lore",
-            "<p>The gateway is temporarily unavailable.</p>",
+    let Ok(settings) = node.settings() else {
+        return page("Discover Lore", "<p>Gateway data is unavailable.</p>");
+    };
+    let own_counts = admin.db.gateway_counts().ok();
+    let (peers, notice) = if settings.connected {
+        match node.directory().await {
+            Ok(peers) => (peers, None),
+            Err(_) => (
+                Vec::new(),
+                Some("The gateway could not be reached. Only this Lore is shown; refresh to try again."),
+            ),
+        }
+    } else {
+        (
+            Vec::new(),
+            Some("Connect this Lore under Connection and sharing to discover other Lore servers."),
+        )
+    };
+    page(
+        "Discover Lore",
+        &render_map(
+            &peers,
+            &settings.alias,
+            own_counts,
+            settings.fingerprint.as_deref(),
+            user.perms.is_all(),
+            notice,
         ),
-    }
+    )
 }
 
 fn page(title: &str, content: &str) -> Response {
@@ -138,38 +159,65 @@ fn form(kind: &str) -> String {
     )
 }
 
-fn render_map(peers: &[Peer], can_request: bool) -> String {
-    if peers.is_empty() {
-        return "<p>No Lore servers are listed yet.</p>".to_owned();
+fn render_map(
+    peers: &[Peer],
+    own_alias: &str,
+    own_counts: Option<(u32, u32)>,
+    own_id: Option<&str>,
+    can_request: bool,
+    notice: Option<&str>,
+) -> String {
+    // The directory is already permission-filtered. Keep its public projection:
+    // name and two counts, plus the existing administrator-only request link.
+    // A server may list itself; its authenticated local card appears only once.
+    let mut others = peers.iter().filter(|peer| Some(peer.id.as_str()) != own_id).collect::<Vec<_>>();
+    others.sort_by(|left, right| left.alias.cmp(&right.alias).then(left.id.cmp(&right.id)));
+    let mut out = format!(
+        r#"<section data-gateway-map aria-labelledby="gateway-map-heading"><div class="section-head"><div><h2 id="gateway-map-heading">Lore network</h2><p>Your Lore and {} other visible server(s)</p></div><a href="{MAP}">Refresh map</a></div><p class="gateway-map-note">Each sphere is a Lore server. The map shares names and counts; reading records requires permission.</p>"#,
+        others.len()
+    );
+    if let Some(message) = notice {
+        let _ = write!(out, r#"<p class="gateway-map-notice" role="status">{}</p>"#, escaped(message));
+    } else if others.is_empty() {
+        out.push_str("<p class=\"gateway-map-notice\">No other Lore servers are listed yet.</p>");
     }
-    let scale = peers
-        .iter()
-        .map(|p| p.memories.max(p.projects))
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let mut out = String::from(r#"<section class="sky" aria-label="Connected Lore servers">"#);
-    for peer in peers {
-        let _ = write!(
-            out,
-            r#"<details class="star"><summary><span class="point" aria-hidden="true"></span>{}</summary><div class="system"><label>Memories <meter min="0" max="{scale}" value="{}"></meter><b>{}</b></label><label>Projects <meter min="0" max="{scale}" value="{}"></meter><b>{}</b></label>"#,
-            escaped(&peer.alias),
-            peer.memories,
-            peer.memories,
-            peer.projects,
-            peer.projects
+    out.push_str(r#"<div class="gateway-map-toolbar" data-map-controls hidden><div class="gateway-map-tools"><button type="button" class="ghost small" data-map-reset>Reset view</button><button type="button" class="ghost small" data-map-zoom="in" aria-label="Zoom in">+</button><button type="button" class="ghost small" data-map-zoom="out" aria-label="Zoom out">−</button><button type="button" class="ghost small" data-map-motion aria-pressed="false">Pause rotation</button></div><span class="muted small-text" id="gateway-map-help">Drag to rotate · scroll or pinch to zoom · select a sphere</span></div><div class="gateway-map-stage" data-map-stage hidden><canvas data-map-canvas tabindex="0" role="img" aria-label="Interactive 3D map of visible Lore servers. Arrow keys rotate; plus and minus zoom; Home resets. The server list below provides the same information." aria-describedby="gateway-map-help"></canvas></div><div class="gateway-map-selection" data-map-selection hidden><p data-map-selected role="status" aria-live="polite"></p><button type="button" class="ghost small" data-map-details>View selected Lore</button></div><p class="muted small-text" data-map-status>The server list is available below, with or without the visual map.</p><div class="gateway-map-list" aria-label="Visible Lore servers">"#);
+    let own_alias = if own_alias.trim().is_empty() { "This Lore" } else { own_alias };
+    render_map_card(&mut out, own_alias, own_counts, true, None);
+    for peer in others {
+        render_map_card(
+            &mut out,
+            &peer.alias,
+            Some((peer.memories, peer.projects)),
+            false,
+            can_request.then_some(peer.id.as_str()),
         );
-        if can_request {
-            let _ = write!(
-                out,
-                r#"<a href="{PAGE}?peer={}#request">Request access</a>"#,
-                escaped(&peer.id)
-            );
-        }
-        out.push_str("</div></details>");
     }
-    out.push_str("</section>");
+    out.push_str("</div></section>");
     out
+}
+
+fn render_map_card(
+    out: &mut String,
+    alias: &str,
+    counts: Option<(u32, u32)>,
+    own: bool,
+    request_peer: Option<&str>,
+) {
+    let (memories, projects) = counts.map(|(memories, projects)| (memories.to_string(), projects.to_string()))
+        .unwrap_or_default();
+    let _ = write!(
+        out,
+        r#"<details class="gateway-map-card" data-gateway-node data-memories="{memories}" data-projects="{projects}" data-own="{own}"><summary><span class="gateway-map-dot" aria-hidden="true"></span><span class="gateway-map-name">{}</span>{}</summary><div class="gateway-map-card-body"><dl><div><dt>Memories</dt><dd>{}</dd></div><div><dt>Projects</dt><dd>{}</dd></div></dl>"#,
+        escaped(alias),
+        if own { "<span class=\"pill\">This Lore</span>" } else { "" },
+        if memories.is_empty() { "Unavailable" } else { &memories },
+        if projects.is_empty() { "Unavailable" } else { &projects },
+    );
+    if let Some(peer) = request_peer {
+        let _ = write!(out, r#"<a href="{PAGE}?peer={}#request">Request access</a>"#, escaped(peer));
+    }
+    out.push_str("</div></details>");
 }
 
 async fn render_settings(node: &Node, peer: Option<&str>) -> lore_gateway::Result<String> {

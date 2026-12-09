@@ -775,12 +775,20 @@ impl AssistantHost for Lore {
     /// work from WhatsApp too. The open one is reused until it idles out.
     fn ensure_assistant_session(&self) -> Result<String, String> {
         let agent = WHATSAPP_ASSISTANT_AGENT;
+        let settings = self.db.whatsapp_settings().map_err(internal)?;
+        let provider = if settings.assistant_provider == "anthropic" {
+            "Claude (Anthropic)"
+        } else {
+            "DeepSeek"
+        };
+        let model = format!("{provider} / {}", settings.assistant_model());
         if let Some(id) = self.db.latest_explicit_session(agent).map_err(internal)?
             && self
                 .db
                 .touch_session(&id, agent, false, self.idle_hours)
                 .is_ok()
         {
+            let _ = self.db.set_session_model(&id, &model);
             return Ok(id);
         }
         let session = self
@@ -792,16 +800,12 @@ impl AssistantHost for Lore {
                 repo: "none".into(),
                 commit: "none".into(),
                 branch: String::new(),
-                title: "WhatsApp DeepSeek Assistant".into(),
+                title: "WhatsApp Lore Assistant".into(),
                 implicit: false,
             })
             .map_err(internal)?;
         let _ = self.db.set_session_token_agent(&session.id, agent);
-        let model = match self.db.whatsapp_settings().map(|s| s.deepseek_model) {
-            Ok(model) if model == "deepseek-v4-pro" => "DeepSeek V4 Pro",
-            _ => "DeepSeek V4 Flash",
-        };
-        let _ = self.db.set_session_model(&session.id, model);
+        let _ = self.db.set_session_model(&session.id, &model);
         Ok(session.id)
     }
 

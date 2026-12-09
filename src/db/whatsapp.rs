@@ -1,4 +1,4 @@
-//! WhatsApp integration storage: settings (with the DeepSeek API key
+//! WhatsApp integration storage: settings (with provider API keys
 //! sealed under `LORE_VAULT_KEY`), the phone address book (`whatsapp_contacts`,
 //! editable by both the owner and agents), and the incoming/outgoing
 //! message log (`whatsapp_messages`).
@@ -108,6 +108,24 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("whatsapp_settings", "pin_hash", "TEXT NOT NULL DEFAULT ''"),
     // Comma-separated report kinds the owner is told about on WhatsApp.
     ("whatsapp_settings", "notify", "TEXT NOT NULL DEFAULT ''"),
+    // Keep the original DeepSeek columns so existing settings and seals work.
+    (
+        "whatsapp_settings",
+        "assistant_provider",
+        "TEXT NOT NULL DEFAULT 'deepseek'",
+    ),
+    ("whatsapp_settings", "anthropic_model", "TEXT NOT NULL DEFAULT ''"),
+    (
+        "whatsapp_settings",
+        "anthropic_secret_nonce",
+        "BLOB NOT NULL DEFAULT X''",
+    ),
+    (
+        "whatsapp_settings",
+        "anthropic_secret",
+        "BLOB NOT NULL DEFAULT X''",
+    ),
+    ("whatsapp_settings", "anthropic_secret_hint", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 /// What lore can report to the owner on WhatsApp, as (id, label). The
@@ -205,6 +223,27 @@ pub fn normalize_deepseek_model(raw: &str) -> Result<String, String> {
     Ok(mapped.to_string())
 }
 
+pub fn normalize_assistant_provider(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "deepseek" | "anthropic" => Ok(raw.trim().to_string()),
+        _ => Err("choose DeepSeek or Anthropic as the assistant provider".into()),
+    }
+}
+
+/// Empty means that no Anthropic model has been selected yet. Actual request
+/// callers require a nonempty ID returned by that provider's models API.
+pub fn normalize_anthropic_model(raw: &str) -> Result<String, String> {
+    let model = raw.trim();
+    if model.chars().count() > MAX_MODEL_CHARS
+        || !model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("invalid Anthropic model name".into());
+    }
+    Ok(model.to_string())
+}
+
 fn clean_single_line(raw: &str, max: usize, label: &str) -> Result<String, String> {
     let cleaned: String = raw
         .chars()
@@ -242,10 +281,15 @@ pub struct StoredWhatsappSettings {
     /// Report kinds the owner wants on WhatsApp (see `NOTIFY_KINDS`).
     pub notify: Vec<String>,
     pub assistant_enabled: bool,
+    pub assistant_provider: String,
     pub deepseek_model: String,
     pub secret_nonce: Vec<u8>,
     pub secret: Vec<u8>,
     pub secret_hint: String,
+    pub anthropic_model: String,
+    pub anthropic_secret_nonce: Vec<u8>,
+    pub anthropic_secret: Vec<u8>,
+    pub anthropic_secret_hint: String,
     pub system_prompt: String,
     pub updated_at: String,
 }
@@ -259,10 +303,15 @@ impl Default for StoredWhatsappSettings {
             pin_hash: String::new(),
             notify: Vec::new(),
             assistant_enabled: true,
+            assistant_provider: "deepseek".into(),
             deepseek_model: DEFAULT_DEEPSEEK_MODEL.into(),
             secret_nonce: Vec::new(),
             secret: Vec::new(),
             secret_hint: String::new(),
+            anthropic_model: String::new(),
+            anthropic_secret_nonce: Vec::new(),
+            anthropic_secret: Vec::new(),
+            anthropic_secret_hint: String::new(),
             system_prompt: String::new(),
             updated_at: String::new(),
         }
@@ -272,6 +321,18 @@ impl Default for StoredWhatsappSettings {
 impl StoredWhatsappSettings {
     pub fn has_secret(&self) -> bool {
         !self.secret.is_empty() && !self.secret_nonce.is_empty()
+    }
+
+    pub fn has_anthropic_secret(&self) -> bool {
+        !self.anthropic_secret.is_empty() && !self.anthropic_secret_nonce.is_empty()
+    }
+
+    pub fn assistant_model(&self) -> &str {
+        if self.assistant_provider == "anthropic" {
+            &self.anthropic_model
+        } else {
+            &self.deepseek_model
+        }
     }
 }
 
@@ -287,10 +348,16 @@ pub struct WhatsappSettingsPatch {
     pub pin_hash: Option<String>,
     pub notify: Option<Vec<String>>,
     pub assistant_enabled: Option<bool>,
+    pub assistant_provider: Option<String>,
     pub deepseek_model: Option<String>,
     /// `Some(Some((nonce, ciphertext, hint)))` replaces the stored key;
     /// `Some(None)` clears it; `None` keeps the existing key untouched.
     pub secret: Option<Option<SealedWhatsappSecret>>,
+    pub anthropic_model: Option<String>,
+    pub anthropic_secret: Option<Option<SealedWhatsappSecret>>,
+    /// Compare the stored provider key after a remote model lookup, before
+    /// applying its result. A concurrent key replacement must be retried.
+    pub expected_provider_secret: Option<(String, Vec<u8>, Vec<u8>)>,
     pub system_prompt: Option<String>,
 }
 
@@ -359,44 +426,66 @@ pub struct WhatsappMessageFilter {
     pub limit: usize,
 }
 
+fn whatsapp_settings_from_connection(conn: &Connection) -> Result<StoredWhatsappSettings> {
+    let row = conn
+        .query_row(
+            "SELECT enabled, owner_phone, assistant_enabled, deepseek_model,
+                    secret_nonce, secret, secret_hint, system_prompt, updated_at,
+                    owner_lid, pin_hash, notify, assistant_provider, anthropic_model,
+                    anthropic_secret_nonce, anthropic_secret, anthropic_secret_hint
+             FROM whatsapp_settings WHERE id = 1",
+            [],
+            |row| {
+                Ok(StoredWhatsappSettings {
+                    enabled: row.get::<_, i64>(0)? != 0,
+                    owner_phone: row.get(1)?,
+                    assistant_enabled: row.get::<_, i64>(2)? != 0,
+                    deepseek_model: row.get(3)?,
+                    secret_nonce: row.get(4)?,
+                    secret: row.get(5)?,
+                    secret_hint: row.get(6)?,
+                    system_prompt: row.get(7)?,
+                    updated_at: row.get(8)?,
+                    owner_lid: row.get(9)?,
+                    pin_hash: row.get(10)?,
+                    notify: normalize_notify(
+                        &row.get::<_, String>(11)?
+                            .split(',')
+                            .map(str::to_string)
+                            .collect::<Vec<_>>(),
+                    ),
+                    assistant_provider: row.get(12)?,
+                    anthropic_model: row.get(13)?,
+                    anthropic_secret_nonce: row.get(14)?,
+                    anthropic_secret: row.get(15)?,
+                    anthropic_secret_hint: row.get(16)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or_default())
+}
+
 impl Db {
     pub fn whatsapp_settings(&self) -> Result<StoredWhatsappSettings> {
-        let conn = self.lock();
-        let row = conn
-            .query_row(
-                "SELECT enabled, owner_phone, assistant_enabled, deepseek_model,
-                        secret_nonce, secret, secret_hint, system_prompt, updated_at,
-                        owner_lid, pin_hash, notify
-                 FROM whatsapp_settings WHERE id = 1",
-                [],
-                |row| {
-                    Ok(StoredWhatsappSettings {
-                        enabled: row.get::<_, i64>(0)? != 0,
-                        owner_phone: row.get(1)?,
-                        assistant_enabled: row.get::<_, i64>(2)? != 0,
-                        deepseek_model: row.get(3)?,
-                        secret_nonce: row.get(4)?,
-                        secret: row.get(5)?,
-                        secret_hint: row.get(6)?,
-                        system_prompt: row.get(7)?,
-                        updated_at: row.get(8)?,
-                        owner_lid: row.get(9)?,
-                        pin_hash: row.get(10)?,
-                        notify: normalize_notify(
-                            &row.get::<_, String>(11)?
-                                .split(',')
-                                .map(str::to_string)
-                                .collect::<Vec<_>>(),
-                        ),
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row.unwrap_or_default())
+        whatsapp_settings_from_connection(&self.lock())
     }
 
     pub fn save_whatsapp_settings(&self, patch: &WhatsappSettingsPatch) -> Result<()> {
-        let mut current = self.whatsapp_settings()?;
+        // Merge and compare under one lock; do not overwrite settings changed
+        // while a provider models request was in flight.
+        let conn = self.lock();
+        let mut current = whatsapp_settings_from_connection(&conn)?;
+        if let Some((provider, nonce, secret)) = &patch.expected_provider_secret {
+            let (stored_nonce, stored_secret) = match provider.as_str() {
+                "deepseek" => (&current.secret_nonce, &current.secret),
+                "anthropic" => (&current.anthropic_secret_nonce, &current.anthropic_secret),
+                _ => bail!("invalid assistant provider"),
+            };
+            if nonce != stored_nonce || secret != stored_secret {
+                bail!("the provider key changed while models were being checked; reload and try again");
+            }
+        }
         if let Some(enabled) = patch.enabled {
             current.enabled = enabled;
         }
@@ -428,6 +517,10 @@ impl Db {
         if let Some(assistant_enabled) = patch.assistant_enabled {
             current.assistant_enabled = assistant_enabled;
         }
+        if let Some(ref provider) = patch.assistant_provider {
+            current.assistant_provider =
+                normalize_assistant_provider(provider).map_err(|why| anyhow::anyhow!(why))?;
+        }
         if let Some(ref model) = patch.deepseek_model {
             current.deepseek_model =
                 normalize_deepseek_model(model).map_err(|why| anyhow::anyhow!(why))?;
@@ -446,18 +539,37 @@ impl Db {
                 }
             }
         }
+        if let Some(ref model) = patch.anthropic_model {
+            current.anthropic_model =
+                normalize_anthropic_model(model).map_err(|why| anyhow::anyhow!(why))?;
+        }
+        if let Some(ref secret_change) = patch.anthropic_secret {
+            match secret_change {
+                Some((nonce, secret, hint)) => {
+                    current.anthropic_secret_nonce = nonce.clone();
+                    current.anthropic_secret = secret.clone();
+                    current.anthropic_secret_hint = hint.clone();
+                }
+                None => {
+                    current.anthropic_secret_nonce.clear();
+                    current.anthropic_secret.clear();
+                    current.anthropic_secret_hint.clear();
+                }
+            }
+        }
         if let Some(ref prompt) = patch.system_prompt {
             current.system_prompt = clean_multiline(prompt, MAX_PROMPT_CHARS, "system prompt")
                 .map_err(|why| anyhow::anyhow!(why))?;
         }
-        let conn = self.lock();
         conn.execute(
             &format!(
                 "INSERT INTO whatsapp_settings (
                     id, enabled, owner_phone, assistant_enabled, deepseek_model,
                     secret_nonce, secret, secret_hint, system_prompt, owner_lid, pin_hash,
-                    notify, updated_at
-                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, {NOW})
+                    notify, assistant_provider, anthropic_model, anthropic_secret_nonce,
+                    anthropic_secret, anthropic_secret_hint, updated_at
+                 ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                           ?12, ?13, ?14, ?15, ?16, {NOW})
                  ON CONFLICT (id) DO UPDATE SET
                     enabled = excluded.enabled,
                     owner_phone = excluded.owner_phone,
@@ -470,6 +582,11 @@ impl Db {
                     owner_lid = excluded.owner_lid,
                     pin_hash = excluded.pin_hash,
                     notify = excluded.notify,
+                    assistant_provider = excluded.assistant_provider,
+                    anthropic_model = excluded.anthropic_model,
+                    anthropic_secret_nonce = excluded.anthropic_secret_nonce,
+                    anthropic_secret = excluded.anthropic_secret,
+                    anthropic_secret_hint = excluded.anthropic_secret_hint,
                     updated_at = excluded.updated_at"
             ),
             params![
@@ -484,6 +601,11 @@ impl Db {
                 current.owner_lid,
                 current.pin_hash,
                 current.notify.join(","),
+                current.assistant_provider,
+                current.anthropic_model,
+                current.anthropic_secret_nonce,
+                current.anthropic_secret,
+                current.anthropic_secret_hint,
             ],
         )?;
         Ok(())
@@ -934,6 +1056,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn provider_columns_migrate_without_changing_the_legacy_key() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO whatsapp_settings (id, deepseek_model, secret_nonce, secret, secret_hint, updated_at)
+             VALUES (1, 'deepseek-flash', X'0102', X'0304', 'unit', '2026-01-01T00:00:00Z')",
+            [],
+        ).unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let settings = whatsapp_settings_from_connection(&conn).unwrap();
+        assert_eq!(settings.assistant_provider, "deepseek");
+        assert_eq!(settings.assistant_model(), "deepseek-flash");
+        assert_eq!(settings.secret_nonce, vec![1, 2]);
+        assert_eq!(settings.secret, vec![3, 4]);
+        assert!(!settings.has_anthropic_secret());
+        assert!(settings.anthropic_model.is_empty());
+    }
+
+    #[test]
+    fn provider_settings_keep_keys_separate_and_reject_a_stale_key_snapshot() {
+        let (db, _dir) = temp_db("providers");
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            secret: Some(Some((vec![1], vec![2], "deep".into()))),
+            anthropic_secret: Some(Some((vec![3], vec![4], "anth".into()))),
+            assistant_provider: Some("anthropic".into()),
+            anthropic_model: Some("claude-example".into()),
+            ..Default::default()
+        }).unwrap();
+        let settings = db.whatsapp_settings().unwrap();
+        assert_eq!(settings.assistant_model(), "claude-example");
+        assert_eq!(settings.secret, vec![2]);
+        assert_eq!(settings.anthropic_secret, vec![4]);
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            anthropic_secret: Some(Some((vec![5], vec![6], "next".into()))),
+            ..Default::default()
+        }).unwrap();
+        assert!(db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            anthropic_model: Some("claude-stale-selection".into()),
+            expected_provider_secret: Some(("anthropic".into(), vec![3], vec![4])),
+            ..Default::default()
+        }).is_err());
+        assert_eq!(db.whatsapp_settings().unwrap().anthropic_model, "claude-example");
+        db.save_whatsapp_settings(&WhatsappSettingsPatch {
+            secret: Some(None),
+            ..Default::default()
+        }).unwrap();
+        let settings = db.whatsapp_settings().unwrap();
+        assert!(!settings.has_secret());
+        assert_eq!(settings.assistant_provider, "anthropic");
+        assert_eq!(settings.anthropic_secret, vec![6]);
+        assert_eq!(settings.assistant_model(), "claude-example");
+    }
+
+    #[test]
     fn a_schema_15_database_gains_the_lid_columns_and_keeps_its_rows() {
         let dir = crate::testdir::temp(format!("lore-wa-cols-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1176,6 +1353,7 @@ mod tests {
             deepseek_model: Some("deepseek-v4-flash".into()),
             secret: Some(Some((vec![1, 2], vec![3, 4], "ab12".into()))),
             system_prompt: Some("Kısa yanıt ver.".into()),
+            ..Default::default()
         })
         .unwrap();
         let settings = db.whatsapp_settings().unwrap();

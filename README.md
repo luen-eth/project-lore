@@ -129,12 +129,25 @@ Queries take a few tens of milliseconds because everything happens in one proces
 
 **The WhatsApp assistant.** With WhatsApp linked in the admin page, messages
 from the owner (recognised by their personal number, or by WhatsApp's fixed
-id after **This is me** in the message list) are answered by DeepSeek, which
-can use the tools above. The model gets up to 24 turns per request. The final
+id after **This is me** in the message list) are answered by the selected
+DeepSeek or Claude model, which can use the tools above. Under **Login &
+Assistant**, choose the provider, enter its API key, click **Load available
+models**, select a model and save. Lore queries the provider with that key;
+the choices come from its current catalog, not a fixed list. Changing the
+provider, model or key is validated again before saving. Discovery makes no
+inference request; the provider's billing, rate and model-access limits still
+apply when the assistant answers. Claude uses an Anthropic developer API key
+for the intended workspace.
+
+Each provider's key is stored separately, encrypted in the vault. Existing
+DeepSeek settings remain valid. Server operators may also supply
+`LORE_WHATSAPP_DEEPSEEK_KEY` or `LORE_WHATSAPP_ANTHROPIC_KEY`; removing a saved
+key leaves an environment fallback in effect. The model gets up to 24 turns
+per request. The final
 turn has tool calls disabled so it can report what it found and what remains.
 If the owner sets a **confirmation password** in WhatsApp settings, changes,
 vault and database reads, `ssh` and mail sending wait until the owner sends the
-password as a message on its own. lore checks it itself (DeepSeek never sees it, and
+password as a message on its own. lore checks it itself (the model never sees it, and
 the stored message is masked), keeps the gate open for 10 minutes and runs the
 waiting request; five wrong tries close it for 15 minutes. Under **Reports on
 WhatsApp** the owner ticks which events (sessions ending, notes, to-dos, board
@@ -1407,6 +1420,14 @@ the last nonce per chain for EVM wallets) and the signing log.
 `/admin` is a live window into the brain. Every entry is a neuron: colour is the
 project, lines join entries that are about related things. Agents sit around the
 graph as diamonds.
+
+**Lore Gateway → Discover Lore** shows this Lore and the other visible
+Gateway members as illuminated spheres in an interactive 3D map. Drag to
+rotate, scroll or pinch to zoom, and select a sphere to see its shared memory
+and project counts. The same records remain available in the keyboard-accessible
+list below the map. Names and counts come from the authenticated directory;
+viewing a sphere does not grant access to another Lore's memories. Connection
+and sharing settings and access requests remain in the same Lore page.
 
 ![An agent searching: beams run from the agent to the entries it found](docs/live.jpg)
 

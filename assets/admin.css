@@ -1278,6 +1278,13 @@ button.link:hover { color: var(--text); }
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start;
 }
 .wa-messages > *, .wa-contacts > * { margin: 0; }
+.wa-key-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
+.wa-model-status { margin: 0; overflow-wrap: anywhere; }
+.wa-model-status.bad { color: var(--danger); }
+@media (max-width: 760px) {
+  .wa-key-controls { grid-template-columns: minmax(0, 1fr); }
+  .wa-key-controls > button { justify-self: start; }
+}
 .wa-filters { padding-top: 4px; }
 .wa-note { margin: 0; }
 .wa-box { display: grid; gap: 8px; margin-top: 14px; }

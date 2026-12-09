@@ -1334,7 +1334,7 @@ fn build_id() -> String {
     databases::SCRIPT.hash(&mut hasher);
     whatsapp::SCRIPT.hash(&mut hasher);
     wallets::SCRIPT.hash(&mut hasher);
-    (gateway::SCRIPT, gateway::STYLE).hash(&mut hasher);
+    (gateway::SCRIPT, gateway::MAP_SCRIPT, gateway::STYLE).hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
