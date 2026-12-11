@@ -1991,6 +1991,16 @@ mod tests {
         assert!(text.contains("`mcp__lore__hello`"), "{text}");
         assert!(text.contains("ALL_TOOLS"), "{text}");
         assert!(text.ends_with(crate::server::INSTRUCTIONS), "{text}");
+        let hello_example = text
+            .lines()
+            .find(|line| line.starts_with(r#"{"project":"#))
+            .expect("the first hello call has a complete argument example");
+        let hello: crate::server::HelloArgs = serde_json::from_str(hello_example).unwrap();
+        assert_eq!(hello.project, "example");
+        assert_eq!(hello.path, "/work/example");
+        assert_eq!(hello.repo, "none");
+        assert_eq!(hello.commit, "none");
+        assert!(hello.model.is_some());
         assert!(!text.contains("lore_run_") && !text.contains("lore_term_"));
     }
 

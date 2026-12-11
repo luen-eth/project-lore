@@ -85,7 +85,6 @@ function fixture() {
       state.source = null;
       state.pollAgain = false;
     },
-    signedOutNotice: (reason) => { context.reason = reason; },
     refresh: async () => { context.refreshed = (context.refreshed || 0) + 1; },
     renderAgents() {}, renderStats() {}, loadSessions() {}, boardActivity() {}, filesActivity() {},
     onActivity() {}, agentColor() {}, renderEmbeddingStatus() {}, loadEmbeddings() {},
@@ -124,14 +123,13 @@ test("disconnected and silent streams fall back to the data poll", async () => {
   }
 });
 
-test("expired sessions close the stream before requesting more data", async () => {
+test("address-invalidated sessions close the stream and return to sign-in", async () => {
   const f = fixture();
   const old = f.state.source;
   f.session.authenticated = false;
   f.session.signed_out = "address";
   await f.context.fallbackPoll();
   assert.equal(f.context.signedOut, true);
-  assert.equal(f.context.reason, "address");
   assert.equal(old.closed, true);
   assert.deepEqual(f.requests, ["/admin/api/session"]);
 });

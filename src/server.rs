@@ -56,9 +56,16 @@ Lore is the user's shared long-term memory across coding agents and sessions.
 Every new chat must begin with `hello`, before any other lore tool. It opens a session \
 for this chat and returns the briefing: how to address the user, the language to reply \
 in, and the rules the user wants followed. Follow the briefing for the whole chat; it \
-is given once per chat and is not repeated on later calls. Pass `model` to `hello`: the \
-model you run as, the way a person would name it (e.g. `Claude Opus 5.5`); every entry \
-you log shows it.
+is given once per chat and is not repeated on later calls.
+
+Pass all five required fields together in the first `hello` call: `project`, `path`, \
+`repo`, `commit`, and `title`. Also pass `model`, the model you run as, as a person \
+would name it. Use the actual absolute working directory for `path`, the task's \
+project if one was assigned (otherwise the lowercase repository or folder name), \
+and the outputs of `git remote get-url origin` and `git rev-parse HEAD` for `repo` \
+and `commit`. Use `none` for either Git value if unavailable. For example, in a \
+non-Git workspace at /work/example, the complete argument object is:
+{\"project\":\"example\",\"path\":\"/work/example\",\"repo\":\"none\",\"commit\":\"none\",\"title\":\"Review project setup\",\"model\":\"Claude Opus 5.5\"}
 
 Pass the `session_id` that `hello` returns to every other lore tool in this chat. Keep \
 the session current: call `checkin` each time you finish a meaningful step, and `bye` \
