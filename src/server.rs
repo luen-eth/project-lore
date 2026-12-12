@@ -5279,7 +5279,12 @@ impl Lore {
             .as_ref()
             .is_some_and(|runner| runner.is_builtin(actor) || runner.is_builtin(feed_agent));
         let tools_line = self.tools_line(client_tools, builtin);
-        Ok(briefing(
+        let browser_policy = if builtin {
+            format!("{}\n\n", crate::taskrunner::BUILTIN_BROWSER_RULE)
+        } else {
+            String::new()
+        };
+        Ok(browser_policy + &briefing(
             session,
             &address,
             &language,
