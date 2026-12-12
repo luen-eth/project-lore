@@ -64,6 +64,35 @@ pub fn moved_to_board(body: &str) -> Option<i64> {
 /// with a repository of its own or one recorded for the project.
 pub const GENERAL_PROJECT: &str = "general";
 
+const SEARCH_SCHEMA: &str = r#"
+CREATE INDEX IF NOT EXISTS task_identity ON tasks(sync_id);
+CREATE INDEX IF NOT EXISTS message_identity ON messages(sync_id);
+CREATE TRIGGER IF NOT EXISTS task_identity_insert AFTER INSERT ON tasks
+WHEN NEW.sync_id IS NULL BEGIN
+    UPDATE tasks SET sync_id = hex(randomblob(16)) WHERE id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS message_identity_insert AFTER INSERT ON messages
+WHEN NEW.sync_id IS NULL BEGIN
+    UPDATE messages SET sync_id = hex(randomblob(16)) WHERE id = NEW.id;
+END;
+CREATE INDEX IF NOT EXISTS entries_pending ON entries(id) WHERE embedding IS NULL;
+CREATE INDEX IF NOT EXISTS files_pending ON files(id) WHERE embedding IS NULL;
+CREATE INDEX IF NOT EXISTS entries_pending_next ON entries(id) WHERE embedding_next IS NULL;
+CREATE INDEX IF NOT EXISTS files_pending_next ON files(id) WHERE embedding_next IS NULL;
+INSERT OR IGNORE INTO meta(key, value) VALUES ('brain_revision', '0');
+INSERT OR IGNORE INTO meta(key, value) VALUES ('brain_epoch', hex(randomblob(16)));
+CREATE TRIGGER IF NOT EXISTS brain_insert AFTER INSERT ON entries BEGIN
+    UPDATE meta SET value = value + 1 WHERE key = 'brain_revision';
+END;
+CREATE TRIGGER IF NOT EXISTS brain_delete AFTER DELETE ON entries BEGIN
+    UPDATE meta SET value = value + 1 WHERE key = 'brain_revision';
+END;
+CREATE TRIGGER IF NOT EXISTS brain_update AFTER UPDATE OF
+    project, kind, title, body, tags, files, agent, model, created_at, embedding ON entries BEGIN
+    UPDATE meta SET value = value + 1 WHERE key = 'brain_revision';
+END;
+"#;
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS entries (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -292,7 +321,7 @@ END;
 "#;
 
 const COLUMNS: &str = "id, project, kind, title, body, tags, files, agent, created_at, updated_at, \
-                       path, repo, commit_hash, branch, dirty, session_id, model";
+                       path, repo, commit_hash, branch, dirty, session_id, model, todo_task_id";
 
 /// The columns of a session row, in the order `Session::from_row` reads them.
 const SESSION_COLUMNS: &str = "id, agent, project, path, repo, commit_hash, branch, \
@@ -415,7 +444,9 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// (`wallets`, `wallet_events`, `wallet_nonces`, see `db/wallets.rs`); an
 /// older binary ignores them. 17: named model API keys and owner-selected
 /// security update policies with execution evidence (additive tables).
-pub const SCHEMA_VERSION: i64 = 17;
+/// Version 18 adds board links, stable task and message identities,
+/// pending-vector indexes and a graph revision updated on each write.
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// The schema version that adds the embedding switch's columns.
 pub const EMBEDDING_SWITCH_SCHEMA_VERSION: i64 = 14;
@@ -475,6 +506,9 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     // `hello`, and copied onto each entry logged in the session.
     ("sessions", "model", "TEXT NOT NULL DEFAULT ''"),
     ("entries", "model", "TEXT NOT NULL DEFAULT ''"),
+    ("entries", "todo_task_id", "INTEGER"),
+    ("tasks", "sync_id", "TEXT"),
+    ("messages", "sync_id", "TEXT"),
     // The mailbox's server and login, in clear: they are sealed into the
     // stored password as associated data. Empty for the HTTP services.
     ("vault", "host", "TEXT NOT NULL DEFAULT ''"),
@@ -574,6 +608,8 @@ pub struct Entry {
     /// 5.5"), as its session reported it; empty when unknown.
     #[serde(default)]
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_task_id: Option<i64>,
 }
 
 impl Entry {
@@ -596,6 +632,7 @@ impl Entry {
             dirty: row.get(14)?,
             session_id: row.get(15)?,
             model: row.get(16)?,
+            todo_task_id: row.get(17)?,
         })
     }
 
@@ -1432,6 +1469,11 @@ pub struct Backup {
     /// The shared to-do list.
     #[serde(default)]
     pub tasks: Vec<Task>,
+    /// Stable identities survive renumbering during merge. Missing in older JSON.
+    #[serde(default)]
+    pub task_keys: std::collections::BTreeMap<i64, String>,
+    #[serde(default)]
+    pub message_keys: std::collections::BTreeMap<i64, String>,
     /// The messages and handoff notes.
     #[serde(default)]
     pub messages: Vec<Message>,
@@ -1531,6 +1573,8 @@ pub struct Synapse {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Brain {
+    #[serde(skip)]
+    pub revision: String,
     pub total_entries: i64,
     pub neurons: Vec<Neuron>,
     pub synapses: Vec<Synapse>,
@@ -1901,6 +1945,10 @@ impl Db {
             {
                 anyhow::bail!("a failure injected by a test");
             }
+            conn.execute(
+                "UPDATE meta SET value = hex(randomblob(16)) WHERE key = 'brain_epoch'",
+                [],
+            )?;
             check_database_integrity(&conn)
         })();
         if let Err(error) = verified {
@@ -2360,21 +2408,31 @@ impl Db {
         };
         let profile = self.profile()?;
         let rules = self.rules()?;
-        let tasks = {
+        let (tasks, task_keys) = {
             let conn = self.lock();
-            let sql = format!("SELECT {TASK_COLUMNS} FROM tasks ORDER BY id");
+            let sql = format!("SELECT {TASK_COLUMNS}, sync_id FROM tasks ORDER BY id");
             let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map([], Task::from_row)?;
-            rows.collect::<rusqlite::Result<_>>()?
+            let mut keys = std::collections::BTreeMap::new();
+            let rows = stmt.query_map([], |row| {
+                let task = Task::from_row(row)?;
+                keys.insert(task.id, row.get("sync_id")?);
+                Ok(task)
+            })?;
+            (rows.collect::<rusqlite::Result<_>>()?, keys)
         };
         // Messages and their read marks are read under one lock: a mark for
         // a message written in between would make the backup fail its own
         // validation on restore.
-        let (messages, message_reads) = {
+        let (messages, message_reads, message_keys) = {
             let conn = self.lock();
-            let sql = format!("SELECT {MESSAGE_COLUMNS} FROM messages ORDER BY id");
+            let sql = format!("SELECT {MESSAGE_COLUMNS}, sync_id FROM messages ORDER BY id");
             let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map([], Message::from_row)?;
+            let mut keys = std::collections::BTreeMap::new();
+            let rows = stmt.query_map([], |row| {
+                let message = Message::from_row(row)?;
+                keys.insert(message.id, row.get("sync_id")?);
+                Ok(message)
+            })?;
             let messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
             let mut stmt = conn.prepare(
                 "SELECT message_id, agent, read_at FROM message_reads ORDER BY message_id, agent",
@@ -2387,7 +2445,7 @@ impl Db {
                 })
             })?;
             let message_reads: Vec<MessageRead> = rows.collect::<rusqlite::Result<_>>()?;
-            (messages, message_reads)
+            (messages, message_reads, keys)
         };
         let files = {
             use base64::Engine;
@@ -2425,6 +2483,8 @@ impl Db {
             profile,
             rules,
             tasks,
+            task_keys,
+            message_keys,
             messages,
             message_reads,
             files,
@@ -2450,7 +2510,8 @@ impl Db {
         let tx = conn.transaction()?;
         let reusable = reusable_vectors(&tx, backup)?;
         tx.execute_batch(
-            "DELETE FROM entries; DELETE FROM activity; DELETE FROM agents;
+            "UPDATE meta SET value = hex(randomblob(16)) WHERE key = 'brain_epoch';
+             DELETE FROM entries; DELETE FROM activity; DELETE FROM agents;
              DELETE FROM run_writes WHERE kind = 'entry';
              DELETE FROM sqlite_sequence WHERE name IN ('entries', 'activity');",
         )?;
@@ -2482,12 +2543,17 @@ impl Db {
                  DELETE FROM sqlite_sequence WHERE name IN ('tasks', 'messages', 'task_notes');",
             )?;
         }
+        let task_ids: std::collections::HashSet<_> = backup.tasks.iter().map(|t| t.id).collect();
         for entry in &backup.entries {
+            let linked = entry
+                .todo_task_id
+                .or_else(|| moved_to_board(&entry.body))
+                .filter(|id| entry.kind == "todo" && replaces_board && task_ids.contains(id));
             tx.execute(
                 "INSERT INTO entries (id, project, kind, title, body, tags, files, agent,
                                       created_at, updated_at, path, repo, commit_hash, branch,
-                                      dirty, session_id, model)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                                      dirty, session_id, model, todo_task_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     entry.id,
                     entry.project,
@@ -2505,7 +2571,8 @@ impl Db {
                     entry.branch,
                     entry.dirty,
                     entry.session_id,
-                    entry.model
+                    entry.model,
+                    linked
                 ],
             )?;
             if let Some(vector) = reusable.get(&entry.id) {
@@ -2632,9 +2699,9 @@ impl Db {
                 "INSERT INTO tasks (id, project, title, body, status, assignee, created_by,
                                       claimed_by, done_by, done_commit, note, session_id,
                                       created_at, updated_at, done_at, repo,
-                                      dokploy_project_id, cloudflare_zone, manual, manual_by)
+                                      dokploy_project_id, cloudflare_zone, manual, manual_by, sync_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19, ?20)",
+                         ?16, ?17, ?18, ?19, ?20, ?21)",
                 params![
                     task.id,
                     task.project,
@@ -2655,7 +2722,8 @@ impl Db {
                     task.dokploy_project_id,
                     task.cloudflare_zone,
                     task.manual.then_some(true),
-                    (task.manual && !task.manual_by.is_empty()).then_some(task.manual_by.as_str())
+                    (task.manual && !task.manual_by.is_empty()).then_some(task.manual_by.as_str()),
+                    backup.task_keys.get(&task.id)
                 ],
             )?;
         }
@@ -2693,8 +2761,8 @@ impl Db {
             tx.execute(
                 "INSERT INTO messages (id, kind, project, from_agent, to_agent, body,
                                          session_id, created_at, delivered_to,
-                                         delivered_session, delivered_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                         delivered_session, delivered_at, sync_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     message.id,
                     message.kind,
@@ -2706,7 +2774,8 @@ impl Db {
                     message.created_at,
                     message.delivered_to,
                     message.delivered_session,
-                    message.delivered_at
+                    message.delivered_at,
+                    backup.message_keys.get(&message.id)
                 ],
             )?;
         }
@@ -2772,22 +2841,105 @@ impl Db {
         let tx = conn.transaction()?;
         let reusable = reusable_vectors(&tx, backup)?;
         let (mut added, mut present) = (0, 0);
-        for entry in &backup.entries {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM entries
-                 WHERE project = ?1 AND title = ?2 AND body = ?3 AND created_at = ?4)",
-                params![entry.project, entry.title, entry.body, entry.created_at],
-                |row| row.get(0),
+        // Match legacy backups by immutable fields. Current exports also
+        // distinguish identical records created in the same second.
+        let mut task_ids = HashMap::new();
+        for task in &backup.tasks {
+            let key = backup.task_keys.get(&task.id);
+            let identity = if key.is_some() {
+                "sync_id = ?1"
+            } else {
+                "?1 IS NULL"
+            };
+            let existing = tx
+                .query_row(
+                    &format!(
+                        "SELECT id FROM tasks WHERE {identity} AND project = ?2 AND title = ?3
+                          AND created_by = ?4 AND created_at = ?5 AND body = ?6 AND session_id IS ?7
+                          ORDER BY id LIMIT 1"
+                    ),
+                    params![
+                        key,
+                        task.project,
+                        task.title,
+                        task.created_by,
+                        task.created_at,
+                        task.body,
+                        task.session_id
+                    ],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?;
+            if let Some(id) = existing {
+                task_ids.insert(task.id, id);
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO tasks (project, title, body, status, assignee, created_by,
+                                      claimed_by, done_by, done_commit, note, session_id,
+                                      created_at, updated_at, done_at, repo,
+                                      dokploy_project_id, cloudflare_zone, manual, manual_by, sync_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                         ?16, ?17, ?18, ?19, ?20)",
+                params![
+                    task.project,
+                    task.title,
+                    task.body,
+                    task.status,
+                    task.assignee,
+                    task.created_by,
+                    task.claimed_by,
+                    task.done_by,
+                    task.done_commit,
+                    task.note,
+                    task.session_id,
+                    task.created_at,
+                    task.updated_at,
+                    task.done_at,
+                    task.repo,
+                    task.dokploy_project_id,
+                    task.cloudflare_zone,
+                    task.manual.then_some(true),
+                    (task.manual && !task.manual_by.is_empty()).then_some(task.manual_by.as_str()),
+                    backup.task_keys.get(&task.id)
+                ],
             )?;
-            if exists {
+            task_ids.insert(task.id, tx.last_insert_rowid());
+        }
+        let mut entry_ids = HashMap::new();
+        for incoming in &backup.entries {
+            let mut entry = incoming.clone();
+            let old = entry.todo_task_id.or_else(|| moved_to_board(&entry.body));
+            entry.todo_task_id = old
+                .filter(|_| entry.kind == "todo")
+                .and_then(|id| task_ids.get(&id).copied());
+            if let (Some(old), Some(new)) = (old, entry.todo_task_id)
+                && old != new
+                && let Some(pos) = entry.body.rfind(&moved_to_board_line(old))
+            {
+                entry.body.replace_range(
+                    pos..pos + moved_to_board_line(old).len(),
+                    &moved_to_board_line(new),
+                );
+            }
+            let existing = tx
+                .query_row(
+                    "SELECT id FROM entries WHERE project = ?1 AND title = ?2 AND body = ?3
+                 AND created_at = ?4 ORDER BY id LIMIT 1",
+                    params![entry.project, entry.title, entry.body, entry.created_at],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?;
+            if let Some(id) = existing {
+                entry_ids.insert(entry.id, id);
                 present += 1;
                 continue;
             }
             tx.execute(
                 "INSERT INTO entries (project, kind, title, body, tags, files, agent,
                                       created_at, updated_at, path, repo, commit_hash, branch,
-                                      dirty, session_id, model)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                                      dirty, session_id, model, todo_task_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     entry.project,
                     entry.kind,
@@ -2804,10 +2956,14 @@ impl Db {
                     entry.branch,
                     entry.dirty,
                     entry.session_id,
-                    entry.model
+                    entry.model,
+                    entry.todo_task_id
                 ],
             )?;
-            if let Some(vector) = reusable.get(&entry.id) {
+            entry_ids.insert(entry.id, tx.last_insert_rowid());
+            if entry.body == incoming.body
+                && let Some(vector) = reusable.get(&entry.id)
+            {
                 tx.execute(
                     "UPDATE entries SET embedding = ?2 WHERE id = ?1",
                     params![tx.last_insert_rowid(), vector],
@@ -2893,71 +3049,43 @@ impl Db {
                 ],
             )?;
         }
-        // The board comes along the same way: a task counts as present when
-        // the same writer added the same title at the same time, and a
-        // message when the same body arrived from the same agent at the same
-        // time. Read marks are carried over to the new message ids.
-        for task in &backup.tasks {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM tasks
-                 WHERE project = ?1 AND title = ?2 AND created_by = ?3 AND created_at = ?4)",
-                params![task.project, task.title, task.created_by, task.created_at],
-                |row| row.get(0),
-            )?;
-            if exists {
-                continue;
-            }
-            tx.execute(
-                "INSERT INTO tasks (project, title, body, status, assignee, created_by,
-                                      claimed_by, done_by, done_commit, note, session_id,
-                                      created_at, updated_at, done_at, repo,
-                                      dokploy_project_id, cloudflare_zone, manual, manual_by)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19)",
-                params![
-                    task.project,
-                    task.title,
-                    task.body,
-                    task.status,
-                    task.assignee,
-                    task.created_by,
-                    task.claimed_by,
-                    task.done_by,
-                    task.done_commit,
-                    task.note,
-                    task.session_id,
-                    task.created_at,
-                    task.updated_at,
-                    task.done_at,
-                    task.repo,
-                    task.dokploy_project_id,
-                    task.cloudflare_zone,
-                    task.manual.then_some(true),
-                    (task.manual && !task.manual_by.is_empty()).then_some(task.manual_by.as_str())
-                ],
-            )?;
-        }
         let mut arrived_messages: HashMap<i64, i64> = HashMap::new();
         for message in &backup.messages {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM messages
-                 WHERE kind = ?1 AND from_agent = ?2 AND body = ?3 AND created_at = ?4)",
-                params![
-                    message.kind,
-                    message.from_agent,
-                    message.body,
-                    message.created_at
-                ],
-                |row| row.get(0),
-            )?;
-            if exists {
+            let key = backup.message_keys.get(&message.id);
+            let identity = if key.is_some() {
+                "sync_id = ?1"
+            } else {
+                "?1 IS NULL"
+            };
+            let existing = tx
+                .query_row(
+                    &format!(
+                        "SELECT id FROM messages WHERE {identity} AND kind = ?2 AND from_agent = ?3
+                          AND body = ?4 AND created_at = ?5 AND project = ?6 AND to_agent = ?7
+                          AND session_id IS ?8 ORDER BY id LIMIT 1"
+                    ),
+                    params![
+                        key,
+                        message.kind,
+                        message.from_agent,
+                        message.body,
+                        message.created_at,
+                        message.project,
+                        message.to_agent,
+                        message.session_id
+                    ],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?;
+            if let Some(id) = existing {
+                arrived_messages.insert(message.id, id);
                 continue;
             }
             tx.execute(
                 "INSERT INTO messages (kind, project, from_agent, to_agent, body,
                                          session_id, created_at, delivered_to,
-                                         delivered_session, delivered_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                                         delivered_session, delivered_at, sync_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     message.kind,
                     message.project,
@@ -2968,7 +3096,8 @@ impl Db {
                     message.created_at,
                     message.delivered_to,
                     message.delivered_session,
-                    message.delivered_at
+                    message.delivered_at,
+                    backup.message_keys.get(&message.id)
                 ],
             )?;
             arrived_messages.insert(message.id, tx.last_insert_rowid());
@@ -3006,21 +3135,10 @@ impl Db {
             // Entry ids differ between stores: the link follows the entry
             // it named, found the way merging finds entries, or is dropped.
             let mut info = file.info.clone();
-            info.entry_id = match file.info.entry_id {
-                None => None,
-                Some(old) => match backup.entries.iter().find(|entry| entry.id == old) {
-                    None => None,
-                    Some(entry) => tx
-                        .query_row(
-                            "SELECT id FROM entries
-                             WHERE project = ?1 AND title = ?2 AND body = ?3 AND created_at = ?4
-                             ORDER BY id LIMIT 1",
-                            params![entry.project, entry.title, entry.body, entry.created_at],
-                            |row| row.get(0),
-                        )
-                        .optional()?,
-                },
-            };
+            info.entry_id = file
+                .info
+                .entry_id
+                .and_then(|id| entry_ids.get(&id).copied());
             insert_backup_file(&tx, None, &info, version, &content)?;
             if let Some(vector) = embedding {
                 tx.execute(
@@ -3435,19 +3553,23 @@ impl Db {
             return Ok(out);
         }
         let conn = self.lock();
-        // Only notes written for this very task (same id and created_at).
-        let mut stmt = conn.prepare(
-            "SELECT n.id, n.task_id, n.author, n.body, n.created_at
-             FROM task_notes n JOIN tasks t ON t.id = n.task_id
-             WHERE n.task_id = ?1 AND n.task_created = t.created_at
-             ORDER BY n.id",
-        )?;
-        for id in task_ids {
-            let notes = stmt
-                .query_map(params![id], TaskNote::from_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            if !notes.is_empty() {
-                out.insert(*id, notes);
+        // Bound parameters even for large boards. Preserve per-task order
+        // and exclude notes left over from another incarnation of an id.
+        let mut ids = task_ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        for chunk in ids.chunks(500) {
+            let sql = format!(
+                "SELECT n.id, n.task_id, n.author, n.body, n.created_at
+                 FROM task_notes n JOIN tasks t ON t.id = n.task_id
+                 WHERE n.task_id IN ({}) AND n.task_created = t.created_at
+                 ORDER BY n.task_id, n.id",
+                placeholders(chunk.len())
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            for row in stmt.query_map(params_from_iter(chunk), TaskNote::from_row)? {
+                let note = row?;
+                out.entry(note.task_id).or_default().push(note);
             }
         }
         Ok(out)
@@ -3468,19 +3590,31 @@ impl Db {
     }
 
     pub fn add_task(&self, new: &NewTask) -> Result<Task> {
+        self.add_authored_task(new, "", None)
+    }
+
+    /// Insert, attribute, and (for moves) link in one transaction. Both
+    /// clients may do work between reading the source and reaching here.
+    pub fn add_authored_task(
+        &self,
+        new: &NewTask,
+        author: &str,
+        source: Option<&Entry>,
+    ) -> Result<Task> {
         let (project, title, body) = normalize_task(&new.project, &new.title, &new.body)?;
         let assignee = new.assignee.trim().to_lowercase();
         let created_by = new.created_by.trim().to_lowercase();
         let targets = normalize_task_targets(&new.targets)?;
-        let conn = self.lock();
+        let mut guard = self.lock();
+        let conn = guard.transaction()?;
         let project = rename::resolve_alias(&conn, &project)?;
         conn.execute(
             "INSERT INTO tasks (project, title, body, assignee, created_by, session_id,
                                  created_at, updated_at, repo, dokploy_project_id,
-                                 cloudflare_zone, manual, manual_by)
+                                 cloudflare_zone, manual, manual_by, author)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6,
                      strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
-                     strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?7, ?8, ?9, ?10, ?11)",
+                     strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 project,
                 title,
@@ -3492,11 +3626,35 @@ impl Db {
                 targets.dokploy_project_id,
                 targets.cloudflare_zone,
                 new.manual.then_some(true),
-                new.manual.then_some(new.manual_by.as_str())
+                new.manual.then_some(new.manual_by.as_str()),
+                author.trim()
             ],
         )?;
         let id = conn.last_insert_rowid();
-        get_task(&conn, id)?.context("task vanished after insert")
+        if let Some(entry) = source {
+            let body = format!("{}\n\n{}", entry.body.trim_end(), moved_to_board_line(id));
+            let changed = conn.execute(
+                "UPDATE entries SET todo_task_id=?2, body=?3, embedding=NULL, embedding_next=NULL,
+                        updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+                 WHERE id=?1 AND todo_task_id IS NULL AND kind='todo'
+                   AND project=?4 AND title=?5 AND body=?6 AND created_at=?7",
+                params![
+                    entry.id,
+                    id,
+                    body,
+                    entry.project,
+                    entry.title,
+                    entry.body,
+                    entry.created_at
+                ],
+            )?;
+            if changed != 1 {
+                anyhow::bail!("the to-do changed or was already moved; reload before trying again");
+            }
+        }
+        let task = get_task(&conn, id)?.context("task vanished after insert")?;
+        conn.commit()?;
+        Ok(task)
     }
 
     /// One task by its id.
@@ -3682,8 +3840,90 @@ impl Db {
         statuses: &[&str],
         limit: usize,
     ) -> Result<Vec<Task>> {
+        let (filter, args) = Self::task_filter(project, statuses, false);
+        Self::read_tasks(&self.lock(), &filter, args, limit, 0)
+    }
+
+    pub fn pending_todos(
+        &self,
+        project: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<Entry>> {
+        Self::read_pending(&self.lock(), project, limit, offset)
+    }
+
+    const PENDING: &'static str = "FROM entries WHERE kind='todo' AND todo_task_id IS NULL
+                                   AND (?1 IS NULL OR project=?1)";
+
+    fn read_pending(
+        conn: &Connection,
+        project: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<Entry>> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {COLUMNS} {} ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3",
+            Self::PENDING
+        ))?;
+        let rows = stmt.query_map(
+            params![project, limit as i64, offset as i64],
+            Entry::from_row,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Tasks precede unlinked entries in a single, consistently paged list.
+    pub fn todo_page(
+        &self,
+        project: Option<&str>,
+        status: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<Task>, Vec<Entry>, usize)> {
+        let statuses: &[&str] = match status {
+            "done" => &["done"],
+            "all" => &[],
+            _ => &["open", "claimed"],
+        };
         let conn = self.lock();
-        let mut sql = format!("SELECT {TASK_COLUMNS} FROM tasks WHERE 1=1");
+        let (filter, args) = Self::task_filter(project, statuses, status == "manual");
+        let count: usize = conn.query_row(
+            &format!("SELECT COUNT(*) {filter}"),
+            params_from_iter(args.iter()),
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let tasks = if offset < count {
+            Self::read_tasks(&conn, &filter, args, limit, offset)?
+        } else {
+            Vec::new()
+        };
+        if matches!(status, "manual" | "done") {
+            return Ok((tasks, Vec::new(), count));
+        }
+        let pending: usize = conn.query_row(
+            &format!("SELECT COUNT(*) {}", Self::PENDING),
+            [project],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let entries = if tasks.len() < limit && pending > 0 {
+            Self::read_pending(
+                &conn,
+                project,
+                limit - tasks.len(),
+                offset.saturating_sub(count),
+            )?
+        } else {
+            Vec::new()
+        };
+        Ok((tasks, entries, count + pending))
+    }
+
+    fn task_filter(project: Option<&str>, statuses: &[&str], manual: bool) -> (String, Vec<Value>) {
+        let mut sql = String::from("FROM tasks WHERE 1=1");
+        if manual {
+            sql.push_str(" AND manual = 1");
+        }
         let mut args: Vec<Value> = Vec::new();
         if let Some(project) = project {
             sql.push_str(" AND project = ?");
@@ -3700,11 +3940,23 @@ impl Db {
                     .map(|status| Value::Text(status.to_string())),
             );
         }
+        (sql, args)
+    }
+
+    fn read_tasks(
+        conn: &Connection,
+        filter: &str,
+        mut args: Vec<Value>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<Task>> {
+        let mut sql = format!("SELECT {TASK_COLUMNS} {filter}");
         sql.push_str(
             " ORDER BY CASE status WHEN 'claimed' THEN 0 WHEN 'open' THEN 1 ELSE 2 END, \
-              created_at DESC, id DESC LIMIT ?",
+              created_at DESC, id DESC LIMIT ? OFFSET ?",
         );
         args.push(Value::Integer(limit as i64));
+        args.push(Value::Integer(offset as i64));
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args), Task::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -4146,9 +4398,10 @@ impl Db {
                 .filter(|term| haystack.contains(term.as_str()))
                 .count();
             let similarity = match vector {
-                Some(vector) => row
-                    .get::<_, Option<Vec<u8>>>(13)?
-                    .and_then(|blob| similarity(vector, &blob)),
+                Some(vector) => match row.get_ref(13)? {
+                    rusqlite::types::ValueRef::Blob(blob) => similarity(vector, blob),
+                    _ => None,
+                },
                 None => None,
             };
             let semantic = similarity.is_some_and(|s| s >= min_similarity);
@@ -4216,7 +4469,7 @@ impl Db {
     /// Stores a file version's vector in the column of the model that made
     /// it; `false` (nothing stored) when neither column belongs to it.
     pub fn store_file_embedding(&self, id: i64, vector: &Embedded) -> Result<bool> {
-        store_vector(&self.lock(), "files", id, vector)
+        store_vector(&self.lock(), "files", id, vector, None)
     }
 
     /// File versions that still need an embedding, oldest first.
@@ -4809,12 +5062,7 @@ impl Db {
 
     /// Changes whenever an entry is added, amended or removed.
     pub fn version(&self) -> Result<String> {
-        Ok(self.lock().query_row(
-            "SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) || ':' || COALESCE(MAX(updated_at), '')
-                    || ':' || COUNT(embedding) FROM entries",
-            [],
-            |row| row.get(0),
-        )?)
+        graph_revision(&self.lock())
     }
 
     /// Notes that an agent just made an authenticated request.
@@ -4919,6 +5167,7 @@ impl Db {
         use sha2::{Digest, Sha256};
 
         let conn = self.search_snapshot()?;
+        let revision = graph_revision(&conn)?;
         let embedding_model = meta_opt(&conn, "embedding_model")?;
         let mut digest = Sha256::new();
         let total_entries: i64 =
@@ -4987,7 +5236,9 @@ impl Db {
         if let Some((cached_version, brain)) = cache.as_ref()
             && *cached_version == version
         {
-            return Ok(brain.clone());
+            let mut result = brain.clone();
+            result.revision = revision;
+            return Ok(result);
         }
 
         // Every pair's similarity once (the matrix is symmetric), spread
@@ -5019,6 +5270,7 @@ impl Db {
         }
 
         let brain = Brain {
+            revision,
             total_entries,
             neurons,
             synapses,
@@ -5067,7 +5319,6 @@ impl Db {
     }
 
     /// The model a switch is embedding into `embedding_next`, if one runs.
-    #[cfg(test)]
     pub fn next_embedding_model(&self) -> Result<Option<String>> {
         meta_opt(&self.lock(), "embedding_model_next")
     }
@@ -5173,8 +5424,8 @@ impl Db {
     /// `embedding` for the model in use, `embedding_next` for the one a
     /// switch moves to. `false` (nothing stored) for any other model, so a
     /// vector computed just before a switch never lands among the new ones.
-    pub fn store_embedding(&self, id: i64, vector: &Embedded) -> Result<bool> {
-        store_vector(&self.lock(), "entries", id, vector)
+    pub fn store_embedding(&self, entry: &Entry, vector: &Embedded) -> Result<bool> {
+        store_vector(&self.lock(), "entries", entry.id, vector, Some(entry))
     }
 
     /// Entries that still need an embedding, oldest first.
@@ -5206,7 +5457,7 @@ impl Db {
         limit: usize,
         min_similarity: f32,
     ) -> Result<Vec<Hit>> {
-        const POOL: usize = 40;
+        let pool = limit.max(40);
         const RRF_K: f64 = 60.0;
 
         if limit == 0 {
@@ -5226,7 +5477,7 @@ impl Db {
                 "SELECT e.id FROM entries_fts
                  JOIN entries e ON e.id = entries_fts.rowid
                  WHERE entries_fts MATCH ? {filter}
-                 ORDER BY bm25(entries_fts, 8.0, 1.0, 4.0, 2.0) LIMIT {POOL}"
+                 ORDER BY bm25(entries_fts, 8.0, 1.0, 4.0, 2.0) LIMIT {pool}"
             );
             let mut args = vec![Value::Text(fts_query)];
             args.extend(filter_args.iter().cloned());
@@ -5241,13 +5492,14 @@ impl Db {
             let sql =
                 format!("SELECT id, embedding FROM entries WHERE embedding IS NOT NULL {filter}");
             let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params_from_iter(filter_args.iter().cloned()), |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })?;
+            let mut rows = stmt.query(params_from_iter(filter_args.iter().cloned()))?;
             let mut scored: Vec<(i64, f32)> = Vec::new();
-            for row in rows {
-                let (id, blob) = row?;
-                let Some(score) = similarity(query_vector, &blob) else {
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                let rusqlite::types::ValueRef::Blob(blob) = row.get_ref(1)? else {
+                    continue;
+                };
+                let Some(score) = similarity(query_vector, blob) else {
                     continue;
                 };
                 // Below-threshold scores still break RRF ties for text
@@ -5256,7 +5508,7 @@ impl Db {
                     similarities.insert(id, score);
                 }
                 if score >= min_similarity {
-                    keep_ranked(&mut scored, (id, score), POOL, |a, b| b.1.total_cmp(&a.1));
+                    keep_ranked(&mut scored, (id, score), pool, |a, b| b.1.total_cmp(&a.1));
                 }
             }
             for (id, score) in scored {
@@ -5478,6 +5730,27 @@ fn migrate(conn: &Connection) -> Result<()> {
     add_missing_columns(conn)?;
     add_columns(conn, EMBEDDING_SWITCH_COLUMNS)?;
     migrate_fts(conn)?;
+    // These columns also exist after upgrading a pre-switch store. Keep
+    // indexes and revision triggers out of the initial, pre-column schema.
+    conn.execute_batch(SEARCH_SCHEMA)?;
+    if schema_version(conn)? < 18 {
+        conn.execute_batch("UPDATE tasks SET sync_id = hex(randomblob(16)) WHERE sync_id IS NULL;
+                            UPDATE messages SET sync_id = hex(randomblob(16)) WHERE sync_id IS NULL;")?;
+        let mut stmt = conn
+            .prepare("SELECT id, body FROM entries WHERE kind='todo' AND todo_task_id IS NULL")?;
+        let legacy = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, body) in legacy {
+            if let Some(task) = moved_to_board(&body) {
+                conn.execute(
+                    "UPDATE entries SET todo_task_id = ?2 WHERE id = ?1 AND EXISTS
+                              (SELECT 1 FROM tasks WHERE id = ?2)",
+                    params![id, task],
+                )?;
+            }
+        }
+    }
     migrate_mail_default_full(conn)?;
     // A database from before the registry: every agent it has seen gets a
     // registry row, once, so it can have an avatar and be disabled.
@@ -6568,6 +6841,17 @@ fn meta_opt(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(Some(meta_value(conn, key)?).filter(|value| !value.is_empty()))
 }
 
+/// A new epoch distinguishes restores even when the counter is unchanged.
+/// The activity histogram rolls over daily without a database write.
+fn graph_revision(conn: &Connection) -> Result<String> {
+    Ok(conn.query_row(
+        "SELECT (SELECT value FROM meta WHERE key='brain_epoch') || ':' ||
+                (SELECT value FROM meta WHERE key='brain_revision') || ':' || date('now')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// Reads one `meta` key, or an empty string when it is not set.
 fn meta_value(conn: &Connection, key: &str) -> Result<String> {
     Ok(conn
@@ -6727,12 +7011,24 @@ fn comparable<'a>(conn: &Connection, vector: Option<&'a Embedded>) -> Result<Opt
 /// Cosine similarity of a query and a stored vector; `None` for a stored
 /// vector of another size, which cannot be of the same model.
 fn similarity(query: &[f32], blob: &[u8]) -> Option<f32> {
-    (blob.len() == query.len() * 4).then(|| dot(query, &decode_vector(blob)))
+    (blob.len() == std::mem::size_of_val(query)).then(|| {
+        query
+            .iter()
+            .zip(blob.as_chunks::<4>().0)
+            .map(|(a, b)| a * f32::from_le_bytes(*b))
+            .sum()
+    })
 }
 
 /// Writes a vector into `embedding` or `embedding_next` of `table`, by the
 /// model recorded for each; `false` when neither is its model.
-fn store_vector(conn: &Connection, table: &str, id: i64, vector: &Embedded) -> Result<bool> {
+fn store_vector(
+    conn: &Connection,
+    table: &str,
+    id: i64,
+    vector: &Embedded,
+    source: Option<&Entry>,
+) -> Result<bool> {
     let column = if meta_opt(conn, "embedding_model")?.as_deref() == Some(vector.model) {
         "embedding"
     } else if meta_opt(conn, "embedding_model_next")?.as_deref() == Some(vector.model) {
@@ -6740,11 +7036,19 @@ fn store_vector(conn: &Connection, table: &str, id: i64, vector: &Embedded) -> R
     } else {
         return Ok(false);
     };
-    conn.execute(
-        &format!("UPDATE {table} SET {column} = ?2 WHERE id = ?1"),
-        params![id, encode_vector(&vector.values)],
-    )?;
-    Ok(true)
+    // Match exactly the fields read by Entry::embedding_text. A timestamp
+    // alone cannot disambiguate two edits made within the same second.
+    let bytes = encode_vector(&vector.values);
+    let sql = format!("UPDATE {table} SET {column} = ?2 WHERE id = ?1");
+    let changed = if let Some(entry) = source {
+        conn.execute(
+            &(sql + " AND title = ?3 AND body = ?4 AND tags = ?5"),
+            params![id, bytes, entry.title, entry.body, entry.tags],
+        )?
+    } else {
+        conn.execute(&sql, params![id, bytes])?
+    };
+    Ok(changed == 1)
 }
 
 #[cfg(test)]
@@ -7739,17 +8043,11 @@ mod tests {
         let b = db.insert(&entry("p", "beta", "second")).unwrap();
         db.use_embedding_model("old").unwrap();
         // 2 dimensions for the old model, 3 for the new one.
-        assert!(
-            db.store_embedding(a.id, &vector("old", &[1.0, 0.0]))
-                .unwrap()
-        );
-        assert!(
-            db.store_embedding(b.id, &vector("old", &[0.0, 1.0]))
-                .unwrap()
-        );
+        assert!(db.store_embedding(&a, &vector("old", &[1.0, 0.0])).unwrap());
+        assert!(db.store_embedding(&b, &vector("old", &[0.0, 1.0])).unwrap());
         // A vector of a model no column belongs to is not stored.
         assert!(
-            !db.store_embedding(a.id, &vector("new", &[1.0, 0.0, 0.0]))
+            !db.store_embedding(&a, &vector("new", &[1.0, 0.0, 0.0]))
                 .unwrap()
         );
         assert_eq!(db.missing_embedding_count(false).unwrap(), 0);
@@ -7758,7 +8056,7 @@ mod tests {
         assert_eq!(db.next_embedding_model().unwrap().as_deref(), Some("new"));
         assert_eq!(db.missing_embedding_count(true).unwrap(), 2);
         assert!(
-            db.store_embedding(a.id, &vector("new", &[0.0, 0.0, 1.0]))
+            db.store_embedding(&a, &vector("new", &[0.0, 0.0, 1.0]))
                 .unwrap()
         );
         // Not finished while an entry lacks its new vector.
@@ -7792,12 +8090,14 @@ mod tests {
         assert_eq!(db.missing_embedding_count(true).unwrap(), 2);
         assert_eq!(db.missing_embedding_count(false).unwrap(), 1);
         assert!(
-            db.store_embedding(a.id, &vector("old", &[1.0, 0.0]))
+            !db.store_embedding(&a, &vector("new", &[0.0, 0.0, 1.0]))
                 .unwrap()
         );
-        for id in [a.id, b.id] {
+        let a = db.get(a.id).unwrap().unwrap();
+        assert!(db.store_embedding(&a, &vector("old", &[1.0, 0.0])).unwrap());
+        for current in [&a, &b] {
             assert!(
-                db.store_embedding(id, &vector("new", &[0.0, 0.0, 1.0]))
+                db.store_embedding(current, &vector("new", &[0.0, 0.0, 1.0]))
                     .unwrap()
             );
         }
@@ -7805,7 +8105,7 @@ mod tests {
         let c = db.insert(&entry("p", "gamma", "third")).unwrap();
         assert!(!db.finish_embedding_switch("new").unwrap());
         assert!(
-            db.store_embedding(c.id, &vector("new", &[0.0, 1.0, 0.0]))
+            db.store_embedding(&c, &vector("new", &[0.0, 1.0, 0.0]))
                 .unwrap()
         );
         assert!(!db.finish_embedding_switch("other").unwrap());
@@ -7817,17 +8117,14 @@ mod tests {
         assert_eq!(db.missing_embedding_count(false).unwrap(), 0);
         // Old-model vectors arriving late are refused; old queries find
         // nothing by meaning; new ones do.
-        assert!(
-            !db.store_embedding(a.id, &vector("old", &[1.0, 0.0]))
-                .unwrap()
-        );
+        assert!(!db.store_embedding(&a, &vector("old", &[1.0, 0.0])).unwrap());
         assert!(semantic(&db, &vector("old", &[0.0, 1.0])).is_empty());
         assert_eq!(semantic(&db, &vector("new", &[0.0, 1.0, 0.0])), vec![c.id]);
 
         // Switching away part-way, to a third model, drops the partial
         // vectors of the abandoned one.
         db.begin_embedding_switch("third").unwrap();
-        assert!(db.store_embedding(a.id, &vector("third", &[1.0])).unwrap());
+        assert!(db.store_embedding(&a, &vector("third", &[1.0])).unwrap());
         db.begin_embedding_switch("fourth").unwrap();
         assert_eq!(db.missing_embedding_count(true).unwrap(), 3);
         db.clear_embedding_switch().unwrap();
@@ -7864,7 +8161,9 @@ mod tests {
             let db = Db::open(&path).unwrap();
             db.lock()
                 .execute_batch(&format!(
-                    "ALTER TABLE entries DROP COLUMN embedding_next;
+                    "DROP INDEX entries_pending_next;
+                     DROP INDEX files_pending_next;
+                     ALTER TABLE entries DROP COLUMN embedding_next;
                      ALTER TABLE files DROP COLUMN embedding_next;
                      UPDATE meta SET value = '{from}' WHERE key = 'schema_version';"
                 ))
@@ -7886,6 +8185,12 @@ mod tests {
                         )
                         .unwrap();
                     assert!(has, "{table} after schema {from}");
+                    let index = format!("{table}_pending_next");
+                    let recreated: bool = conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+                        [&index], |r| r.get(0)
+                    ).unwrap();
+                    assert!(recreated, "{index} after schema {from}");
                 }
             }
             let _ = std::fs::remove_dir_all(&dir);
@@ -7926,6 +8231,274 @@ mod tests {
             body: body.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn edited_text_rejects_late_vectors_for_both_models_and_changes_revision() {
+        let db = temp_db();
+        db.use_embedding_model("one").unwrap();
+        db.begin_embedding_switch("two").unwrap();
+        let old = db.insert(&entry("p", "title", "A")).unwrap();
+        let before = db.version().unwrap();
+        let edit = |body: &str| {
+            db.amend(
+                old.id,
+                &Patch {
+                    body: Some(body.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let middle = edit("B");
+        let second = db.version().unwrap();
+        let current = edit("C");
+        assert_ne!(before, second);
+        assert_ne!(second, db.version().unwrap());
+        for model in ["one", "two"] {
+            assert!(
+                db.store_embedding(&current, &vector(model, &[1., 0.]))
+                    .unwrap()
+            );
+            assert!(!db.store_embedding(&old, &vector(model, &[0., 1.])).unwrap());
+            assert!(
+                !db.store_embedding(&middle, &vector(model, &[0., 1.]))
+                    .unwrap()
+            );
+        }
+        let blobs: (Vec<u8>, Vec<u8>) = db
+            .lock()
+            .query_row("SELECT embedding, embedding_next FROM entries", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(blobs.0, encode_vector(&[1., 0.]));
+        assert_eq!(blobs.1, blobs.0);
+        assert_eq!(
+            db.brain(20, 3, 0.5).unwrap().revision,
+            db.version().unwrap()
+        );
+    }
+
+    #[test]
+    fn search_honours_fifty_results_and_scores_packed_vectors_exactly() {
+        let db = temp_db();
+        db.use_embedding_model("model").unwrap();
+        let v = vector("model", &[1., 0.]);
+        for i in 0..60 {
+            let item = db
+                .insert(&NewEntry {
+                    kind: "note".into(),
+                    ..entry("p", &format!("common {i}"), "sample")
+                })
+                .unwrap();
+            db.store_embedding(&item, &v).unwrap();
+        }
+        for (query, model) in [("common", None), ("absent", Some(&v)), ("common", Some(&v))] {
+            assert_eq!(
+                db.search(query, model, Some("p"), Some("note"), 50, 0.5)
+                    .unwrap()
+                    .len(),
+                50
+            );
+        }
+        for n in [1, 384, 768, 1024] {
+            let values: Vec<_> = (0..n).map(|i| (i as f32).sin()).collect();
+            let bytes = encode_vector(&values);
+            let expected = dot(&values, &decode_vector(&bytes));
+            assert_eq!(
+                similarity(&values, &bytes).unwrap().to_bits(),
+                expected.to_bits()
+            );
+            assert_eq!(similarity(&values, &bytes[1..]), None);
+        }
+        for table in ["entries", "files"] {
+            for suffix in ["", "_next"] {
+                let plan: String = db.lock().query_row(
+                    &format!("EXPLAIN QUERY PLAN SELECT id FROM {table} WHERE embedding{suffix} IS NULL ORDER BY id LIMIT 20"),
+                    [], |r| r.get(3)).unwrap();
+                assert!(plan.contains(&format!("{table}_pending{suffix}")), "{plan}");
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_board_links_are_migrated_once_and_missing_targets_stay_pending() {
+        let db = temp_db();
+        let task = db.add_task(&task("p", "existing")).unwrap();
+        let note = |id| {
+            db.insert(&NewEntry {
+                kind: "todo".into(),
+                ..entry("p", "item", &moved_to_board_line(id))
+            })
+            .unwrap()
+        };
+        let moved = note(task.id);
+        let pending = note(task.id + 1);
+        {
+            let conn = db.lock();
+            conn.execute_batch(
+                "ALTER TABLE entries DROP COLUMN todo_task_id;
+                DROP TRIGGER task_identity_insert;
+                DROP TRIGGER message_identity_insert;
+                DROP INDEX task_identity;
+                DROP INDEX message_identity;
+                ALTER TABLE tasks DROP COLUMN sync_id;
+                ALTER TABLE messages DROP COLUMN sync_id;
+                UPDATE meta SET value='17' WHERE key='schema_version';",
+            )
+            .unwrap();
+            migrate(&conn).unwrap();
+            migrate(&conn).unwrap();
+        }
+        assert_eq!(
+            db.get(moved.id).unwrap().unwrap().todo_task_id,
+            Some(task.id)
+        );
+        let list = db.pending_todos(None, 1, 0).unwrap();
+        assert_eq!(list[0].id, pending.id);
+        assert!(!db.export().unwrap().task_keys[&task.id].is_empty());
+    }
+
+    #[test]
+    fn move_rolls_back_on_edit_and_the_link_survives_renumbering() {
+        let db = temp_db();
+        let original = db
+            .insert(&NewEntry {
+                kind: "todo".into(),
+                ..entry("p", "move", "old")
+            })
+            .unwrap();
+        let edited = db
+            .amend(
+                original.id,
+                &Patch {
+                    body: Some("new".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let new_task = NewTask {
+            body: "new".into(),
+            ..task("p", "move")
+        };
+        let transfer = |source| db.add_authored_task(&new_task, "author", Some(source));
+        assert!(transfer(&original).is_err());
+        assert!(db.tasks(None, &[], 50).unwrap().is_empty());
+        assert_eq!(db.get(original.id).unwrap().unwrap().body, "new");
+        let moved = transfer(&edited).unwrap();
+        assert!(transfer(&edited).is_err());
+        assert_eq!(db.tasks(None, &[], 50).unwrap().len(), 1);
+        assert!(db.pending_todos(None, 50, 0).unwrap().is_empty());
+        let mut backup = db.export().unwrap();
+        db.restore(&backup).unwrap();
+        assert_eq!(
+            db.get(original.id).unwrap().unwrap().todo_task_id,
+            Some(moved.id)
+        );
+        backup.entries[0].todo_task_id = None; // legacy marker
+        let other = temp_db_named("todo-destination");
+        other.add_task(&task("p", "unrelated")).unwrap();
+        assert_eq!(other.merge(&backup).unwrap(), (1, 0));
+        assert_eq!(other.merge(&backup).unwrap(), (0, 1));
+        let saved = other.export().unwrap();
+        let note = &saved.entries[0];
+        assert_eq!(note.todo_task_id, Some(saved.tasks[1].id));
+        assert_eq!(moved_to_board(&note.body), note.todo_task_id);
+        assert!(other.pending_todos(None, 50, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn board_merge_preserves_distinct_rows_and_reads_and_is_repeatable() {
+        let db = temp_db();
+        for body in ["one", "two", "two"] {
+            db.add_task(&NewTask {
+                body: body.into(),
+                ..task("p", "title")
+            })
+            .unwrap();
+        }
+        for (project, recipient) in [("a", "bob"), ("b", "bob"), ("b", "sam"), ("b", "sam")] {
+            db.add_message(&NewMessage {
+                project: project.into(),
+                ..message("message", "writer", recipient, "hello")
+            })
+            .unwrap();
+        }
+        let mut backup = db.export().unwrap();
+        for row in &mut backup.tasks {
+            row.created_at = "2026-01-01T00:00:00Z".into();
+        }
+        for row in &mut backup.messages {
+            row.created_at = "2026-01-01T00:00:00Z".into();
+        }
+        let other = temp_db_named("identities");
+        other.merge(&backup).unwrap();
+        backup.message_reads.push(MessageRead {
+            message_id: backup.messages[1].id,
+            agent: "bob".into(),
+            read_at: "2026-01-01T01:00:00Z".into(),
+        });
+        other.merge(&backup).unwrap();
+        let copied = other.export().unwrap();
+        assert_eq!(copied.tasks.len(), 3);
+        assert_eq!(copied.messages.len(), 4);
+        assert_eq!(copied.message_reads[0].message_id, copied.messages[1].id);
+        assert_eq!(copied.task_keys, backup.task_keys);
+        assert_eq!(copied.message_keys, backup.message_keys);
+        backup.task_keys.clear();
+        backup.message_keys.clear();
+        backup.tasks.pop();
+        backup.messages.pop();
+        let legacy = temp_db_named("legacy-identities");
+        for _ in 0..2 {
+            legacy.merge(&backup).unwrap();
+        }
+        assert_eq!(legacy.export().unwrap().tasks.len(), 2);
+        assert_eq!(legacy.export().unwrap().messages.len(), 3);
+    }
+
+    #[test]
+    fn manual_filter_precedes_limit_and_note_batches_keep_only_current_rows() {
+        let db = temp_db();
+        let manual = db
+            .add_task(&NewTask {
+                manual: true,
+                ..task("p", "manual")
+            })
+            .unwrap();
+        for _ in 0..200 {
+            db.add_task(&task("p", "auto")).unwrap();
+        }
+        db.insert(&NewEntry {
+            kind: "todo".into(),
+            ..entry("p", "pending", "details")
+        })
+        .unwrap();
+        let (tasks, entries, total) = db.todo_page(Some("p"), "manual", 200, 0).unwrap();
+        assert_eq!((total, tasks.len(), entries.len()), (1, 1, 0));
+        assert_eq!(tasks[0].id, manual.id);
+        let (tasks, entries, total) = db.todo_page(None, "open", 200, 200).unwrap();
+        assert_eq!((total, tasks.len(), entries.len()), (202, 1, 1));
+        db.add_task_note(manual.id, "owner", "expired").unwrap();
+        db.lock()
+            .execute("UPDATE task_notes SET task_created='old'", [])
+            .unwrap();
+        for text in ["first", "second"] {
+            db.add_task_note(manual.id, "owner", text).unwrap();
+        }
+        let mut ids: Vec<_> = (1..=1002).collect();
+        ids.push(manual.id);
+        let notes = db.task_notes(&ids).unwrap();
+        assert_eq!(
+            notes[&manual.id]
+                .iter()
+                .map(|n| n.body.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
     }
 
     #[test]

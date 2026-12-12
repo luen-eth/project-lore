@@ -2782,7 +2782,7 @@ $("feed-hide").addEventListener("click", () => setFeedHidden(!graph.feedHidden, 
 }
 const state = {
   version: null, brain: null, colors: new Map(), counts: [], agents: [],
-  agentColors: new Map(), lastAction: new Map(), feed: [], seen: new Set(),
+  agentColors: new Map(), lastAction: new Map(), recentActions: new Map(), feed: [], seen: new Set(),
   filter: null, // { type: 'project' | 'agent' | 'kind', value }
   query: "", timer: null, clock: null, source: null, refreshing: null,
   dropped: false, lastStreamAt: 0, lastPulseAt: 0, polling: false, pollAgain: false,
@@ -2821,6 +2821,8 @@ function showLogin() {
   resetBackup();
   closeUsers();
   resetUsers();
+  closeNotes();
+  closeTodo();
   closeAgentsPanel();
   resetAgentsPanel();
   closeBoard();
@@ -3252,12 +3254,14 @@ async function fallbackPoll(force = false) {
     if (!force && healthy && now - state.lastPulseAt < LIVE_RECONCILE_MS) return;
     await loadWorking();
     if (state.source !== source) return;
-    const polled = await api("/admin/api/pulse");
+    const catchUp = force || !healthy;
+    const polled = await api("/admin/api/pulse", catchUp ? { headers: { "X-Lore-Catch-Up": "1" } } : {});
     if (!polled.ok) return;
     const pulse = await polled.json();
     if (state.source !== source) return;
     state.lastPulseAt = performance.now();
     state.agents = pulse.agents;
+    if (pulse.activity) reconcileFeed(pulse.activity);
     renderAgents();
     if (pulse.open_sessions !== state.openSessions) {
       state.openSessions = pulse.open_sessions;
@@ -3325,6 +3329,7 @@ async function load(first) {
   {
     {
       const payload = await (await api("/admin/api/brain")).json();
+      const changedStore = state.version && state.version.split(":")[0] !== payload.version.split(":")[0];
       state.version = payload.version;
       state.brain = payload.brain;
       state.agents = payload.agents;
@@ -3338,11 +3343,13 @@ async function load(first) {
       for (const agent of payload.agents) agentColor(agent.name);
       const { nodes, links } = toGraph(payload.brain, colors, counts, payload.agents);
       graph.setData(nodes, links, { fireNew: !first });
-      if (first) {
-        state.feed = []; state.seen = new Set(); state.lastAction = new Map();
+      if (first || changedStore) {
+        state.feed = []; state.seen = new Set(); state.lastAction = new Map(); state.recentActions = new Map();
         $("feed-list").replaceChildren();
-        for (const activity of payload.activity.slice().reverse()) addToFeed(activity, false);
+        $("feed-empty").hidden = false;
+        $("feed-count").textContent = "0 shown";
       }
+      reconcileFeed(payload.activity);
       renderStats();
       renderAgents();
       renderProjects();
@@ -3510,11 +3517,31 @@ async function onActivity(activity) {
   });
 }
 
+function reconcileFeed(activities) {
+  for (const activity of activities) addToFeed(activity, false);
+}
+
 function addToFeed(activity, live) {
   if (state.seen.has(activityKey(activity))) return;
+  // A catch-up response can arrive after newer live events.
+  let index = state.feed.findIndex((other) => other.id < activity.id);
+  if (index === -1) index = state.feed.length;
+  if (index >= FEED_MAX) return;
   state.seen.add(activityKey(activity));
-  state.feed.unshift(activity);
-  state.lastAction.set(activity.agent, activity);
+  state.feed.splice(index, 0, activity);
+  if (state.feed.length > FEED_MAX) {
+    const oldest = state.feed.pop();
+    state.seen.delete(activityKey(oldest));
+    if (state.lastAction.get(oldest.agent) === oldest) state.lastAction.delete(oldest.agent);
+  }
+  if ((state.lastAction.get(activity.agent)?.id ?? -1) < activity.id) state.lastAction.set(activity.agent, activity);
+  if (activity.project && (state.recentActions.get(activity.project)?.id ?? -1) < activity.id) {
+    state.recentActions.set(activity.project, activity);
+    if (state.recentActions.size > 5) {
+      const oldest = [...state.recentActions.values()].reduce((a, b) => a.id < b.id ? a : b);
+      state.recentActions.delete(oldest.project);
+    }
+  }
 
   const list = $("feed-list");
   const tool = TOOLS[activity.tool] || { verb: activity.tool, tone: "read" };
@@ -3549,7 +3576,7 @@ function addToFeed(activity, live) {
     item.addEventListener("keydown", (event) => { if (event.key === "Enter") open(); });
   }
 
-  list.prepend(item);
+  list.insertBefore(item, list.children[index] || null);
   while (list.children.length > FEED_MAX) list.lastElementChild.remove();
   $("feed-empty").hidden = true;
   $("feed-count").textContent = `${list.children.length} shown`;
@@ -7139,6 +7166,7 @@ async function openDetail(node) {
   const meta = [`#${entry.id}`, entry.project, shortDate(entry.created_at)];
   if (entry.agent) meta.push(`by ${displayName(entry.agent)}${entry.model ? " (" + entry.model + ")" : ""}`);
   if (entry.updated_at) meta.push(`amended ${shortDate(entry.updated_at)}`);
+  if (entry.todo_task_id) meta.push("Board task #" + entry.todo_task_id);
   box.append(el("div", "meta", meta.join(" · ")), el("p", "body", entry.body));
 
   const chips = (title, text, className) => {
@@ -7413,7 +7441,10 @@ syncTabs();
    everything: the board's open tasks and the note-style to-dos (entries of
    kind todo, not on the board), with the project as a small label. Adding
    and editing need the write permission; everyone else reads. */
-const lists = { notesProject: "", notesQuery: "", notesTimer: null, todoProject: "", todoStatus: "open" };
+const lists = {
+  notesProject: "", notesQuery: "", notesTimer: null, notesRequest: 0,
+  todoProject: "", todoStatus: "open", todoPage: 0, todoRequest: 0,
+};
 
 function listStatus(id, text, tone) {
   const node = $(id);
@@ -7426,11 +7457,14 @@ async function jsonOf(response) {
 }
 
 function closeNotes() {
+  clearTimeout(lists.notesTimer);
+  lists.notesRequest++;
   $("notes").hidden = true;
   $("notes-toggle").setAttribute("aria-expanded", "false");
 }
 
 function closeTodo() {
+  lists.todoRequest++;
   $("todo").hidden = true;
   $("todo-toggle").setAttribute("aria-expanded", "false");
 }
@@ -7456,6 +7490,7 @@ for (const id of ["board-toggle", "files-toggle", "integrations-toggle", "profil
 }
 
 async function loadNotes() {
+  const request = ++lists.notesRequest;
   const query = new URLSearchParams();
   if (lists.notesProject) query.set("project", lists.notesProject);
   if (lists.notesQuery) query.set("q", lists.notesQuery);
@@ -7465,9 +7500,11 @@ async function loadNotes() {
     if (!response.ok) throw new Error("failed");
     data = await response.json();
   } catch (_) {
+    if (request !== lists.notesRequest) return;
     listStatus("notes-status", "The notes could not be loaded.", "bad");
     return;
   }
+  if (request !== lists.notesRequest) return;
   listStatus("notes-status", "");
   const select = $("notes-project");
   select.replaceChildren();
@@ -7579,7 +7616,9 @@ function noteEditor(note) {
 $("notes-project").addEventListener("change", () => { lists.notesProject = $("notes-project").value; loadNotes(); });
 $("notes-search").addEventListener("input", () => {
   clearTimeout(lists.notesTimer);
-  lists.notesTimer = setTimeout(() => { lists.notesQuery = $("notes-search").value.trim(); loadNotes(); }, 300);
+  lists.notesRequest++;
+  lists.notesQuery = $("notes-search").value.trim();
+  lists.notesTimer = setTimeout(loadNotes, 300);
 });
 $("note-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -7601,8 +7640,8 @@ $("note-form").addEventListener("submit", async (event) => {
 });
 
 async function loadTodo() {
-  const manualOnly = lists.todoStatus === "manual";
-  const query = new URLSearchParams({ status: manualOnly ? "open" : lists.todoStatus });
+  const request = ++lists.todoRequest;
+  const query = new URLSearchParams({ status: lists.todoStatus, page: lists.todoPage });
   if (lists.todoProject) query.set("project", lists.todoProject);
   let data;
   try {
@@ -7610,9 +7649,11 @@ async function loadTodo() {
     if (!response.ok) throw new Error("failed");
     data = await response.json();
   } catch (_) {
+    if (request !== lists.todoRequest) return;
     listStatus("todo-status-line", "The to-do list could not be loaded.", "bad");
     return;
   }
+  if (request !== lists.todoRequest) return;
   listStatus("todo-status-line", "");
   const projects = [...new Set([data.general, ...data.projects])];
   const select = $("todo-project");
@@ -7633,16 +7674,30 @@ async function loadTodo() {
   select.value = lists.todoProject;
   const list = $("todo-list");
   list.replaceChildren();
-  if (manualOnly) {
-    data.tasks = data.tasks.filter((task) => task.manual);
-    data.entries = [];
-  }
   lists.taskNotes = data.task_notes || {};
-  const total = data.tasks.length + data.entries.length;
+  const total = data.total ?? (data.tasks.length + data.entries.length);
+  if (lists.todoPage && !data.tasks.length && !data.entries.length) {
+    lists.todoPage = 0;
+    return loadTodo();
+  }
   $("todo-count").textContent = `${total} item${total === 1 ? "" : "s"}`;
   if (!total) list.append(el("li", "none", lists.todoStatus === "done" ? "Nothing done yet." : "Nothing on the list."));
   for (const task of data.tasks) list.append(todoTask(task, data.general));
   for (const entry of data.entries) list.append(todoEntry(entry));
+  if (lists.todoPage || data.more) {
+    const pager = el("li", "board-actions");
+    const page = lists.todoPage;
+    const button = (label, next, disabled) => {
+      const node = el("button", "ghost small", label);
+      node.type = "button";
+      node.disabled = disabled;
+      node.addEventListener("click", () => { lists.todoPage = next; loadTodo(); });
+      return node;
+    };
+    pager.append(button("Previous", page - 1, !page), el("span", "small-text", "Page " + (page + 1)),
+      button("Next", page + 1, !data.more));
+    list.append(pager);
+  }
 }
 
 function todoTask(task, general) {
@@ -7711,8 +7766,8 @@ function todoEntry(entry) {
   return item;
 }
 
-$("todo-status").addEventListener("change", () => { lists.todoStatus = $("todo-status").value; loadTodo(); });
-$("todo-project").addEventListener("change", () => { lists.todoProject = $("todo-project").value; loadTodo(); });
+$("todo-status").addEventListener("change", () => { lists.todoStatus = $("todo-status").value; lists.todoPage = 0; loadTodo(); });
+$("todo-project").addEventListener("change", () => { lists.todoProject = $("todo-project").value; lists.todoPage = 0; loadTodo(); });
 $("todo-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const project = $("todo-new-project").value.trim().toLowerCase() || "general";
@@ -7727,6 +7782,7 @@ $("todo-form").addEventListener("submit", async (event) => {
   }
   $("todo-new-title").value = "";
   $("todo-new-body").value = "";
+  lists.todoPage = 0;
   listStatus("todo-status-line", "Added to the list.", "ok");
   loadTodo();
 });

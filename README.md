@@ -325,7 +325,8 @@ along, and write messages and handoff notes too (see below).
 Two views of what lore already keeps, with tools of their own so a chat app asked
 "show my notes" or "what is on my to-do list" finds them, and with their own panels on
 the admin page (**Notes** and **To-do** in the top bar, under **More** on a phone).
-Nothing new is stored: no table was added.
+The To-do panel counts matching items and pages them in groups of 200.
+The Manual only filter selects open or claimed manual tasks before paging.
 
 - **Notes belong to a project.** A note is an entry of kind `note`, so `recall`,
   `recent`, the graph and the backups keep finding it. `notes` without a project lists
@@ -334,7 +335,10 @@ Nothing new is stored: no table was added.
   needs `project` (a lowercase repository or folder name; an empty one is refused) but
   no path or commit; `note_edit` and `note_delete` touch notes only. The Notes panel
   lists the projects first, then one project's notes (search, open one in full, and,
-  with the `write` permission, add and edit).
+  with the `write` permission, add and edit). Search returns up to 50 notes.
+  Saving or editing a note wakes the embedding worker. Up to four MCP note
+  queries can use or wait for the model at a time. Further concurrent queries
+  report that they are using keyword search while the model is busy.
 - **The to-do list is one list across everything.** It is the board's open tasks
   together with the note-style to-dos (entries of kind `todo`, marked as not on the
   board). `todos` with no arguments returns all of it; `project` and `status` (`open`,
@@ -347,7 +351,9 @@ Nothing new is stored: no table was added.
   nothing.
   `todo_done` is `task_update` `done`; a note-style to-do has no status, so
   `todo_add` with `from_entry` moves it to the board (title and text copied, the
-  entry gets a line pointing at the task). The To-do panel shows the list with
+  entry gets a line pointing at the task). The link and task are saved together.
+  If someone edited the entry in the meantime, reload it before retrying.
+  The entry stays in history and leaves the pending list. The To-do panel shows the list with
   filters and, with `write`, adds, marks done and moves note-style to-dos to the
   board. Viewers see both panels read-only.
 - **Runs** may read `notes` and `todos` like the other read tools, and change nothing
@@ -1693,6 +1699,13 @@ everything, an exact copy. See [Backups](#backups) for what each contains.
 | **Restore from backup** | Replaces everything with the backup, after a confirmation. All or nothing: a file that fails validation changes nothing. |
 | **Full database → Download** | Downloads the whole SQLite database as `lore-full-YYYYMMDD-HHMMSS.sqlite`. |
 | **Full database → Restore** | Replaces the whole database with an uploaded `.sqlite` file, after typing `RESTORE`. Only for a user holding **every** permission (see [Backups](#backups)). A safety copy of the current database is kept on the server first. |
+
+Schema 18 adds stable task and message identifiers to JSON exports. Imports
+keep those identifiers when local row numbers change, along with message
+read marks and the links from to-dos to tasks. For older exports the merge
+compares the original fields, including task bodies, message recipients,
+projects and session IDs. Identical legacy records from the same second
+can still be indistinguishable.
 
 JSON imports accept at most **64 MiB**, with a 30-second idle limit and a
 five-minute total upload limit. For larger stores, use the full SQLite backup.

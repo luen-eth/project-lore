@@ -80,7 +80,7 @@ const MAX_NEURONS: usize = 1200;
 const NEIGHBOURS: usize = 3;
 const RECAPTCHA_ACTION: &str = "login";
 /// Actions shown in the feed when the page opens.
-const FEED_LENGTH: usize = 60;
+const FEED_LENGTH: usize = 120;
 /// JSON is expanded into owned records while importing. Larger stores
 /// should use the full SQLite backup, which is streamed from disk.
 const MAX_BACKUP_BYTES: usize = 64 * 1024 * 1024;
@@ -2913,7 +2913,7 @@ async fn brain(State(admin): State<Arc<Admin>>) -> Response {
         // Stale sessions never show as open.
         state.db.close_idle_sessions(state.idle_hours)?;
         Ok(json!({
-            "version": state.db.version()?,
+            "version": brain.revision,
             "embedding_model": state.embedder.model_name(),
             "agents": state.db.agents(&state.configured_agents)?,
             "activity": state.db.activity(FEED_LENGTH)?,
@@ -2928,12 +2928,14 @@ async fn brain(State(admin): State<Arc<Admin>>) -> Response {
 }
 
 /// A cheap poll: the data version, who is connected, how many chats are open.
-async fn pulse(State(admin): State<Arc<Admin>>) -> Response {
+async fn pulse(State(admin): State<Arc<Admin>>, headers: HeaderMap) -> Response {
+    let catch_up = headers.contains_key("x-lore-catch-up");
     let state = admin.clone();
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         state.db.close_idle_sessions(state.idle_hours)?;
         Ok(json!({
             "version": state.db.version()?,
+            "activity": catch_up.then(|| state.db.activity(FEED_LENGTH)).transpose()?,
             "agents": state.db.agents(&state.configured_agents)?,
             "open_sessions": state.db.open_session_count()?,
             "open_tasks": state.db.board_counts()?.open_tasks,
@@ -3592,8 +3594,7 @@ async fn add_task(
     };
     let state = admin.clone();
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Task> {
-        let task = state.db.add_task(&input)?;
-        state.db.set_task_author(task.id, &author)?;
+        let task = state.db.add_authored_task(&input, &author, None)?;
         let summary = format!("task #{}: {}", task.id, task.title);
         if let Ok(activity) = state.db.record_activity(
             ADMIN_ACTOR,
@@ -5095,7 +5096,7 @@ async fn rename_project(
         })?;
         if let Ok(outcome) = &outcome {
             if let Ok(Some(vector)) = state.embedder.embed_passage(&outcome.note.embedding_text())
-                && let Err(error) = state.db.store_embedding(outcome.note.id, &vector)
+                && let Err(error) = state.db.store_embedding(&outcome.note, &vector)
             {
                 tracing::warn!(%error, "storing the rename note's embedding failed");
             }
@@ -6038,6 +6039,7 @@ mod tests {
             (created["project"].as_str(), created["kind"].as_str()),
             (Some("shop"), Some("note"))
         );
+        assert!(admin.embedder.take_wake());
         let id = created["id"].as_i64().unwrap();
         let listed: serde_json::Value = call(
             reqwest::Method::GET,
@@ -6074,6 +6076,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(edited.status(), 200);
+        assert!(admin.embedder.take_wake());
         // Not a note: not found here.
         let todo = admin
             .db
@@ -6150,6 +6153,19 @@ mod tests {
                 .body
                 .contains(&format!("task #{}", moved["id"]))
         );
+        let after_move: serde_json::Value = call(
+            reqwest::Method::GET,
+            "/admin/api/todos",
+            Some("viewer-token"),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(after_move["total"], 2);
+        assert_eq!(after_move["entries"], json!([]));
         let twice = call(
             reqwest::Method::POST,
             &format!("/admin/api/todos/from-entry/{}", todo.id),
@@ -6358,11 +6374,13 @@ mod tests {
             "/admin/api/pulse".into(),
             Some("viewer-token"),
         )
+        .header("x-lore-catch-up", "1")
         .send()
         .await
         .unwrap();
         let pulse: serde_json::Value = response.json().await.unwrap();
         assert_eq!(pulse["open_tasks"], 1);
+        assert!(!pulse["activity"].as_array().unwrap().is_empty());
     }
 
     #[tokio::test]

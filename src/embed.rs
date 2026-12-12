@@ -504,6 +504,12 @@ impl Embedder {
         signal.notify_all();
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_wake(&self) -> bool {
+        let mut flag = self.inner.wake.0.lock().unwrap();
+        std::mem::take(&mut *flag)
+    }
+
     /// Records the owner's choice and starts the switch in the background.
     pub fn select(&self, db: &Db, model: Model) -> Result<()> {
         if !self.inner.enabled {
@@ -754,16 +760,23 @@ fn backfill_with(
         let mut stored = 0;
         for entry in batch {
             let vector = loaded.passage(&entry.embedding_text())?;
-            if db.store_embedding(entry.id, &vector)? {
+            if db.store_embedding(&entry, &vector)? {
                 stored += 1;
             }
             done += 1;
             progress(done);
         }
-        // The column belongs to another model now (a restore, a switch
-        // that ended): stop rather than embed in circles.
+        // Edits can invalidate a whole batch. Continue with the new text
+        // unless a restore or model switch took this column away.
         if stored == 0 {
-            return Ok(done);
+            let model = if next {
+                db.next_embedding_model()?
+            } else {
+                db.embedding_model()?
+            };
+            if model.as_deref() != Some(loaded.kind.name()) {
+                return Ok(done);
+            }
         }
     }
     loop {
