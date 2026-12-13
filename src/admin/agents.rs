@@ -307,6 +307,7 @@ pub(super) async fn list_agents(
             "agents": state.db.agent_records(&state.configured_agents)?,
             "avatars": avatars::ids(),
             "manage": me.perms.contains(Perm::Agents),
+            "unlock_enabled": state.db.agent_unlock_config()?.enabled,
         }))
     })
     .await;
@@ -314,7 +315,7 @@ pub(super) async fn list_agents(
 }
 
 /// An agent name from a path: lowercase, and something lore could know.
-fn agent_name(name: &str) -> Option<String> {
+pub(super) fn agent_name(name: &str) -> Option<String> {
     let name = name.trim().to_lowercase();
     let plain = !name.is_empty()
         && name.len() <= 64
@@ -416,6 +417,11 @@ pub(super) async fn update_agent(
                     .is_some_and(|agent| agent.disabled);
                 if was != disabled {
                     let closed = state.db.set_agent_disabled(&name, disabled, &me.username)?;
+                    if disabled
+                        && let Some(unlock) = &state.unlock
+                    {
+                        unlock.clear_pending_for(&name);
+                    }
                     let summary = if disabled {
                         format!(
                             "{} disabled the agent {name} ({closed} open session{} closed)",
@@ -459,6 +465,9 @@ pub(super) async fn revoke_agent(
     let state = admin.clone();
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let revoked = state.db.revoke_agent(&name)?;
+        if let Some(unlock) = &state.unlock {
+            unlock.clear_pending_for(&name);
+        }
         note_activity(
             &state,
             "revoke",
@@ -487,6 +496,9 @@ pub(super) async fn delete_agent(
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
         let deleted = state.db.delete_oauth_agent(&name)?;
         if deleted {
+            if let Some(unlock) = &state.unlock {
+                unlock.clear_pending_for(&name);
+            }
             note_activity(
                 &state,
                 "revoke",

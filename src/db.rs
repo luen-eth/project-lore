@@ -35,6 +35,8 @@ mod modelkeys;
 pub use modelkeys::*;
 mod security_updates;
 mod security_candidates;
+mod unlock;
+pub use unlock::*;
 
 pub const KINDS: &[&str] = &["update", "decision", "bug", "note", "todo"];
 
@@ -446,7 +448,9 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// security update policies with execution evidence (additive tables).
 /// Version 18 adds board links, stable task and message identities,
 /// pending-vector indexes and a graph revision updated on each write.
-pub const SCHEMA_VERSION: i64 = 18;
+/// Version 19 adds `agent_unlock_config` and `agent_unlocks` for the
+/// out-of-band agent security key lock.
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// The schema version that adds the embedding switch's columns.
 pub const EMBEDDING_SWITCH_SCHEMA_VERSION: i64 = 14;
@@ -5727,6 +5731,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(modelkeys::SCHEMA)?;
     conn.execute_batch(security_updates::SCHEMA)?;
     conn.execute_batch(security_candidates::SCHEMA)?;
+    conn.execute_batch(unlock::SCHEMA)?;
     add_missing_columns(conn)?;
     add_columns(conn, EMBEDDING_SWITCH_COLUMNS)?;
     migrate_fts(conn)?;

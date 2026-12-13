@@ -1,0 +1,181 @@
+"use strict";
+
+/* Out-of-chat agent security key unlock page: loads challenge metadata,
+   requests an invisible reCAPTCHA v3 token (action: "unlock") when enabled,
+   submits the key over HTTPS, and renders all dynamic text via textContent. */
+
+const $ = (id) => document.getElementById(id);
+const CHALLENGE = (document.querySelector('meta[name="lore-challenge"]') || {}).content || "";
+const state = { siteKey: null, data: null };
+
+function show(id) {
+  for (const section of ["unlock-loading", "unlock-form", "unlock-message"]) {
+    $(section).hidden = section !== id;
+  }
+}
+
+function showMessage(title, text, detail) {
+  $("unlock-message-title").textContent = title;
+  $("unlock-message-text").textContent = text;
+  const detailNode = $("unlock-message-detail");
+  if (detail) {
+    detailNode.textContent = detail;
+    detailNode.hidden = false;
+  } else {
+    detailNode.textContent = "";
+    detailNode.hidden = true;
+  }
+  show("unlock-message");
+}
+
+function loadRecaptcha(siteKey) {
+  if (!siteKey) return;
+  $("captcha-note").hidden = false;
+  if (document.querySelector("script[data-recaptcha]")) return;
+  const script = document.createElement("script");
+  script.src = "https://www.google.com/recaptcha/api.js?render=" + encodeURIComponent(siteKey);
+  script.async = true;
+  script.dataset.recaptcha = "1";
+  document.head.appendChild(script);
+}
+
+function captchaToken() {
+  if (!state.siteKey) return Promise.resolve("");
+  return new Promise((resolve, reject) => {
+    if (!window.grecaptcha) {
+      return reject(new Error(loreText("reCAPTCHA has not loaded yet. Try again in a moment.")));
+    }
+    window.grecaptcha.ready(() => {
+      window.grecaptcha.execute(state.siteKey, { action: "unlock" }).then(resolve, reject);
+    });
+  });
+}
+
+function renderChallenge(data) {
+  state.data = data;
+  state.siteKey = data.recaptcha_site_key || null;
+  if (state.siteKey) loadRecaptcha(state.siteKey);
+
+  $("unlock-agent").textContent = data.agent || "";
+  if (data.tool) {
+    $("unlock-tool").textContent = data.tool;
+    $("unlock-tool-row").hidden = false;
+  } else {
+    $("unlock-tool-row").hidden = true;
+  }
+  if (data.project) {
+    $("unlock-project").textContent = data.project;
+    $("unlock-project-row").hidden = false;
+  } else {
+    $("unlock-project-row").hidden = true;
+  }
+  if (data.title) {
+    $("unlock-title").textContent = data.title;
+    $("unlock-title-row").hidden = false;
+  } else {
+    $("unlock-title-row").hidden = true;
+  }
+  const linkMins = Math.max(1, Math.ceil((Number(data.expires_in_secs) || 60) / 60));
+  $("unlock-ttl-line").textContent = loreText("Unlocks this Agent for {0} minute(s). This link expires in {1} minute(s).", data.ttl_minutes, linkMins);
+  $("unlock-error").textContent = "";
+  $("unlock-key").value = "";
+  show("unlock-form");
+  $("unlock-key").focus();
+}
+
+async function init() {
+  if (!CHALLENGE) {
+    showMessage(
+      loreText("Invalid unlock link"),
+      loreText("This unlock link has expired or is invalid. Ask the agent for a new link."),
+    );
+    return;
+  }
+  show("unlock-loading");
+  let response;
+  try {
+    response = await fetch("/unlock/api/" + encodeURIComponent(CHALLENGE), {
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+  } catch (_) {
+    showMessage(
+      loreText("Lore cannot be reached"),
+      loreText("Check the connection and reload this page."),
+    );
+    return;
+  }
+  const body = await response.json().catch(() => ({}));
+  if (response.status === 429) {
+    const wait = Math.ceil((Number(response.headers.get("Retry-After")) || 60) / 60);
+    showMessage(
+      loreText("Too many attempts"),
+      loreText("Too many attempts. Try again in {0} min.", wait),
+    );
+    return;
+  }
+  if (!response.ok) {
+    showMessage(
+      loreText("This unlock link cannot be used"),
+      loreText(body.error) || loreText("This unlock link has expired or was already used. Ask the agent for a new link."),
+    );
+    return;
+  }
+  renderChallenge(body);
+}
+
+$("unlock-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("unlock-submit");
+  const input = $("unlock-key");
+  const error = $("unlock-error");
+  const key = input.value;
+  input.value = "";
+  error.textContent = "";
+  if (!key) {
+    error.textContent = loreText("Enter the Lore security key.");
+    input.focus();
+    return;
+  }
+  button.disabled = true;
+  try {
+    const captcha = await captchaToken();
+    const response = await fetch("/unlock/api/" + encodeURIComponent(CHALLENGE), {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, captcha }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok) {
+      showMessage(
+        loreText("Agent unlocked"),
+        loreText("{0} is now unlocked for {1} minute(s).", body.agent || state.data.agent, body.ttl_minutes || state.data.ttl_minutes),
+        loreText("You may close this tab and continue your chat."),
+      );
+      return;
+    }
+    if (response.status === 429) {
+      const wait = Math.ceil((Number(response.headers.get("Retry-After")) || 60) / 60);
+      error.textContent = loreText("Too many attempts. Try again in {0} min.", wait);
+    } else if (response.status === 404 || body.expired) {
+      showMessage(
+        loreText("This unlock link cannot be used"),
+        loreText(body.error) || loreText("This unlock link has expired or was already used. Ask the agent for a new link."),
+      );
+    } else {
+      error.textContent = loreText(body.error) || loreText("Unlock failed.");
+      input.focus();
+    }
+  } catch (problem) {
+    error.textContent = (problem && problem.message) || loreText("Unlock failed.");
+    input.focus();
+  } finally {
+    button.disabled = false;
+  }
+});
+
+if (typeof window !== "undefined" && !window.__LORE_TEST__) {
+  init();
+}

@@ -100,6 +100,9 @@ const NOISE_EVENTS: &[&str] = &[
     "signin.limited",
     "signin.pending",
     "reauth.fail",
+    "agent_unlock.fail.key",
+    "agent_unlock.fail.captcha",
+    "agent_unlock.limited",
 ];
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";

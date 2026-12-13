@@ -31,6 +31,7 @@ mod security_updates;
 mod security_candidates;
 mod servers;
 mod stats;
+mod unlock;
 mod vaultfiles;
 mod wallets;
 mod whatsapp;
@@ -116,6 +117,7 @@ const I18N_SCRIPT: &str = include_str!("../assets/i18n.js");
 /// Passkeys and the second step of a sign-in, shared by the admin and the
 /// consent page.
 const SIGNIN_SCRIPT: &str = include_str!("../assets/signin.js");
+const UNLOCK_SCRIPT: &str = include_str!("../assets/unlock.js");
 const CONSENT_STYLE: &str = include_str!("../assets/consent.css");
 
 /// The page's Content Security Policy; the OAuth consent page uses it too.
@@ -125,6 +127,7 @@ connect-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/rec
 frame-src 'self' https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
+#[derive(Clone)]
 pub struct Recaptcha {
     pub site_key: String,
     pub secret: String,
@@ -260,6 +263,7 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/admin/locales.js", Access::Public),
     ("GET", "/admin/i18n.js", Access::Public),
     ("GET", "/admin/signin.js", Access::Public),
+    ("GET", "/admin/unlock.js", Access::Public),
     ("GET", "/admin/consent.css", Access::Public),
     ("GET", "/admin/avatars/{file}", Access::Public),
     ("GET", "/admin/api/session", Access::Public),
@@ -291,6 +295,18 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/admin/api/files/{id}/download", Access::SignedIn),
     ("GET", "/admin/api/integrations", Access::SignedIn),
     ("GET", "/admin/api/agents", Access::SignedIn),
+    ("GET", "/admin/api/agent-unlock", Access::SignedIn),
+    ("PUT", "/admin/api/agent-unlock", Access::Needs(Perm::Agents)),
+    (
+        "POST",
+        "/admin/api/agent-unlock/lock-all",
+        Access::Needs(Perm::Agents),
+    ),
+    (
+        "POST",
+        "/admin/api/agent-unlock/agents/{name}/lock",
+        Access::Needs(Perm::Agents),
+    ),
     ("GET", "/admin/api/projects/aliases", Access::SignedIn),
     ("PUT", "/admin/api/password", Access::SignedIn),
     ("DELETE", "/admin/api/password", Access::SignedIn),
@@ -524,6 +540,8 @@ const FRESH_ROUTES: &[(&str, &str)] = &[
     ("POST", "/admin/api/browser/allow"),
     // Re-embeds every entry and changes what search finds.
     ("PUT", "/admin/api/embeddings/model"),
+    // Changing the external-agent security key or lock duration.
+    ("PUT", "/admin/api/agent-unlock"),
 ];
 
 /// Whether a passkey relying-party id may be used on `host`: equal to it,
@@ -690,6 +708,8 @@ pub struct Admin {
     whatsapp: Option<Arc<crate::whatsapp::WhatsappHub>>,
     /// Local, owner-authorized maintenance with a fixed SSH executor.
     security_updates: Option<Arc<crate::security_updates::SecurityUpdates>>,
+    /// Out-of-band security key unlock hub for external agents.
+    unlock: Option<Arc<crate::unlock::UnlockHub>>,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -772,7 +792,14 @@ impl Admin {
             db_vault: Arc::default(),
             whatsapp: None,
             security_updates: None,
+            unlock: None,
         }
+    }
+
+    /// Shares the out-of-band agent security key unlock hub.
+    pub fn with_unlock(mut self, unlock: Arc<crate::unlock::UnlockHub>) -> Self {
+        self.unlock = Some(unlock);
+        self
     }
 
     pub fn with_gateway(mut self) -> Self {
@@ -1074,11 +1101,29 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
             get(|| async { asset("text/javascript; charset=utf-8", SIGNIN_SCRIPT) }),
         )
         .route(
+            "/admin/unlock.js",
+            get(|| async { asset("text/javascript; charset=utf-8", UNLOCK_SCRIPT) }),
+        )
+        .route(
             "/admin/consent.css",
             get(|| async { asset("text/css; charset=utf-8", CONSENT_STYLE) }),
         )
         .route("/admin/avatars/{file}", get(agents::avatar))
         .route("/admin/api/agents", get(agents::list_agents))
+        .route(
+            "/admin/api/agent-unlock",
+            get(unlock::get_config)
+                .put(unlock::update_config)
+                .layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
+        )
+        .route(
+            "/admin/api/agent-unlock/lock-all",
+            post(unlock::lock_all),
+        )
+        .route(
+            "/admin/api/agent-unlock/agents/{name}/lock",
+            post(unlock::lock_agent),
+        )
         .route(
             "/admin/api/agents/{name}",
             put(agents::update_agent)
@@ -2916,6 +2961,9 @@ fn invalidate_restored_sessions(admin: &Admin) {
     admin.invalidate_auth_state();
     if let Some(oauth) = &admin.oauth {
         oauth.clear_pending();
+    }
+    if let Some(unlock) = &admin.unlock {
+        unlock.clear_pending();
     }
 }
 
@@ -5263,11 +5311,11 @@ struct CaptchaVerdict {
 }
 
 /// Google's reCAPTCHA verification endpoint.
-const RECAPTCHA_VERIFY_URL: &str = "https://www.google.com/recaptcha/api/siteverify";
+pub(crate) const RECAPTCHA_VERIFY_URL: &str = "https://www.google.com/recaptcha/api/siteverify";
 
 /// Why a reCAPTCHA check did not pass.
 #[derive(Debug)]
-enum CaptchaError {
+pub(crate) enum CaptchaError {
     /// Google could not be asked (network, timeout, an error page): not
     /// the user's fault, and said so.
     Unreachable(String),
@@ -5275,14 +5323,28 @@ enum CaptchaError {
     Rejected(String),
 }
 
-/// Checks a reCAPTCHA v3 token with Google. Fails closed: if Google cannot
-/// be reached, the login is refused, after one more try.
+/// Checks a reCAPTCHA v3 token with Google for `RECAPTCHA_ACTION`. Fails
+/// closed: if Google cannot be reached, the login is refused, after one more try.
 async fn verify_captcha(
     http: &reqwest::Client,
     url: &str,
     recaptcha: &Recaptcha,
     token: &str,
     ip: &str,
+) -> Result<(), CaptchaError> {
+    verify_captcha_action(http, url, recaptcha, token, ip, RECAPTCHA_ACTION).await
+}
+
+/// Checks a reCAPTCHA v3 token with Google for `expected_action`. Fails
+/// closed: if Google cannot be reached, the request is refused, after one
+/// more try.
+pub(crate) async fn verify_captcha_action(
+    http: &reqwest::Client,
+    url: &str,
+    recaptcha: &Recaptcha,
+    token: &str,
+    ip: &str,
+    expected_action: &str,
 ) -> Result<(), CaptchaError> {
     if token.is_empty() {
         return Err(CaptchaError::Rejected("no token".into()));
@@ -5299,7 +5361,7 @@ async fn verify_captcha(
     if !verdict.success {
         return Err(CaptchaError::Rejected("token rejected".into()));
     }
-    if verdict.action != RECAPTCHA_ACTION {
+    if verdict.action != expected_action {
         return Err(CaptchaError::Rejected(format!(
             "unexpected action \"{}\"",
             verdict.action
@@ -11249,7 +11311,7 @@ mod tests {
                 .unwrap();
             assert!(shared < own, "{name} loads signin.js too late");
         }
-        for script in [SCRIPT, SIGNIN_SCRIPT, CONSENT_SCRIPT] {
+        for script in [SCRIPT, SIGNIN_SCRIPT, CONSENT_SCRIPT, UNLOCK_SCRIPT] {
             assert!(!script.contains("innerHTML") && !script.contains("insertAdjacentHTML"));
         }
     }

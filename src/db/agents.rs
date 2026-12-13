@@ -339,6 +339,7 @@ pub struct AgentRecord {
     pub note: String,
     pub display_name: Option<String>,
     pub disabled: bool,
+    pub unlocked_until: Option<i64>,
     pub registered_at: Option<String>,
     pub registered_by: String,
     pub client: String,
@@ -484,6 +485,7 @@ impl Db {
         if !disabled {
             return Ok(0);
         }
+        conn.execute("DELETE FROM agent_unlocks WHERE agent = ?1", params![name])?;
         Ok(conn.execute(
             "UPDATE sessions SET status = 'closed', summary = 'closed: the agent was disabled',
                  ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
@@ -510,6 +512,7 @@ impl Db {
             "DELETE FROM oauth_codes WHERE grant_id IN (SELECT id FROM oauth_grants WHERE agent = ?1)",
             params![name],
         )?;
+        conn.execute("DELETE FROM agent_unlocks WHERE agent = ?1", params![name])?;
         Ok(live)
     }
 
@@ -540,6 +543,7 @@ impl Db {
             params![name],
         )?;
         tx.execute("DELETE FROM oauth_grants WHERE agent = ?1", params![name])?;
+        tx.execute("DELETE FROM agent_unlocks WHERE agent = ?1", params![name])?;
         tx.execute("DELETE FROM agent_registry WHERE name = ?1", params![name])?;
         tx.commit()?;
         Ok(true)
@@ -925,6 +929,7 @@ impl Db {
             note: String::new(),
             display_name: None,
             disabled: false,
+            unlocked_until: None,
             registered_at: None,
             registered_by: String::new(),
             client: String::new(),
@@ -1087,6 +1092,21 @@ impl Db {
             }
         }
         // The names lore itself uses in the activity feed are no agents.
+        {
+            let now = unix_now();
+            let mut stmt = conn.prepare(
+                "SELECT agent, unlocked_until FROM agent_unlocks WHERE unlocked_until > ?1",
+            )?;
+            let rows = stmt.query_map(params![now], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (agent, until) = row?;
+                if let Some(record) = records.get_mut(&agent) {
+                    record.unlocked_until = Some(until);
+                }
+            }
+        }
         records.remove("admin");
         Ok(records.into_values().collect())
     }

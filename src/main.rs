@@ -35,6 +35,7 @@ mod stats;
 mod taskrunner;
 mod toolui;
 mod totp;
+mod unlock;
 mod users;
 mod vault;
 mod wallets;
@@ -322,18 +323,30 @@ async fn run() -> Result<()> {
     // Wallets: the chain registry's last good copy lives in the data
     // directory; the RPC address rule gains the agent networks below.
     let wallet_hub = wallets::WalletHub::shared(Some(data_dir.join("wallets")));
+    let recaptcha = if admin_credential.is_some() {
+        recaptcha()?
+    } else {
+        None
+    };
+    let unlock_hub = Arc::new(unlock::UnlockHub::new(
+        db.clone(),
+        events.clone(),
+        trust_proxy,
+        auth.allowed_hosts.clone(),
+        recaptcha.clone(),
+    ));
     let lore = lore
         .with_server_vault(server_vault.clone())
         .with_file_vault(file_vault.clone())
         .with_db_vault(db_vault.clone())
-        .with_wallets(wallet_hub.clone());
+        .with_wallets(wallet_hub.clone())
+        .with_unlock(unlock_hub.clone());
     let admin = match admin_credential {
         Some(password) => {
             let viewer_password = viewer_password(&password)?;
             if viewer_password.is_some() {
                 tracing::info!("viewer password set: watch-only sign-in enabled");
             }
-            let recaptcha = recaptcha()?;
             if recaptcha.is_none() {
                 tracing::warn!("admin view runs without reCAPTCHA (keys not set)");
             }
@@ -356,7 +369,8 @@ async fn run() -> Result<()> {
                 .with_sign_in(sign_in)
                 .with_server_vault(server_vault.clone())
                 .with_file_vault(file_vault.clone())
-                .with_db_vault(db_vault.clone()),
+                .with_db_vault(db_vault.clone())
+                .with_unlock(unlock_hub.clone()),
             )
         }
         None => {
@@ -831,6 +845,7 @@ fn app_and_agents(
     let vault_routes = lore.vault_routes();
     // The owner's public links: no token, the public listener only.
     let public_links = lore.public_link_routes();
+    let unlock_routes = lore.unlock_hub().map(unlock::router);
     let internal_lore = lore.clone();
     let internal_mcp = StreamableHttpService::new(
         move || Ok(internal_lore.clone()),
@@ -870,6 +885,9 @@ fn app_and_agents(
         .merge(git)
         .merge(vault_routes)
         .merge(public_links);
+    if let Some(unlock_routes) = unlock_routes {
+        app = app.merge(unlock_routes);
+    }
     if let (Some(admin), Some(oauth)) = (admin, oauth) {
         app = app
             .merge(admin::router(Arc::new(admin.with_oauth(oauth.clone()))))
@@ -1262,6 +1280,13 @@ mod tests {
         db.register_token_agents(&["claude".into()]).unwrap();
         let auth = McpAuth::new(tokens, db.clone(), trust_proxy);
         let events = Events::new();
+        let unlock_hub = Arc::new(unlock::UnlockHub::new(
+            db.clone(),
+            events.clone(),
+            trust_proxy,
+            vec![],
+            None,
+        ));
         let lore = Lore::new(
             db.clone(),
             Embedder::disabled(),
@@ -1269,7 +1294,8 @@ mod tests {
             12,
             None,
             ops::Guard::default(),
-        );
+        )
+        .with_unlock(unlock_hub.clone());
         let admin = Admin::new(
             db.clone(),
             ADMIN_PASSWORD.into(),
@@ -1282,7 +1308,8 @@ mod tests {
             12,
             None,
             ops::Guard::default(),
-        );
+        )
+        .with_unlock(unlock_hub);
         let router = app(auth, lore, None, events, Some(admin));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -2535,5 +2562,122 @@ mod tests {
         }
         assert!(codes.contains(&429), "{codes:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agent_security_key_unlocks_external_mcp_sessions_out_of_band() {
+        let server = serve().await;
+        let cookie = login(&server, "admin", ADMIN_PASSWORD).await;
+
+        // Re-authenticate so FRESH_ROUTES (`PUT /admin/api/agent-unlock`) accepts the edit.
+        let reauth = server
+            .http
+            .post(format!("{}/admin/api/security/reauth", server.base))
+            .header(header::COOKIE, &cookie)
+            .json(&json!({ "password": ADMIN_PASSWORD }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reauth.status(), StatusCode::OK);
+
+        // Enable the agent security key (60 min default).
+        let cfg = server
+            .http
+            .put(format!("{}/admin/api/agent-unlock", server.base))
+            .header(header::COOKIE, &cookie)
+            .json(&json!({
+                "enabled": true,
+                "ttl_minutes": 60,
+                "key": "lore-secret-key-99"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cfg.status(), StatusCode::OK);
+
+        // Calling an MCP tool while locked returns an out-of-band /unlock/ URL.
+        let call = server
+            .http
+            .post(format!("{}/mcp", server.base))
+            .header(header::AUTHORIZATION, format!("Bearer {ENV_TOKEN}"))
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-06-18")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "projects", "arguments": {} }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(call.status(), StatusCode::OK);
+        let body: Value = call.json().await.unwrap();
+        assert_eq!(body["result"]["isError"], true);
+        let text = body["result"]["content"][0]["text"].as_str().unwrap();
+        let unlock_url = text
+            .lines()
+            .find(|line| line.contains("/unlock/"))
+            .unwrap()
+            .trim();
+        let challenge_id = unlock_url.rsplit('/').next().unwrap();
+
+        // Submit the security key via the browser unlock endpoint.
+        let unlock = server
+            .http
+            .post(format!("{}/unlock/api/{challenge_id}", server.base))
+            .json(&json!({ "key": "lore-secret-key-99", "captcha": "" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unlock.status(), StatusCode::OK);
+
+        // Retry the MCP tool call: now allowed for `claude`.
+        let ok_call = server
+            .http
+            .post(format!("{}/mcp", server.base))
+            .header(header::AUTHORIZATION, format!("Bearer {ENV_TOKEN}"))
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-06-18")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "projects", "arguments": {} }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_call.status(), StatusCode::OK);
+        let ok_body: Value = ok_call.json().await.unwrap();
+        assert_ne!(ok_body["result"]["isError"], true);
+
+        // Locking `claude` immediately re-engages the gate.
+        let lock = server
+            .http
+            .post(format!("{}/admin/api/agent-unlock/agents/claude/lock", server.base))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(lock.status(), StatusCode::OK);
+
+        let locked_again = server
+            .http
+            .post(format!("{}/mcp", server.base))
+            .header(header::AUTHORIZATION, format!("Bearer {ENV_TOKEN}"))
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-06-18")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "projects", "arguments": {} }
+            }))
+            .send()
+            .await
+            .unwrap();
+        let locked_body: Value = locked_again.json().await.unwrap();
+        assert_eq!(locked_body["result"]["isError"], true);
     }
 }

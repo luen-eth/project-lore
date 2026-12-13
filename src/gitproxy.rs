@@ -442,6 +442,23 @@ async fn proxy(State(state): State<Arc<GitProxy>>, request: Request) -> Response
     if let Some(retry_after) = state.auth.requests.hit(&agent) {
         return too_many_requests(retry_after);
     }
+    if !internal && scope.is_none() && !git.terminal {
+        let db = state.auth.db.clone();
+        let gate_agent = agent.clone();
+        match tokio::task::spawn_blocking(move || db.agent_unlock_required(&gate_agent)).await {
+            Ok(Ok(None)) => {}
+            Ok(Ok(Some(_))) => {
+                return plain(
+                    StatusCode::FORBIDDEN,
+                    "Lore security key required: call a Lore MCP tool to get an unlock link.",
+                );
+            }
+            other => {
+                tracing::error!(?other, "checking agent unlock for git proxy failed");
+                return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+            }
+        }
+    }
     {
         let db = state.auth.db.clone();
         let mut client = parts

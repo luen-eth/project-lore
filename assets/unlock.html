@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="color-scheme" content="dark">
+<meta name="lore-challenge" content="{{CHALLENGE}}">
+<title>project-lore: agent security key</title>
+<link rel="icon" type="image/svg+xml" href="/admin/icon.svg">
+<link rel="stylesheet" href="/admin/app.css">
+<link rel="stylesheet" href="/admin/bento.css">
+<link rel="stylesheet" href="/admin/consent.css">
+</head>
+<body class="consent-page">
+<div class="scene" aria-hidden="true">
+  <div class="backdrop"></div>
+  <div class="aurora one"></div>
+  <div class="aurora two"></div>
+  <div class="vignette"></div>
+</div>
+
+<main class="consent">
+  <p id="unlock-loading" class="muted">Loading…</p>
+
+  <form id="unlock-form" class="login-card consent-card" autocomplete="off" hidden>
+    <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
+    <h1>Agent security key</h1>
+    <p class="muted">Enter the Lore security key here so it never stays in your chat history.</p>
+
+    <section class="consent-block">
+      <p><span class="muted">Agent:</span> <b id="unlock-agent"></b></p>
+      <p id="unlock-tool-row" hidden><span class="muted">Requested tool:</span> <code id="unlock-tool"></code></p>
+      <p id="unlock-project-row" hidden><span class="muted">Project:</span> <code id="unlock-project"></code></p>
+      <p id="unlock-title-row" hidden><span class="muted">Session:</span> <span id="unlock-title"></span></p>
+      <p id="unlock-ttl-line" class="muted small-text"></p>
+    </section>
+
+    <label class="field">
+      <span class="sr-only">Security key</span>
+      <input id="unlock-key" type="password" placeholder="Lore security key" autocomplete="off" required>
+    </label>
+    <button id="unlock-submit" type="submit">Unlock agent</button>
+    <label class="language-choice">Language<select data-language></select></label>
+    <p id="unlock-error" class="error" role="alert"></p>
+    <p id="captcha-note" class="fine" hidden>Protected by reCAPTCHA. Google's
+      <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and
+      <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer">Terms of Service</a> apply.</p>
+  </form>
+
+  <section id="unlock-message" class="login-card consent-card" hidden>
+    <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
+    <h1 id="unlock-message-title"></h1>
+    <p id="unlock-message-text" class="muted"></p>
+    <p id="unlock-message-detail" class="muted small-text" hidden></p>
+  </section>
+</main>
+
+<script src="/admin/locales.js"></script>
+<script src="/admin/i18n.js"></script>
+<script src="/admin/unlock.js"></script>
+</body>
+</html>

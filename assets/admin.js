@@ -77,6 +77,7 @@ const TOOLS = {
   git_push: { verb: loreText("pushed to a repository"), tone: "write" },
   users: { verb: loreText("changed the users"), tone: "write" },
   authorize: { verb: loreText("authorized an agent"), tone: "write" },
+  unlock: { verb: loreText("updated Agent security key"), tone: "write" },
   revoke: { verb: loreText("revoked an authorization"), tone: "remove" },
   disable: { verb: loreText("disabled an agent"), tone: "remove" },
   enable: { verb: loreText("enabled an agent"), tone: "write" },
@@ -130,7 +131,7 @@ const WRITES = new Set([
   "task_add", "task_update", "send", "handoff", "file_save", "file_delete",
   "cloudflare", "github", "github_org", "git_server", "dokploy", "mail_reply", "mail_send",
   "whatsapp_contacts", "whatsapp_send", "whatsapp_send_file", "whatsapp", "whatsapp_assistant", "git_push", "users",
-  "project_rename",
+  "project_rename", "unlock",
 ]);
 /* The permission ids the server knows; a signed-in user holds some of them. */
 const ALL_PERMISSIONS = ["write", "backup", "restore", "settings", "integrations", "agents", "users"];
@@ -6221,6 +6222,13 @@ const EVENT_WORDS = {
   "totp.enabled": loreText("Authenticator app set up"), "totp.removed": loreText("Authenticator app removed"),
   "recovery.generated": loreText("New recovery codes"), "recovery.used": loreText("Recovery code used"),
   "second_factors.reset": loreText("Second steps reset"),
+  "agent_unlock.ok": loreText("Agent unlocked with security key"),
+  "agent_unlock.fail.key": loreText("Wrong Agent security key"),
+  "agent_unlock.fail.captcha": loreText("Agent unlock rejected by reCAPTCHA"),
+  "agent_unlock.limited": loreText("Too many Agent unlock attempts"),
+  "agent_unlock.config_updated": loreText("Agent security key updated"),
+  "agent_unlock.locked": loreText("Agent locked"),
+  "agent_unlock.lock_all": loreText("All Agents locked"),
 };
 
 function renderSecurity() {
@@ -6816,7 +6824,13 @@ $("user-form").addEventListener("submit", async (event) => {
 /* Every agent lore knows, how it is connected and what it did. The panel
    is for users with the agents permission; the server refuses changes
    from anyone else. */
-const agentsPanel = { data: null, editing: null };
+const agentsPanel = { data: null, unlock: null, editing: null };
+
+function agentUnlockStatus(text, tone) {
+  const node = $("agent-unlock-status");
+  node.textContent = text;
+  node.className = "small-text" + (tone ? " " + tone : "");
+}
 
 function agentsStatus(text, tone) {
   const node = $("agents-status");
@@ -6832,9 +6846,13 @@ function closeAgentsPanel() {
 
 function resetAgentsPanel() {
   agentsPanel.data = null;
+  agentsPanel.unlock = null;
   agentsPanel.editing = null;
   $("agent-list").replaceChildren();
   $("agents-count").textContent = "";
+  $("agent-unlock-form").hidden = true;
+  $("agent-unlock-meta").textContent = "";
+  agentUnlockStatus("");
   agentsStatus("");
 }
 
@@ -6852,19 +6870,126 @@ $("agents-toggle").addEventListener("click", () => {
   closeFiles();
   closeIntegrations();
   agentsStatus("");
+  agentUnlockStatus("");
   loadAgentsPanel();
 });
 
 async function loadAgentsPanel() {
   try {
-    const response = await api("/admin/api/agents");
-    if (!response.ok) throw new Error("failed");
-    agentsPanel.data = await response.json();
+    const [agentsRes, unlockRes] = await Promise.all([
+      api("/admin/api/agents"),
+      api("/admin/api/agent-unlock"),
+    ]);
+    if (!agentsRes.ok) throw new Error("failed");
+    agentsPanel.data = await agentsRes.json();
+    agentsPanel.unlock = unlockRes.ok ? await unlockRes.json() : null;
   } catch (_) {
     agentsStatus(loreText("The agents could not be loaded."), "bad");
     return;
   }
+  renderAgentUnlock();
   renderAgentsPanel();
+}
+
+function renderAgentUnlock() {
+  const cfg = agentsPanel.unlock;
+  const section = $("agent-unlock-section");
+  if (!cfg) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  const badge = $("agent-unlock-badge");
+  badge.textContent = cfg.enabled ? loreText("Active") : loreText("Off");
+  badge.className = "pill " + (cfg.enabled ? "open" : "closed");
+
+  const meta = [];
+  meta.push(cfg.key_configured ? loreText("Security key is set") : loreText("No security key set yet"));
+  meta.push(loreText("Duration: {0} min", cfg.ttl_minutes));
+  meta.push(cfg.recaptcha_enabled ? loreText("reCAPTCHA v3 active") : loreText("reCAPTCHA v3 off"));
+  if (cfg.unlocked && cfg.unlocked.length) {
+    meta.push(loreText("{0} unlocked now", cfg.unlocked.length));
+  }
+  $("agent-unlock-meta").textContent = meta.join(" · ");
+
+  const form = $("agent-unlock-form");
+  form.hidden = !cfg.manage;
+  if (cfg.manage) {
+    $("agent-unlock-enabled").checked = !!cfg.enabled;
+    $("agent-unlock-ttl").value = String(cfg.ttl_minutes || 60);
+    $("agent-unlock-lock-all").hidden = !cfg.enabled || !cfg.unlocked || !cfg.unlocked.length;
+  }
+}
+
+$("agent-unlock-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const key = $("agent-unlock-key").value;
+  const again = $("agent-unlock-key-again").value;
+  const ttl = Number.parseInt($("agent-unlock-ttl").value, 10);
+  const enabled = $("agent-unlock-enabled").checked;
+  if (key && key !== again) {
+    agentUnlockStatus(loreText("The security keys do not match."), "bad");
+    return;
+  }
+  if (!Number.isInteger(ttl) || ttl < 1 || ttl > 10080) {
+    agentUnlockStatus(loreText("Unlock duration must be between 1 and 10080 minutes."), "bad");
+    return;
+  }
+  const payload = { enabled, ttl_minutes: ttl };
+  if (key) payload.key = key;
+
+  const saveButton = $("agent-unlock-save");
+  saveButton.disabled = true;
+  agentUnlockStatus(loreText("Saving…"));
+  try {
+    const send = () => api("/admin/api/agent-unlock", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    let response = await send();
+    let result = await response.json().catch(() => ({}));
+    if (response.status === 403 && result.reauth && await askReauth()) {
+      response = await send();
+      result = await response.json().catch(() => ({}));
+    }
+    if (!response.ok) {
+      agentUnlockStatus(loreText(result.error) || loreText("Security key settings could not be saved."), "bad");
+      return;
+    }
+    $("agent-unlock-key").value = "";
+    $("agent-unlock-key-again").value = "";
+    agentsPanel.unlock = result;
+    renderAgentUnlock();
+    agentUnlockStatus(loreText("Agent security key settings saved."), "ok");
+    await loadAgentsPanel();
+  } catch (_) {
+    agentUnlockStatus(loreText("Security key settings could not be saved."), "bad");
+  } finally {
+    saveButton.disabled = false;
+  }
+});
+
+$("agent-unlock-lock-all").addEventListener("click", async () => {
+  try {
+    const response = await api("/admin/api/agent-unlock/lock-all", { method: "POST" });
+    if (!response.ok) throw new Error("failed");
+    agentUnlockStatus(loreText("All external Agents locked."), "ok");
+    await loadAgentsPanel();
+  } catch (_) {
+    agentUnlockStatus(loreText("Agents could not be locked."), "bad");
+  }
+});
+
+async function lockSingleAgent(agent) {
+  try {
+    const response = await api(`/admin/api/agent-unlock/agents/${encodeURIComponent(agent.name)}/lock`, { method: "POST" });
+    if (!response.ok) throw new Error("failed");
+    agentsStatus(loreText("{0} locked.", agent.name), "ok");
+    await loadAgentsPanel();
+  } catch (_) {
+    agentsStatus(loreText("{0} could not be locked.", agent.name), "bad");
+  }
 }
 
 function renderAgentsPanel() {
@@ -6892,6 +7017,17 @@ function agentCard(agent, manage) {
   head.append(avatarNode(agent.name, "large", agent.avatar), title);
   head.append(el("span", "pill " + (agent.kind === "oauth" ? "oauth" : "token"), agent.kind === "oauth" ? "OAuth" : agent.kind === "builtin" ? loreText("built-in") : loreText("env token")));
   if (agent.disabled) head.append(el("span", "pill cancelled", loreText("disabled")));
+  const unlockOn = (agentsPanel.data && agentsPanel.data.unlock_enabled) || (agentsPanel.unlock && agentsPanel.unlock.enabled);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const isUnlocked = !!agent.unlocked_until && agent.unlocked_until > nowSec;
+  if (unlockOn && agent.kind !== "builtin") {
+    if (isUnlocked) {
+      const minsLeft = Math.max(1, Math.ceil((agent.unlocked_until - nowSec) / 60));
+      head.append(el("span", "pill open", loreText("unlocked · {0} min left", minsLeft)));
+    } else {
+      head.append(el("span", "pill closed", loreText("locked")));
+    }
+  }
   item.append(head);
   if (agent.note) item.append(el("p", "board-body agent-note", agent.note));
 
@@ -6947,6 +7083,9 @@ function agentCard(agent, manage) {
     }, 400);
   });
   button(agent.disabled ? loreText("Enable") : loreText("Disable"), agent.disabled ? "" : "danger", () => setAgentDisabled(agent, !agent.disabled));
+  if (unlockOn && agent.kind !== "builtin" && isUnlocked) {
+    button(loreText("Lock now"), "danger", () => lockSingleAgent(agent));
+  }
   if (agent.kind === "oauth") {
     if (live.length) button(loreText("Revoke authorization"), "danger", () => revokeAgent(agent));
     button(loreText("Delete authorization"), "danger", () => deleteAgent(agent));

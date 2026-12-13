@@ -1170,6 +1170,32 @@ struct VersionQuery {
     version: Option<i64>,
 }
 
+async fn check_external_unlock(
+    lore: &Lore,
+    caller: &VaultCaller,
+    extensions: &axum::http::Extensions,
+) -> Option<Response> {
+    if caller.scope.is_some()
+        || extensions.get::<crate::auth::InternalListener>().is_some()
+        || extensions.get::<crate::auth::TerminalCaller>().is_some()
+    {
+        return None;
+    }
+    let db = lore.db.clone();
+    let agent = caller.agent.clone();
+    match tokio::task::spawn_blocking(move || db.agent_unlock_required(&agent)).await {
+        Ok(Ok(None)) => None,
+        Ok(Ok(Some(_))) => Some(json_error(
+            StatusCode::FORBIDDEN,
+            "Lore security key required: call a Lore MCP tool to get an unlock link.",
+        )),
+        other => {
+            tracing::error!(?other, "checking agent unlock for file vault failed");
+            Some(json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))
+        }
+    }
+}
+
 async fn download(
     State(state): State<VaultHttp>,
     Path(uid): Path<String>,
@@ -1178,6 +1204,9 @@ async fn download(
 ) -> Response {
     let caller = http_caller(request.extensions());
     let lore = state.lore.clone();
+    if let Some(blocked) = check_external_unlock(&lore, &caller, request.extensions()).await {
+        return blocked;
+    }
     let Some(key) = lore.vault.clone() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1237,6 +1266,9 @@ async fn upload(
 ) -> Response {
     let caller = http_caller(request.extensions());
     let lore = state.lore.clone();
+    if let Some(blocked) = check_external_unlock(&lore, &caller, request.extensions()).await {
+        return blocked;
+    }
     let Some(key) = lore.vault.clone() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,

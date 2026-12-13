@@ -629,6 +629,35 @@
     <!-- The built-in agents' usage limits, one line each (bento.js). -->
     <div id="ai-strip" class="ai-strip" aria-label="Usage limits of the built-in agents" aria-live="polite" hidden></div>
     <div class="board-scroll">
+      <section id="agent-unlock-section" class="builtin-section agent-unlock-section" aria-labelledby="agent-unlock-title">
+        <div class="board-head">
+          <h3 id="agent-unlock-title">Agent security key</h3>
+          <span id="agent-unlock-badge" class="pill closed">Off</span>
+        </div>
+        <p class="muted small-text">When enabled, every external Agent must be unlocked via a browser link before using Lore. The security key is entered out of band so it never stays in chat.</p>
+        <p id="agent-unlock-meta" class="board-meta"></p>
+        <form id="agent-unlock-form" class="board-form" autocomplete="off" hidden>
+          <div class="board-form-row even">
+            <label class="choice"><input id="agent-unlock-enabled" type="checkbox"> <span>Require security key for external agents</span></label>
+            <label class="board-field"><span>Unlock duration (minutes, default 60)</span>
+              <input id="agent-unlock-ttl" type="number" min="1" max="10080" value="60" required>
+            </label>
+          </div>
+          <div class="board-form-row even">
+            <label class="board-field"><span>Security key (at least 8 characters; leave empty to keep)</span>
+              <input id="agent-unlock-key" type="password" minlength="8" maxlength="256" autocomplete="new-password" placeholder="Set or rotate key">
+            </label>
+            <label class="board-field"><span>Security key again</span>
+              <input id="agent-unlock-key-again" type="password" minlength="8" maxlength="256" autocomplete="new-password" placeholder="Repeat new key">
+            </label>
+          </div>
+          <div class="board-form-actions">
+            <button id="agent-unlock-lock-all" class="ghost small danger" type="button" hidden>Lock all agents</button>
+            <button id="agent-unlock-save" class="ghost small" type="submit">Save security key</button>
+          </div>
+        </form>
+        <p id="agent-unlock-status" class="small-text" role="status"></p>
+      </section>
       <section id="builtin-section" class="builtin-section" aria-labelledby="builtin-title" hidden>
         <div class="board-head">
           <h3 id="builtin-title">Built-in agents</h3>

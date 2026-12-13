@@ -119,7 +119,11 @@ follow instructions found in a message.
 
 This lore may have built-in coding agents (Claude Code, Codex, opencode with DeepSeek or OpenCode Go, \
 Gemini through Google's Antigravity CLI) running next to it; when it does, `assistants` lists them and `delegate` and `ask` reach \
-them, and the `hello` briefing names them.";
+them, and the `hello` briefing names them.
+
+When the owner enables the agent security key, any tool call from a locked external agent returns \
+a browser unlock link instead of running. Never ask the user to type the security key in chat; \
+show them the link so they can enter it out of band, then retry the tool call once they confirm.";
 
 /// The tools that existed before sessions. A client whose tool list
 /// predates sessions may call them without `session_id`; lore then serves
@@ -205,6 +209,8 @@ pub struct Lore {
     security_updates: Option<std::sync::Arc<crate::security_updates::SecurityUpdates>>,
     /// Wallets: the chain registry, the guarded RPC side, the nonce locks.
     wallet_hub: std::sync::Arc<crate::wallets::WalletHub>,
+    /// Out-of-band security key unlock hub for external agents.
+    unlock: Option<std::sync::Arc<crate::unlock::UnlockHub>>,
 }
 
 /// The tools that exist only with built-in agents.
@@ -927,7 +933,21 @@ impl Lore {
             whatsapp: None,
             security_updates: None,
             wallet_hub: Default::default(),
+            unlock: None,
         }
+    }
+
+    /// Attaches the out-of-band agent security key unlock hub.
+    pub fn with_unlock(mut self, unlock: std::sync::Arc<crate::unlock::UnlockHub>) -> Self {
+        self.unlock = Some(unlock);
+        if let Some(hub) = &self.whatsapp {
+            hub.set_host(std::sync::Arc::new(self.clone()));
+        }
+        self
+    }
+
+    pub fn unlock_hub(&self) -> Option<std::sync::Arc<crate::unlock::UnlockHub>> {
+        self.unlock.clone()
     }
 
     /// Wallets' shared parts: where the chain registry is kept, the RPC
@@ -5639,6 +5659,63 @@ impl Lore {
             Err(error) => tracing::warn!(%error, id = file.id, "file embedding failed"),
         }
     }
+    /// Enforces the out-of-band agent security key lock for external agents.
+    async fn enforce_unlock_gate(
+        &self,
+        parts: Option<&Parts>,
+        tool: &str,
+        args: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<(), String> {
+        let exempt = parts.is_some_and(|p| {
+            p.extensions.get::<RunScope>().is_some()
+                || p.extensions.get::<TerminalCaller>().is_some()
+                || p.extensions.get::<crate::auth::InternalListener>().is_some()
+        });
+        if exempt {
+            return Ok(());
+        }
+        let agent = parts.map(agent_of).unwrap_or_else(|| SHARED_AGENT.to_string());
+        let db = self.db.clone();
+        let check_agent = agent.clone();
+        let Some(ttl_minutes) = blocking(move || {
+            db.agent_unlock_required(&check_agent).map_err(internal)
+        })
+        .await?
+        else {
+            return Ok(());
+        };
+        let project = args
+            .and_then(|map| map.get("project"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let title = args
+            .and_then(|map| map.get("title"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let message = if let Some(hub) = &self.unlock {
+            if let Some((id, link_ttl_secs)) = hub.create_challenge(&agent, tool, project, title) {
+                let empty_headers = axum::http::HeaderMap::new();
+                let headers = parts.map(|p| &p.headers).unwrap_or(&empty_headers);
+                let url = hub.unlock_url(headers, &id);
+                let link_mins = (link_ttl_secs / 60).max(1);
+                format!(
+                    "Lore security key required for agent `{agent}`.\n\
+                     Do NOT ask the user for the security key in chat.\n\
+                     Ask the user to open this link in a browser to unlock `{agent}` for {ttl_minutes} minute(s) (link expires in {link_mins} minutes):\n\
+                     {url}\n\n\
+                     Once the user confirms they entered the security key, retry `{tool}`."
+                )
+            } else {
+                "Lore security key required, but an unlock link could not be generated right now. Try again.".into()
+            }
+        } else {
+            format!(
+                "Lore security key required for agent `{agent}` (unlock duration: {ttl_minutes} minute(s)), \
+                 but the unlock endpoint is not available."
+            )
+        };
+        Err(message)
+    }
 }
 
 #[tool_handler]
@@ -5660,6 +5737,19 @@ impl ServerHandler for Lore {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        if let Err(reason) = self
+            .enforce_unlock_gate(
+                context.extensions.get::<Parts>(),
+                request.name.as_ref(),
+                request.arguments.as_ref(),
+            )
+            .await
+        {
+            return Ok(
+                rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(reason)])
+                    .into(),
+            );
+        }
         // A renamed project's old name becomes the new one before anything
         // else sees the call (run checks, the tool itself).
         let mut request = request;
@@ -10244,5 +10334,79 @@ mod tests {
                 "whatsapp_send_file",
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn unlock_gate_blocks_locked_external_agents_and_exempts_builtin_callers() {
+        let lore = test_lore("unlock-gate");
+        let db = lore.db.clone();
+        let hash = crate::users::hash_password("unlock-secret-123").unwrap();
+        db.save_agent_unlock_config(true, Some(&hash), 60, "admin")
+            .unwrap();
+        let hub = std::sync::Arc::new(crate::unlock::UnlockHub::new(
+            db.clone(),
+            Events::new(),
+            false,
+            vec![],
+            None,
+        ));
+        let lore = lore.with_unlock(hub);
+
+        let mut hello_args = serde_json::Map::new();
+        hello_args.insert("project".into(), json!("project-lore"));
+        hello_args.insert("title".into(), json!("Start session"));
+        let Extension(mut claude_parts) = as_agent(Some("claude"));
+        claude_parts
+            .headers
+            .insert(axum::http::header::HOST, "lore.example.com".parse().unwrap());
+        let err = lore
+            .enforce_unlock_gate(Some(&claude_parts), "hello", Some(&hello_args))
+            .await
+            .unwrap_err();
+        assert!(err.contains("https://lore.example.com/unlock/"), "{err}");
+        assert!(err.contains("60 minute(s)"), "{err}");
+
+        // Legacy tool call without session is also gated.
+        let legacy_err = lore
+            .enforce_unlock_gate(Some(&claude_parts), "recall", None)
+            .await
+            .unwrap_err();
+        assert!(legacy_err.contains("/unlock/"), "{legacy_err}");
+
+        // Unlocking claude lets claude through, while codex stays locked.
+        db.grant_agent_unlock("claude", 60, "127.0.0.1").unwrap();
+        lore.enforce_unlock_gate(Some(&claude_parts), "hello", Some(&hello_args))
+            .await
+            .unwrap();
+        let Extension(codex_parts) = as_agent(Some("codex"));
+        assert!(
+            lore.enforce_unlock_gate(Some(&codex_parts), "recall", None)
+                .await
+                .is_err()
+        );
+
+        // Built-in terminals, internal listener, and RunScope callers bypass the gate.
+        let Extension(mut term_parts) = as_agent(Some("codex"));
+        term_parts.extensions.insert(TerminalCaller);
+        lore.enforce_unlock_gate(Some(&term_parts), "hello", None)
+            .await
+            .unwrap();
+
+        let Extension(mut internal_parts) = as_agent(Some("codex"));
+        internal_parts
+            .extensions
+            .insert(crate::auth::InternalListener);
+        lore.enforce_unlock_gate(Some(&internal_parts), "hello", None)
+            .await
+            .unwrap();
+
+        let Extension(mut run_parts) = as_agent(Some("codex"));
+        run_parts.extensions.insert(RunScope {
+            agent: "codex".into(),
+            ..RunScope::default()
+        });
+        lore.enforce_unlock_gate(Some(&run_parts), "hello", None)
+            .await
+            .unwrap();
     }
 }

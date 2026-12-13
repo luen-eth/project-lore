@@ -700,6 +700,14 @@ button:focus-visible, [tabindex]:focus-visible {
 .agent-note { margin: 0; }
 .pill.oauth { color: var(--violet); }
 .pill.token { color: var(--accent); }
+.agent-unlock-section { display: grid; gap: 10px; padding: 14px; border-radius: 14px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); margin-bottom: 12px; }
+.agent-unlock-section .board-head { margin: 0; align-items: center; }
+.agent-unlock-section .choice { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.agent-unlock-section .choice input { width: auto; min-height: 0; margin: 0; accent-color: var(--accent); }
+#agent-unlock-status { margin: 0; color: var(--muted); }
+#agent-unlock-status:empty { display: none; }
+#agent-unlock-status.ok { color: var(--ok); }
+#agent-unlock-status.bad { color: var(--danger); }
 .agent-stats {
   display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px;
   margin: 4px 0 0; padding: 8px 10px; border-radius: 10px; background: rgba(0, 0, 0, 0.18);

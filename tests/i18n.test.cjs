@@ -83,11 +83,12 @@ test("all static pages load the catalog before their controllers and have transl
   const unchanged = new Set(["lore", "project-lore", "Lore Gateway", "RESTORE", "Cloudflare", "Dokploy",
     "WhatsApp", "xxxx-xxxx-xxxx-xxxx", "docs/ideas.md", "https://git.example.com", "https://deploy.example.com",
     "imap.example.com", "me@example.com"]);
-  for (const file of ["admin.html", "consent.html", "terminal.html"]) {
+  for (const file of ["admin.html", "consent.html", "terminal.html", "unlock.html"]) {
     const html = read(file);
     const first = html.indexOf("/admin/locales.js");
     const next = html.indexOf("/admin/i18n.js");
-    assert(first >= 0 && next > first && next < html.indexOf(file === "terminal.html" ? "/admin/terminal.js" : "/admin/signin.js"));
+    const own = file === "terminal.html" ? "/admin/terminal.js" : file === "unlock.html" ? "/admin/unlock.js" : "/admin/signin.js";
+    assert(first >= 0 && next > first && next < html.indexOf(own));
     const markup = html.replace(/<!--[\s\S]*?-->/g, "").replace(/<(code|pre|script|style|kbd|svg)\b[^>]*>[\s\S]*?<\/\1>/g, "\x00");
     const texts = markup.replace(/<[^>]*>/g, "\x00").split("\x00");
     for (const [, attr] of markup.matchAll(/\b(?:aria-label|title|placeholder|alt)="([^"]+)"/g)) texts.push(attr);
