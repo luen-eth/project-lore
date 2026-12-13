@@ -936,7 +936,8 @@ impl SelfUpdater {
                 hasher.update(&chunk);
                 tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
             }
-            tokio::io::AsyncWriteExt::sync_all(&mut file).await?;
+            tokio::io::AsyncWriteExt::flush(&mut file).await?;
+            file.sync_all().await?;
         }
         let actual_sha = hex_lower(&hasher.finalize());
         if actual_sha != expected_sha {
