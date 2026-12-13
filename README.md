@@ -3527,13 +3527,16 @@ GitHub, Dokploy and Cloudflare operations; it never grants SSH, a vault key or
 local-memory access. External tasks use a distinct restricted runner mode; see
 [Gateway packages](docs/gateway-capabilities.md) for its supported agent modes.
 
-**Servers → Security maintenance** starts with a report-only Ubuntu/Debian pilot.
-Automatic security package updates require an explicitly reviewed report,
-selected packages, a maintenance window, authenticated APT metadata and service
-health checks. Image, Dokploy and application dependency candidates have separate
-SBOM analysis, review and manual rollout evidence. See
-[security maintenance](docs/security-maintenance.md) for supported cases and
-limits. No existing resource is enrolled merely by upgrading.
+**Servers → Security updates** supports Ubuntu and Debian security updates
+and local, signed RPM bundles on RHEL, Rocky and AlmaLinux 9 and 10.
+Package policies start with a report. Automatic updates require a reviewed
+pilot, selected packages, a maintenance window and service health checks.
+
+For enrolled Docker Compose and Dokploy image targets, Lore can generate
+paired inventories, deploy a separately authorized image and verify recovery
+if its health checks fail. Repository dependency updates and operator-supplied
+inventories still use manual rollout. See [security maintenance](docs/security-maintenance.md)
+for enrollment, CVSS v4 support and limits. Upgrading enrolls no resources.
 
 ### Models and settings
 

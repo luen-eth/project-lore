@@ -2,7 +2,7 @@
 (() => {
   "use strict";
   const labels = {
-    running: "Running", report: "Report ready", updated: "Updated", no_patch: "No patch available",
+    already_current: "Already installed", running: "Running", report: "Report ready", updated: "Updated", no_patch: "No patch available",
     reboot_required: "Restart pending", failed: "Failed — inspect the server", interrupted: "Interrupted — inspect the server",
     review_required: "Manual review required", eligible: "Eligible security update", severity_unavailable: "CVSS unavailable",
     below_threshold: "Below threshold", package_or_origin_review: "Package selection or repository needs review",
@@ -26,8 +26,8 @@
   const section = el("details", "security-updates");
   section.id = "security-updates";
   section.append(el("summary", "", "Security updates"));
-  section.append(el("p", "muted small-text", "Start with a report for each selected Ubuntu/Debian server. Automatic updates require a reviewed report, selected packages, a UTC maintenance window and service health checks."));
-  section.append(el("p", "muted small-text", "Source package names, versions and release are queried at OSV. Missing CVSS data requires manual review. Docker images, Dokploy, application dependencies and Ubuntu Pro/ESM are not automated by this pilot."));
+  section.append(el("p", "muted small-text", "Start with a report for Ubuntu, Debian or a locally approved RHEL, Rocky or AlmaLinux RPM bundle. Automatic updates require a reviewed report, selected packages, a UTC maintenance window and service health checks."));
+  section.append(el("p", "muted small-text", "Ubuntu and Debian send source names, versions and release to OSV. RPM hosts use local signed bundles. CVSS v4 requires the Python cvss module. Missing scores require manual review."));
   const notice = el("p", "small-text"); notice.setAttribute("role", "status"); section.append(notice);
   const body = el("div", "security-policy-list"); section.append(body);
   const summaries = new Map();
@@ -150,7 +150,7 @@
     }
     if (data.error) target.append(el("p", "bad small-text", data.error));
     if (data.update && data.update.error) target.append(el("p", "bad small-text", data.update.error));
-    if (data.package_count !== undefined) target.append(el("p", "muted small-text", `${data.package_count} installed packages · ${data.system && data.system.ecosystem || ""} · OSV distribution records`));
+    if (data.package_count !== undefined) target.append(el("p", "muted small-text", `${data.package_count} packages · ${data.system && data.system.ecosystem || ""} · ${data.system?.backend === "rpm" ? "Approved local RPM bundle" : "OSV distribution records"}`));
     if (data.reboot_required || run.status === "reboot_required") target.append(el("p", "small-text", "The server reports that a restart is required. Lore does not reboot it automatically."));
     if (data.services) target.append(el("p", "small-text", "Services: " + Object.entries(data.services).map(([name, healthy]) => `${name}: ${healthy ? "active" : "not active"}`).join(" · ")));
     if (data.findings) {
