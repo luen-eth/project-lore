@@ -637,7 +637,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn single_use_unlock_grants_access_and_burns_after_wrong_attempts() {
+    async fn single_use_unlock_grants_access() {
         let (dir, hub) = test_hub("flow", None).await;
         let (id, ttl_secs) = hub
             .create_challenge("claude", "hello", "project-lore", "Test")
@@ -685,7 +685,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replay.status(), StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
+    #[tokio::test]
+    async fn wrong_attempts_burn_the_link_and_limit_further_requests() {
+        // Keep this scenario independent of the earlier single-use test.
+        let (dir, hub) = test_hub("attempts", None).await;
+        let base = serve(hub.clone()).await;
+        let client = reqwest::Client::new();
         // 5 wrong attempts on a fresh link burn the link and hit rate limit.
         let (id2, _) = hub.create_challenge("codex", "hello", "p", "t").unwrap();
         for i in 0..5 {

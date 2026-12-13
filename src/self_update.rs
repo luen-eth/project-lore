@@ -1522,7 +1522,8 @@ mod tests {
 
     #[test]
     fn tar_gz_extractor_validates_entries_and_elf() {
-        let dir = crate::testdir::temp("self-update-tar");
+        let dir = crate::testdir::temp(format!("self-update-tar-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
         let good_elf = make_elf(62);
         let good_tar = make_tar_gz(&[
             ("lore", b'0', &good_elf),
@@ -1686,13 +1687,20 @@ mod tests {
 
     #[test]
     fn crash_loop_guard_rolls_back_after_failed_boots() {
-        let dir = crate::testdir::temp("self-update-rollback");
+        let dir = crate::testdir::temp(format!("self-update-rollback-{}", std::process::id()));
         let prev_dir = release_dir(&dir, "build-prev111111");
         let bad_dir = release_dir(&dir, "build-bad2222222");
         fs::create_dir_all(&prev_dir).unwrap();
         fs::create_dir_all(&bad_dir).unwrap();
         fs::write(prev_dir.join("lore"), b"prev").unwrap();
         fs::write(bad_dir.join("lore"), b"bad").unwrap();
+        // The fixture image must predate the staged build, including in release CI.
+        let image_meta = dir.join("release.json");
+        fs::write(
+            &image_meta,
+            r#"{"tag":"build-base","published_at":"1970-01-01T00:01:40Z"}"#,
+        )
+        .unwrap();
 
         write_active_release(
             &dir,
@@ -1708,11 +1716,11 @@ mod tests {
         )
         .unwrap();
 
-        let first = maybe_exec_staged_with(&dir, Path::new("/nonexistent/release.json"), false);
+        let first = maybe_exec_staged_with(&dir, &image_meta, false);
         assert_eq!(first, StartupDecision::Exec(bad_dir.join("lore")));
         assert_eq!(read_active_release(&dir).unwrap().boot_attempts, 2);
 
-        let second = maybe_exec_staged_with(&dir, Path::new("/nonexistent/release.json"), false);
+        let second = maybe_exec_staged_with(&dir, &image_meta, false);
         assert_eq!(
             second,
             StartupDecision::RolledBackTo(Some("build-prev111111".into()))

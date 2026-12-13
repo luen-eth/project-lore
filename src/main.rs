@@ -1358,6 +1358,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), 200, "sign-in as {username}");
+        test_session_cookie(&response)
+    }
+
+    fn test_session_cookie(response: &reqwest::Response) -> String {
         let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
         cookie.split(';').next().unwrap().to_string()
     }
@@ -2599,6 +2603,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reauth.status(), StatusCode::OK);
+        // Confirming the password rotates the test user's session.
+        let cookie = test_session_cookie(&reauth);
 
         // Enable the agent security key (60 min default).
         let cfg = server
