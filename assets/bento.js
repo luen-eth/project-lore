@@ -1,19 +1,5 @@
-/* The Bento layout: the overview grid of cards, the views of the top bar
-   (Overview, Memories, Graph, Projects, Board), the Agents and Settings
-   menus, the bell, Ctrl+K, and the memory graph's two modes.
-
-   It sits on top of app.js: it reads the page's state (state, board,
-   graph and their helpers are app.js's globals), listens to the
-   "lore-page" events app.js sends when data changes, and opens the
-   existing panels through their own toggles and destinations, so every
-   permission check and every panel behaves as before. Nothing here
-   writes on its own: the one write (ticking a task done) is the board's
-   own call, offered only with the write permission. DOM is built with el()
-   and textContent only.
-
-   The memory graph: "Galaxy" (galaxy.js, the default) or "Engine" (the
-   WebGL 3D/2D view of app.js), picked under Settings and remembered per
-   browser (lore.graph.style). Either is drawn inside the graph card. */
+/* Workspace overview and navigation. Data, permission checks, views and
+   graph engines are shared with app.js through the lore-page events. */
 const LoreUsage = (() => {
   "use strict";
   function freshness(agent, now = Date.now() / 1000) {
@@ -31,7 +17,30 @@ const LoreUsage = (() => {
   }
   return { freshness, windowValue };
 })();
-if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
+function workspaceHistory(brain, tasks, now = Date.now()) {
+  const days = Array.from({ length: 30 }, (_, i) => new Date(now - (29 - i) * 86400000).toISOString().slice(0, 10));
+  const daily = new Map(brain.activity);
+  const links = new Map(), authors = new Map(), opened = new Map(), dates = new Map();
+  const count = (map, key) => map.set(key, (map.get(key) || 0) + 1);
+  for (const neuron of brain.neurons) {
+    const day = neuron.created_at.slice(0, 10);
+    dates.set(neuron.id, day);
+    if (!authors.has(day)) authors.set(day, new Set());
+    if (neuron.agent) authors.get(day).add(neuron.agent);
+  }
+  for (const edge of brain.synapses) {
+    const a = dates.get(edge.source), b = dates.get(edge.target);
+    if (a && b) count(links, a > b ? a : b);
+  }
+  for (const task of tasks) count(opened, task.created_at.slice(0, 10));
+  return {
+    memories: days.map((day) => daily.get(day) || 0),
+    links: days.map((day) => links.get(day) || 0),
+    online: days.map((day) => authors.get(day)?.size || 0),
+    tasks: days.map((day) => opened.get(day) || 0),
+  };
+}
+if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreUsage, workspaceHistory };
 
 (() => {
   "use strict";
@@ -136,6 +145,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
       return;
     }
     if (g.view) {
+      cancelAnimationFrame(g.pan);
       const x = cx === undefined ? g.width / 2 : cx, y = cy === undefined ? g.height / 2 : cy;
       const k = Math.min(Math.max(g.view.k * factor, g.fitK ? g.fitK / ZOOM_OUT_SLACK : 0.15), 6), scale = k / g.view.k;
       g.view.x = x - (x - g.view.x) * scale;
@@ -245,15 +255,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
   };
   new MutationObserver(syncLabels).observe($("labels-toggle"), { attributes: true, attributeFilter: ["aria-pressed"] });
   syncLabels();
-  $("graph-center").addEventListener("click", fitGraph);
-  // The graph floats on the page (no card frame, no heading): the labels
-  // and full-size buttons join the graph controls beside it.
-  // The clusters list lives in its own overview card.
-  if ($("card-clusters") && $("clusters")) $("card-clusters").append($("clusters"));
-  {
-    const zoom = document.querySelector(".graph-controls .zoom");
-    for (const id of ["graph-labels", "graph-full"]) if ($(id)) zoom.before($(id));
-  }
+  $("graph-center").addEventListener("click", () => {
+    closeDetail();
+    if (state.filter) toggleFilter(state.filter.type, state.filter.value);
+    fitGraph();
+  });
+  $("card-clusters").append($("clusters"));
   $("graph-zoom-in").addEventListener("click", () => zoomEngine(1.25));
   $("graph-zoom-out").addEventListener("click", () => zoomEngine(0.8));
   useStyle(graphStyle(), false);
@@ -480,6 +487,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
   const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", notes: "notes", todo: "todo", vaults: "vault", wallets: "wallets" };
   function openView(name) {
     closeMenus();
+    if (name === "board") board.tab = "tasks";
     const destination = VIEW_DESTINATION[name] || "graph";
     if (destination !== "graph" && !DESTINATIONS[destination]) return;
     // A popup's own tab closes it again.
@@ -510,6 +518,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
       else pill.removeAttribute("aria-current");
     }
     app.dataset.view = view;
+    const label = document.querySelector(`#nav [data-view="${view}"] > span`);
+    $("page-title").textContent = label?.textContent || (view === "projects" ? t("Projects", "Projeler") : "Lore");
+    const full = view === "graph";
+    $("graph-full").title = full ? t("Back to overview", "Genel bakışa dön") : t("Expand graph", "Grafiği büyüt");
+    $("graph-full").setAttribute("aria-label", $("graph-full").title);
+    $("graph-full").setAttribute("aria-pressed", String(full));
   }
 
   for (const pill of document.querySelectorAll("#nav [data-view]")) {
@@ -610,12 +624,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
     if (!menu.hidden) { closeMenus(); return; }
     menu.hidden = false;
     button.setAttribute("aria-expanded", "true");
-    // Under its button, inside the window (a sheet on a phone, by CSS).
+    // Anchor beside the rail, keeping the whole menu in the viewport.
     const anchor = (from || button).getBoundingClientRect();
     const box = menu.getBoundingClientRect();
-    const left = Math.max(8, Math.min(anchor.left + anchor.width / 2 - box.width / 2, window.innerWidth - box.width - 8));
+    const left = Math.max(8, Math.min(anchor.right + 14, window.innerWidth - box.width - 8));
     menu.style.setProperty("--menu-left", Math.round(left) + "px");
-    menu.style.setProperty("--menu-top", Math.round(anchor.bottom + 8) + "px");
+    menu.style.setProperty("--menu-top", Math.max(8, Math.min(anchor.top, window.innerHeight - box.height - 16)) + "px");
     const first = menu.querySelector("button:not([hidden]):not([disabled])");
     if (first) first.focus({ preventScroll: true });
   }
@@ -722,7 +736,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
      Browser panel (state, allowlist, switches) stays in the Settings menu. */
   function adoptBrowser() {
     const chip = $("browser-chip");
-    if (chip && !chip.closest(".top-tools")) $("settings-open").before(chip);
+    if (chip && !chip.closest(".top-tools")) document.querySelector(".top-tools").prepend(chip);
     const toggle = $("browser-toggle");
     const entry = $("agents-menu-browser");
     if (!toggle) return;
@@ -818,7 +832,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
     if (isPhone()) openSearch(); else { search.focus(); search.select(); }
   });
   search.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !isPhone()) showDestination("memories");
+    if (event.key === "Enter") {
+      if (isPhone()) closeSearch();
+      showDestination("memories");
+    }
   });
   search.addEventListener("input", () => {
     if ($("memories-search").value !== search.value) $("memories-search").value = search.value;
@@ -901,29 +918,229 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
     return [...latest.values()].sort((a, b) => b.time - a.time).slice(0, 5);
   }
 
-  function agentChip(name) {
-    const chip = el("span", "agent-chip");
-    if (!name) { chip.append(el("span", "", "—")); return chip; }
-    chip.append(avatarNode(name, "small"), el("span", "", displayName(name)));
-    chip.title = name;
-    return chip;
+  /* Workspace navigation and the memory composer. The language choice
+     applies to this overview. Existing management panels keep their own labels. */
+  let turkish = (store.get("lore.workspace.language") || navigator.language).startsWith("tr");
+  function t(en, tr) { return turkish ? tr : en; }
+
+  function localize() {
+    for (const label of app.querySelectorAll("[data-tr]")) {
+      if (!label.dataset.en) label.dataset.en = label.textContent;
+      label.textContent = t(label.dataset.en, label.dataset.tr);
+      if (label.parentElement.matches(".nav-pill, #new-memory, #settings-open")) {
+        label.parentElement.setAttribute("aria-label", label.textContent);
+      }
+    }
+    $("workspace-language").textContent = t("Paneli Türkçe göster", "Show dashboard in English");
+    $("search").placeholder = t("Search memories…", "Hafızada ara…");
+    $("search").setAttribute("aria-label", $("search").placeholder);
+    $("graph-flat").textContent = t("2D", "2B");
+    $("graph-cube").textContent = t("3D", "3B");
+    for (const id of ["rail", "bento", "composer"]) $(id).lang = t("en", "tr");
+    updateProfile();
+    liveStatus();
+    syncNav();
+    renderGraphCard();
+    renderRecentProjects();
+    renderAgentsCard();
+    renderBoardCard();
+    stampFeed();
+    renderTrends();
   }
+  $("workspace-language").addEventListener("click", () => {
+    turkish = !turkish;
+    store.set("lore.workspace.language", t("en", "tr"));
+    localize();
+  });
+
+  function updateProfile() {
+    $("profile-letter").textContent = (state.username || "").slice(0, 1).toUpperCase();
+    $("profile-role").textContent = state.role === "admin" ? t("Administrator", "Yönetici")
+      : can("write") ? t("Contributor", "Katkıda bulunan") : t("Viewer", "İzleyici");
+    $("new-memory").hidden = $("add-project").hidden = !can("write");
+    $("add-project").setAttribute("aria-label", t("Add project", "Proje ekle"));
+    $("add-project").title = $("add-project").getAttribute("aria-label");
+    $("graph-project").setAttribute("aria-label", t("Filter graph by project", "Grafiği projeye göre filtrele"));
+    $("rail").querySelector("summary").setAttribute("aria-label", t("More", "Diğer"));
+    if (!can("write")) $("composer").close();
+  }
+
+  function drawer(open) {
+    app.classList.toggle("rail-open", open);
+    $("rail-open").setAttribute("aria-expanded", String(open));
+    $("rail-mask").hidden = !open;
+    if (open) $("rail-collapse").focus();
+  }
+  function collapse(compact) {
+    app.classList.toggle("compact", compact);
+    $("rail-collapse").setAttribute("aria-expanded", String(!compact));
+    store.set("lore.workspace.compact", compact ? "yes" : "no");
+  }
+  collapse(store.get("lore.workspace.compact") === "yes");
+  $("rail-open").addEventListener("click", () => drawer(true));
+  $("rail-mask").addEventListener("click", () => drawer(false));
+  $("rail-collapse").addEventListener("click", () => {
+    if (isPhone()) drawer(false); else collapse(!app.classList.contains("compact"));
+  });
+  window.matchMedia("(max-width: 760px)").addEventListener("change", () => drawer(false));
+  $("rail").addEventListener("click", (event) => {
+    if (event.target.closest("button, li[role=button]")) drawer(false);
+  });
+  window.addEventListener("keydown", (event) => {
+    if ($("composer").open && event.key === "Escape") {
+      event.stopImmediatePropagation();
+    } else if (event.key === "Escape" && app.classList.contains("rail-open")) {
+      event.stopImmediatePropagation();
+      drawer(false);
+      $("rail-open").focus();
+    }
+  }, true);
+  $("workspace-profile").addEventListener("click", () => showDestination("profile"));
+  $("all-projects").addEventListener("click", () => openView("projects"));
+  $("alerts").addEventListener("click", () => openBoard("messages"));
+  $("tasks-all").addEventListener("click", () => {
+    board.filter = "all";
+    $("board-project").value = "";
+    openBoard("tasks");
+  });
+  function showAgents() {
+    if (can("agents")) showDestination("agents");
+    else openView("projects");
+  }
+  $("agents-all").addEventListener("click", showAgents);
+  for (const tile of document.querySelectorAll(".metric")) {
+    tile.addEventListener("click", () => {
+      switch (tile.dataset.metric) {
+        case "memories": openView("memories"); break;
+        case "links": openView("graph"); break;
+        case "online": showAgents(); break;
+        case "tasks": board.filter = "open"; $("board-project").value = ""; openBoard("tasks"); break;
+      }
+    });
+  }
+
+  let noticeTimer;
+  function compose(newProject) {
+    if (!can("write")) return;
+    const form = $("memory-form");
+    form.reset();
+    $("memory-error").textContent = "";
+    $("composer-heading").textContent = newProject ? t("Add project", "Proje ekle") : t("New memory", "Yeni kayıt");
+    $("new-project-hint").hidden = !newProject;
+    $("memory-projects").replaceChildren(...state.counts.map(([name]) => new Option(name, name)));
+    const project = form.elements.project;
+    project.value = !newProject && state.filter?.type === "project" ? state.filter.value : "";
+    const types = { update: "Güncelleme", decision: "Karar", note: "Not", bug: "Hata", todo: "Yapılacak" };
+    fillSelect(form.elements.kind, KINDS.map((key) => [key, t(KIND_LABEL[key], types[key])]));
+    form.elements.kind.value = "note";
+    $("composer").showModal();
+    (project.value ? form.elements.title : project).focus();
+  }
+  $("add-project").addEventListener("click", () => compose(true));
+  $("new-memory").addEventListener("click", () => compose(false));
+  $("memory-close").addEventListener("click", () => $("composer").close());
+  $("memory-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = $("memory-save");
+    if (submit.disabled || !can("write")) return;
+    const form = event.currentTarget;
+    const error = $("memory-error");
+    submit.disabled = true;
+    error.textContent = "";
+    try {
+      const response = await api("/admin/api/entries", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.fromEntries(new FormData(form))),
+      });
+      if (!response.ok) {
+        error.textContent = (await jsonOf(response)).error || t("Check the fields and try again.", "Alanları kontrol edip tekrar deneyin.");
+        return;
+      }
+      $("composer").close();
+      form.reset();
+      if (!app.hidden) {
+        showDestination("graph");
+        $("bento").scrollTop = 0;
+        const notice = $("memory-notice");
+        notice.hidden = false;
+        notice.textContent = t("Memory saved.", "Kayıt oluşturuldu.");
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => { notice.hidden = true; }, 3200);
+        refresh(false).catch(() => {
+          if (!app.hidden) loadNotice(t("Saved. Refresh to see the new memory.", "Kaydedildi. Yeni kaydı görmek için yenileyin."));
+        });
+      }
+    } catch {
+      error.textContent = t("Could not reach Lore. Check your connection.", "Lore’a ulaşılamadı. Bağlantınızı kontrol edin.");
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  // Use actual daily counts. The API only supplies the current snapshot
+  // for links, authors and tasks, so each tooltip states what is counted.
+  function renderTrends() {
+    if (!state.brain) return;
+    const rows = workspaceHistory(state.brain, board.data?.tasks || []);
+    const descriptions = {
+      memories: t("Memories logged", "Eklenen kayıtlar"),
+      links: t("Visible links by newer memory date", "Yeni kaydın tarihine göre görünür bağlantılar"),
+      online: t("Distinct authors in graph", "Grafikte kayıt ekleyen farklı yazarlar"),
+      tasks: t("Board tasks created", "Panoda açılan görevler"),
+    };
+    for (const tile of document.querySelectorAll(".metric")) {
+      const key = tile.dataset.metric;
+      tile.title = descriptions[key] + t(" per day, last 30 days", " · son 30 gün, günlük");
+      const values = rows[key];
+      const max = Math.max(1, ...values);
+      const d = values.map((v, i) => (i ? "L" : "M") + (i * 110 / 29).toFixed(1) + " " + (36 - v * 33 / max).toFixed(1)).join("");
+      const [area, line] = tile.querySelectorAll(".trend path");
+      line.setAttribute("d", d);
+      area.setAttribute("d", d + "L110 40H0Z");
+    }
+  }
+
+  function projectCell(project) {
+    const span = el("span", "project-cell", project || "—");
+    if (project) {
+      span.title = project;
+      span.style.setProperty("--dot", state.colors.get(project) || "#8a94ad");
+    }
+    return span;
+  }
+  function focusProject(name) {
+    if (!["overview", "graph"].includes(currentView())) showDestination("graph");
+    closeDetail();
+    if (name) toggleFilter("project", name);
+    else if (state.filter) toggleFilter(state.filter.type, state.filter.value);
+    const node = state.filter && graph.byId.get("p:" + name);
+    if (node) graph.centerOn(node); else fitGraph();
+    $("bento").scrollTop = 0;
+  }
+  $("graph-project").addEventListener("change", (event) => focusProject(event.target.value));
+
 
   function renderRecentProjects() {
     const list = $("recent-projects");
     if (!state.brain) return;
     list.replaceChildren();
     const rows = recentProjects();
-    if (!rows.length) list.append(el("li", "none", "Nothing yet."));
+    if (!rows.length) list.append(el("li", "none", t("Nothing yet.", "Henüz proje yok.")));
     for (const row of rows) {
       const item = el("li", isFilter("project", row.project) ? "active" : "");
       const dot = el("span", "dot");
       dot.style.setProperty("--dot", state.colors.get(row.project) || "#8a94ad");
-      const when = el("span", "when", since(row.at));
-      when.dataset.at = row.at;
-      when.title = shortDate(row.at);
-      item.append(dot, el("span", "name", row.project), agentChip(row.agent), when);
-      clickable(item, () => toggleFilter("project", row.project));
+      item.title = row.project + " · " + shortDate(row.at);
+      item.append(dot, el("span", "name", row.project));
+      clickable(item, () => {
+        if (state.colors.has(row.project)) focusProject(row.project);
+        else {
+          board.project = row.project;
+          openBoard("tasks");
+          $("board-project").value = row.project;
+          $("board-project").dispatchEvent(new Event("change"));
+        }
+      });
       list.append(item);
     }
   }
@@ -933,7 +1150,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
   function renderGraphCard() {
     const brain = state.brain;
     if (!brain) return;
-    $("graph-counts").textContent = `${brain.neurons.length.toLocaleString()} nodes  •  ${brain.synapses.length.toLocaleString()} links`;
+    const select = $("graph-project");
+    fillSelect(select, [["", t("All projects", "Tüm projeler")], ...state.counts.map(([name]) => [name, name])]);
+    select.value = state.filter?.type === "project" ? state.filter.value : "";
+    $("graph-counts").textContent = `${brain.neurons.length.toLocaleString()} ${t("nodes", "düğüm")} · ${brain.synapses.length.toLocaleString()} ${t("links", "bağlantı")}`;
     $("graph-counts").title = brain.total_entries > brain.neurons.length
       ? `The graph shows the newest ${brain.neurons.length.toLocaleString()} of ${brain.total_entries.toLocaleString()} memories`
       : "";
@@ -948,7 +1168,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
       dot.style.setProperty("--dot", color);
       item.append(dot, el("span", "name", label), el("span", "pct", ((count / total) * 100).toFixed(1) + "%"));
       item.title = `${label}: ${plural(count, "memory", "memories")} in the graph`;
-      if (project) clickable(item, () => toggleFilter("project", project));
+      if (project) clickable(item, () => focusProject(project));
       list.append(item);
     };
     for (const [project, count] of top) row(project, count, state.colors.get(project), project);
@@ -1015,14 +1235,16 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
 
   function renderAgentsCard() {
     const list = $("bento-agents");
-    if (!state.brain) return;
+    if (!state.brain || list.contains(document.activeElement)) return;
     list.replaceChildren();
     const agents = state.agents.filter((agent) => agent.name !== "admin" && !agent.name.startsWith("admin:"));
     const ordered = agents.slice().sort((a, b) =>
       (a.seconds_since_seen ?? Infinity) - (b.seconds_since_seen ?? Infinity) || a.name.localeCompare(b.name));
-    const active = agents.filter((agent) => agent.seconds_since_seen !== null && agent.seconds_since_seen < 300).length;
-    $("agents-summary").textContent = `${agents.length} total  •  ${active} active`;
-    if (!agents.length) list.append(el("li", "none", "No agent has connected yet."));
+    const projects = new Map();
+    for (const entry of state.brain.neurons) {
+      if (!projects.has(entry.agent)) projects.set(entry.agent, entry.project);
+    }
+    if (!agents.length) list.append(el("li", "none", t("No agent has connected yet.", "Henüz bağlanan ajan yok.")));
     for (const agent of ordered) {
       const [key, label] = agentState(agent);
       const item = el("li", "agent-row state-" + key);
@@ -1030,70 +1252,64 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
       const text = el("div", "agent-text");
       const name = el("strong", "", displayName(agent.name));
       name.title = agent.name;
-      text.append(name, el("span", "agent-line", agentLine(agent)));
-      const pill = el("span", "state-pill " + key, label);
+      text.append(avatar, name);
+      const status = { active: "Aktif", idle: "Boşta", working: "Çalışıyor", session: "Oturum açık", signed: "Bağlı", never: "Bağlanmadı" };
+      const pill = el("span", "state-pill " + key, t(label, status[key]));
+      const project = state.lastAction.get(agent.name)?.project || projects.get(agent.name);
+      const activity = el("span", "agent-line", state.lastAction.get(agent.name)?.summary || agentLine(agent));
+      activity.title = activity.textContent;
       const more = el("button", "ghost tool agent-more");
       more.type = "button";
       more.setAttribute("aria-label", `Actions for ${displayName(agent.name)}`);
       more.setAttribute("aria-haspopup", "menu");
       more.append(icon(ICONS.more, 18));
       more.addEventListener("click", (event) => { event.stopPropagation(); openAgentMenu(agent, more); });
-      const dot = el("span", "state-dot " + key);
-      item.append(avatar, dot, text, pill, more);
+      item.append(text, projectCell(project), pill, activity, more);
       list.append(item);
     }
   }
 
   /* ---------- Board card ---------- */
 
-  const LANE_SHOWN = 4;
   function renderBoardCard() {
     const data = board.data;
     if (!data) return;
-    const tasks = data.tasks;
-    const lanes = {
-      open: tasks.filter((task) => task.status === "open"),
-      claimed: tasks.filter((task) => task.status === "claimed"),
-      done: tasks.filter((task) => task.status === "done")
-        .sort((a, b) => (b.done_at || b.updated_at || "").localeCompare(a.done_at || a.updated_at || "") || b.id - a.id),
-    };
-    const counts = { open: data.counts.open_tasks, claimed: data.counts.claimed_tasks, done: lanes.done.length };
-    $("board-summary").textContent = `${counts.open} open  •  ${counts.claimed} in progress  •  ${counts.done} done`;
-    $("board-summary").title = "Done: among the newest 300 tasks";
     const writer = can("write");
-    for (const lane of ["open", "claimed", "done"]) {
-      $(`lane-${lane}-count`).textContent = String(counts[lane]);
-      const list = $(`lane-${lane}`);
-      list.replaceChildren();
-      if (!lanes[lane].length) list.append(el("li", "none", lane === "done" ? "Nothing done yet." : "Nothing here."));
-      for (const task of lanes[lane].slice(0, LANE_SHOWN)) {
-        const item = el("li", "lane-task");
-        const done = task.status === "done";
-        const check = el("button", "task-check" + (done ? " done" : ""));
-        check.type = "button";
-        check.setAttribute("role", "checkbox");
-        check.setAttribute("aria-checked", String(done));
-        check.setAttribute("aria-label", done ? `#${task.id} is done` : `Mark #${task.id} done`);
-        check.disabled = done || !writer;
-        if (!writer && !done) check.title = "Marking a task done needs the write permission";
-        check.addEventListener("click", () => markDone(task, check));
-        const body = el("div", "lane-body");
-        const title = el("span", "lane-title", task.title);
-        title.title = `#${task.id} ${task.title}`;
-        const tags = el("div", "lane-tags");
-        tags.append(el("span", "tag", task.project));
-        if (task.manual) tags.append(el("span", "tag manual", "manual"));
-        if (task.status === "claimed" && task.claimed_by) tags.append(el("span", "tag who", displayName(task.claimed_by)));
-        body.append(title, tags);
-        clickable(body, () => openBoard("tasks"));
-        item.append(check, body);
-        list.append(item);
+    const list = $("task-rows");
+    list.replaceChildren();
+    const tasks = [...data.tasks].sort((a, b) => b.id - a.id);
+    const labels = { open: t("To do", "Yapılacak"), claimed: t("In progress", "Sürüyor"), done: t("Done", "Bitti") };
+    if (!tasks.length) list.append(el("li", "none", t("No tasks yet.", "Henüz görev yok.")));
+    for (const task of tasks.slice(0, 8)) {
+      const item = el("li", "task-row");
+      const id = el("span", "task-number", "#" + task.id);
+      const title = el("button", "task-name", task.title);
+      title.type = "button";
+      title.title = task.title;
+      title.addEventListener("click", () => {
+        board.filter = "all";
+        $("board-project").value = "";
+        openBoard("tasks");
+        const row = $("task-list").querySelector(`[data-task-id="${task.id}"]`);
+        if (row) {
+          row.tabIndex = -1;
+          row.focus();
+          row.scrollIntoView({ block: "center" });
+        }
+      });
+      const status = el("button", "task-state " + task.status, labels[task.status] || task.status);
+      status.type = "button";
+      status.disabled = task.status === "done" || !writer;
+      if (!status.disabled) {
+        status.title = t("Mark done", "Tamamlandı olarak işaretle") + " #" + task.id;
+        status.setAttribute("aria-label", status.title);
+        status.addEventListener("click", () => markDone(task, status));
       }
-      if (lanes[lane].length > LANE_SHOWN) {
-        const more = el("li", "lane-more", `+ ${lanes[lane].length - LANE_SHOWN} more`);
-        clickable(more, () => openBoard("tasks"));
-        list.append(more);
-      }
+      const owner = task.done_by || task.claimed_by || task.assignee;
+      const avatar = owner ? avatarNode(owner, "small") : el("span", "unassigned", "—");
+      avatar.title = displayName(owner) || t("Unassigned", "Atanmamış");
+      item.append(id, title, projectCell(task.project), status, avatar);
+      list.append(item);
     }
     for (const add of document.querySelectorAll(".lane-add")) add.hidden = !writer;
     renderBell();
@@ -1166,42 +1382,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
     });
   }
 
-  /* ---------- Counts on the top bar's tabs ----------
-     Board: the open tasks, with a dot when board messages (or handoff
-     notes) wait to be read; Agents: the agents active now. One place each,
-     no second button for the same panel. */
+  /* ---------- Unread board messages ---------- */
 
   function waitingMessages() {
     if (!board.data) return [];
     return board.data.messages.filter((message) => (message.kind === "handoff" ? !message.delivered_at : !message.read_by.length));
   }
-  function navBadge(pill, cls) {
-    let badge = pill.querySelector(".nav-badge");
-    if (!badge) { badge = el("span", "nav-badge " + cls); pill.append(badge); }
-    return badge;
-  }
-  const boardPill = document.querySelector('#nav [data-view="board"]');
   function renderBell() {
     const waiting = waitingMessages().length;
-    const open = Number($("stat-tasks").textContent) || 0;
-    const badge = navBadge(boardPill, "tasks");
-    badge.textContent = open ? String(open) : "";
-    badge.hidden = !open && !waiting;
-    badge.classList.toggle("waiting", waiting > 0);
-    boardPill.title = [open ? plural(open, "open task", "open tasks") : "No open tasks",
-      waiting ? `${plural(waiting, "board message", "board messages")} not read yet` : ""].filter(Boolean).join(" · ");
+    const bell = $("alerts");
+    bell.classList.toggle("unread", waiting > 0);
+    bell.title = t("Board messages", "Pano mesajları") + (waiting ? ` (${waiting})` : "");
+    bell.setAttribute("aria-label", bell.title);
   }
-  function renderActiveAgents() {
-    const active = Number($("stat-online").textContent) || 0;
-    const badge = navBadge($("nav-agents"), "active");
-    badge.textContent = String(active);
-    badge.hidden = !active;
-    $("nav-agents").title = active ? `${plural(active, "agent", "agents")} active in the last five minutes` : "No agent active right now";
-  }
-  for (const [id, render] of [["stat-tasks", renderBell], ["stat-online", renderActiveAgents]]) {
-    new MutationObserver(render).observe($(id), { childList: true, characterData: true, subtree: true });
-  }
-  renderActiveAgents();
 
   /* ---------- Files and notes card ---------- */
 
@@ -1267,19 +1460,25 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
 
   /* ---------- Live activity: the clock time on each row ---------- */
 
+  const actions = {
+    log: "bir kayıt ekledi", amend: "bir kaydı güncelledi", forget: "bir kaydı sildi",
+    recall: "arama yaptı", get: "bir kayıt okudu", recent: "son kayıtları inceledi",
+    task_add: "bir görev açtı", task_update: "bir görevi güncelledi",
+    hello: "oturum açtı", bye: "oturumu kapattı", checkin: "durum bildirdi",
+    send: "mesaj gönderdi", handoff: "devir notu bıraktı", inbox: "gelen kutusuna baktı",
+    projects: "projeleri listeledi", file_save: "dosya kaydetti",
+  };
   function stampFeed() {
     for (const item of $("feed-list").children) {
-      if (item.querySelector(".clock") || !item.dataset.at) continue;
-      const tool = (item.querySelector(".tag.tool") || {}).textContent || "";
-      const tone = (TOOLS[tool] || { tone: "read" }).tone;
-      // The row keeps the agent's own avatar (app.js puts it in); the
-      // tone colours the timeline dot.
-      item.classList.add("tone-" + tone);
-      const at = new Date(item.dataset.at);
-      if (isNaN(at)) continue;
-      const clock = el("span", "clock", at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }));
+      if (!item.dataset.at) continue;
+      const tool = item.querySelector(".tag.tool")?.textContent;
+      const verb = TOOLS[tool]?.verb || tool;
+      item.querySelector(".verb").textContent = t(verb, actions[tool] || verb);
+      const clock = item.querySelector(".when");
+      const age = relative(secondsSince(item.dataset.at));
+      const tr = age === "now" ? "şimdi" : age.replace(/d$/, " gün").replace(/m$/, " dk").replace(/h$/, " sa") + " önce";
+      clock.textContent = t(since(item.dataset.at), tr);
       clock.title = shortDate(item.dataset.at);
-      item.prepend(clock);
     }
   }
 
@@ -1295,15 +1494,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
   placeServer();
   window.addEventListener("lore-stats", placeServer);
 
-  function mirrorLive() {
-    const off = $("live").classList.contains("off");
-    for (const pill of document.querySelectorAll(".live-mirror")) {
-      pill.classList.toggle("off", off);
-      pill.lastChild.textContent = off ? $("live-text").textContent : "Live";
-    }
+  function liveStatus() {
+    const live = $("live");
+    const status = live.classList.contains("off") ? t("Reconnecting", "Yeniden bağlanıyor") : t("Live", "Bağlı");
+    live.title = status;
+    live.setAttribute("aria-label", status);
   }
-  new MutationObserver(mirrorLive).observe($("live"), { attributes: true, attributeFilter: ["class"], subtree: true, childList: true, characterData: true });
-  mirrorLive();
+  new MutationObserver(liveStatus).observe($("live"), { attributes: true, attributeFilter: ["class"] });
 
   /* ---------- Data events ---------- */
 
@@ -1314,12 +1511,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
     const what = event.detail;
     if (what === "brain") {
       renderRecentProjects(); renderGraphCard(); renderAgentsCard(); renderFilesCard(); renderMemories();
+      renderBoardCard(); renderTrends();
     } else if (what === "sessions") {
       renderRecentProjects(); renderAgentsCard();
     } else if (what === "agents") {
       renderAgentsCard();
     } else if (what === "board") {
-      renderBoardCard();
+      renderBoardCard(); renderTrends();
     } else if (what === "feed") {
       stampFeed();
       const latest = state.feed[0];
@@ -1328,6 +1526,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
       if (BOARD_TOOLS.has(latest.tool)) { clearTimeout(boardTimer); boardTimer = setTimeout(loadBoard, 400); }
       if (FILE_TOOLS.has(latest.tool)) { clearTimeout(filesTimer); filesTimer = setTimeout(loadRecentFiles, 400); }
     } else if (what === "session") {
+      updateProfile();
       loadBoard();
       loadRecentFiles();
     }
@@ -1340,7 +1539,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
   // the counters do.
   setInterval(() => {
     if (app.hidden || document.hidden) return;
-    for (const when of document.querySelectorAll("#recent-projects .when")) when.textContent = since(when.dataset.at);
+    stampFeed();
     renderAgentsCard();
   }, 15000);
   setInterval(() => { if (!app.hidden && !document.hidden) { loadBoard(); loadRecentFiles(); } }, 60000);
@@ -1348,10 +1547,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
   /* Signing out closes what this file opened. */
   new MutationObserver(() => {
     if (app.hidden) {
+      $("composer").close(); $("memory-form").reset(); drawer(false);
+      $("memory-notice").hidden = true;
+      $("task-rows").replaceChildren(); $("bento-agents").replaceChildren(); $("recent-projects").replaceChildren();
       closeMenus(); closeAgentMenu(); app.classList.remove("view-graph"); memoriesView.hidden = true;
       clearTimeout(ai.timer); ai.data = null; strip.hidden = true;
     }
   }).observe(app, { attributes: true, attributeFilter: ["hidden"] });
 
-  syncNav();
+  localize();
 })();

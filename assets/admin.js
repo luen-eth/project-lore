@@ -4,7 +4,7 @@
    feed. No dependencies. */
 
 const PROJECT_COLORS = [
-  "#5eb1ff", "#ff7a90", "#7ee0a1", "#c79bff", "#4fd6d6",
+  "#80aaff", "#59e0c5", "#ffbe82", "#c29aff", "#ff88b3",
   "#ff9e64", "#f2d35e", "#ff8ad8", "#9db4ff", "#8fd3a0",
 ];
 const AGENT_COLORS = ["#ffd479", "#8be9fd", "#ff9ecd", "#b4f8c8", "#d0b3ff", "#ffab70"];
@@ -482,14 +482,14 @@ function createFileManager(options) {
    all (the owner's choice), in 2D and 3D, with the button, wheel and pinch. */
 const ZOOM_OUT_SLACK = 1;
 
-/* The graph flat on a 2D canvas: the view for browsers without WebGL, and
-   the one the 3D/2D button (or /admin?graph=2d) switches to. Its layout
-   runs in the same worker as the 3D one, in two dimensions (on the main
-   thread only if a worker cannot start). Graph3D below is the usual one. */
+/* Default canvas view. The 3D view below retains its own WebGL engine
+   and layout worker. */
 class FlatGraph {
   constructor(canvas) {
     this.canvas = canvas;
     this.mode = "2d";
+    this.visibility = new IntersectionObserver(([entry]) => { this.offscreen = !entry.isIntersecting; });
+    this.visibility.observe(canvas);
     this.ctx = canvas.getContext("2d");
     this.nodes = [];
     this.links = [];
@@ -503,7 +503,6 @@ class FlatGraph {
     // Built-in agents at work: project → { color, image } (see `work`).
     this.working = new Map();
     this.view = { x: 0, y: 0, k: 1 };
-    this.alpha = 0;
     this.hover = null;
     this.selected = null;
     this.focus = null; // Set of node keys to keep bright, or null for all
@@ -516,8 +515,6 @@ class FlatGraph {
     this.showLabels = false;
     this.feedHidden = false;
     this.ready = true;
-    this.generation = 0;
-    this.startWorker();
     this.resize();
     this.onResize = () => this.resize();
     window.addEventListener("resize", this.onResize);
@@ -525,35 +522,10 @@ class FlatGraph {
     requestAnimationFrame((t) => this.frame(t));
   }
 
-  /* The 2D view is the 11/25 page's graph: its own force simulation on
-     the main thread (`tick`), no worker (the owner's choice). */
-  startWorker() {
-    this.worker = null;
-  }
-
-
-  /* Positions from the worker (x, y of each node; z is 0); the buffer goes
-     back for the next ones. */
-  positions(message) {
-    if (message.type !== "positions") return;
-    const buffer = message.positions;
-    if (message.generation === this.generation && buffer.length === this.nodes.length * 3) {
-      const held = this.pointer.node;
-      for (let i = 0; i < this.nodes.length; i++) {
-        const node = this.nodes[i];
-        if (node === held) continue; // stays under the pointer
-        node.x = buffer[i * 3]; node.y = buffer[i * 3 + 1];
-      }
-      this.ready = true;
-      if (!this.touched) this.fit();
-    }
-    if (this.worker) this.worker.postMessage({ type: "return", positions: buffer }, [buffer.buffer]);
-  }
-
-  /* Stops drawing and the layout: the view is being replaced. */
   destroy() {
     this.destroyed = true;
-    if (this.worker) { this.worker.terminate(); this.worker = null; }
+    this.visibility.disconnect();
+    cancelAnimationFrame(this.pan);
     window.removeEventListener("resize", this.onResize);
   }
 
@@ -564,8 +536,10 @@ class FlatGraph {
     this.height = window.innerHeight;
     this.canvas.width = Math.round(this.width * ratio);
     this.canvas.height = Math.round(this.height * ratio);
-    // Keep the whole graph framed until the user takes over the camera.
-    if (this.nodes && !this.touched) this.fit();
+    if (this.width > 1 && this.height > 1) {
+      this.layout();
+      this.fit();
+    }
   }
 
   /* nodes: [{key, kind:'hub'|'neuron'|'agent', color, radius, label, hub, data}]
@@ -575,19 +549,9 @@ class FlatGraph {
     const hadNodes = previous.size > 0;
     this.byId = new Map();
     this.nodes = nodes.map((node) => {
-      const old = previous.get(node.key);
-      const placed = { ...node, vx: 0, vy: 0, fixed: false };
-      if (old) {
-        placed.x = old.x; placed.y = old.y;
-      } else {
-        const anchor = node.hub ? this.byId.get(node.hub) || previous.get(node.hub) : null;
-        const angle = Math.random() * Math.PI * 2;
-        let spread = 30 + Math.random() * 50;
-        if (node.kind === "hub") spread = 260 * Math.sqrt(Math.random()) + 40;
-        if (node.kind === "agent") spread = 380 + Math.random() * 60;
-        placed.x = (anchor ? anchor.x : 0) + Math.cos(angle) * spread;
-        placed.y = (anchor ? anchor.y : 0) + Math.sin(angle) * spread;
-        if (fireNew && hadNodes && node.kind === "neuron") this.rings.push({ node: placed, age: 0 });
+      const placed = { ...node };
+      if (fireNew && hadNodes && node.kind === "neuron" && !previous.has(node.key)) {
+        this.rings.push({ node: placed, age: 0 });
       }
       this.byId.set(node.key, placed);
       return placed;
@@ -610,103 +574,65 @@ class FlatGraph {
         this.neighbours.get(b.key).push({ node: a, strength: link.strength });
       }
     }
-    for (const node of this.nodes) {
-      if (node.kind === "neuron") {
-        const degree = (this.neighbours.get(node.key) || []).length;
-        node.radius = node.baseRadius + Math.min(degree, 6) * 0.45;
-      }
-    }
     if (this.selected) this.selected = this.byId.get(this.selected.key) || null;
     this.hover = null;
     this.pulses = [];
     this.beams = this.beams.filter((beam) => this.byId.has(beam.a.key) && this.byId.has(beam.b.key))
       .map((beam) => ({ ...beam, a: this.byId.get(beam.a.key), b: this.byId.get(beam.b.key) }));
-    this.alpha = hadNodes ? Math.max(this.alpha, 0.5) : 1;
-    if (!hadNodes) this.touched = false;
-    this.generation++;
-    if (this.worker && this.nodes.length) {
-      const count = this.nodes.length, index = new Map(this.nodes.map((n, i) => [n, i]));
-      const positions = new Float32Array(count * 3), known = new Uint8Array(count);
-      this.nodes.forEach((n, i) => { positions[i * 3] = n.x; positions[i * 3 + 1] = n.y; known[i] = previous.has(n.key) ? 1 : 0; });
-      const message = {
-        type: "data", generation: this.generation, dims: 2, positions, known,
-        kind: Uint8Array.from(this.nodes, (n) => KIND_CODE[n.kind] || 0),
-        members: Float32Array.from(this.nodes, (n) => n.members || 0),
-        group: Int32Array.from(this.nodes, (n, i) => (n.kind === "hub" ? i : n.hub && this.byId.has(n.hub) ? index.get(this.byId.get(n.hub)) : -1)),
-        linkA: Int32Array.from(this.links, (l) => index.get(l.a)), linkB: Int32Array.from(this.links, (l) => index.get(l.b)),
-        linkKind: Uint8Array.from(this.links, (l) => LINK_CODE[l.kind] || 0), linkStrength: Float32Array.from(this.links, (l) => l.strength || 0),
-        alpha: hadNodes ? 0.5 : 1, update: hadNodes, warmup: hadNodes ? 0 : 240,
-      };
-      // Until the first positions come, nothing is drawn (no jump).
-      if (!hadNodes) this.ready = false;
-      this.worker.postMessage(message, [positions.buffer, known.buffer, message.kind.buffer, message.members.buffer, message.group.buffer,
-        message.linkA.buffer, message.linkB.buffer, message.linkKind.buffer, message.linkStrength.buffer]);
-    } else if (!hadNodes) {
-      // Settle off-screen so the first paint is already organised.
-      for (let i = 0; i < 240; i++) this.tick();
-      this.fit();
+    this.layout();
+    if (!hadNodes) this.fit();
+  }
+
+  // Lay out the projects first. Stable per-entry offsets avoid shuffling
+  // every memory when one more arrives in the live stream.
+  layout() {
+    const hubs = this.nodes.filter((n) => n.kind === "hub");
+    const agents = this.nodes.filter((n) => n.kind === "agent");
+    const w = this.width, h = Math.max(1, this.height - 26);
+    const presets = [
+      [], [[.5, .5]], [[.26, .48], [.74, .52]],
+      [[.25, .34], [.75, .34], [.5, .72]],
+      [[.25, .26], [.75, .26], [.25, .74], [.75, .74]],
+      [[.245, .285], [.745, .28], [.5, .51], [.235, .715], [.76, .71]],
+    ];
+    const slots = presets[hubs.length];
+    this.hubCount = hubs.length;
+    const cols = slots ? Math.min(2, hubs.length) : Math.ceil(Math.sqrt(hubs.length * Math.min(2, w / h)));
+    const rows = slots ? (hubs.length < 3 ? 1 : 2) : Math.ceil(hubs.length / cols);
+    const rx = w * .395 / Math.max(1, cols);
+    const ry = h * .445 / rows;
+    hubs.forEach((node, i) => {
+      const [x, y] = slots ? slots[i] : [(i % cols + .5) / cols, (Math.floor(i / cols) + .5) / rows];
+      node.x = x * w;
+      node.y = y * h;
+      node.radius = Math.min(7, Math.max(2, Math.min(rx, ry) / 5));
+    });
+    for (const node of this.nodes) {
+      if (node.kind !== "neuron") continue;
+      const hub = this.byId.get(node.hub);
+      const seed = node.data?.id || node.phase * 57;
+      const angle = seed * 2.39996323;
+      const random = Math.sin(seed * 78.233) * 43758.5453;
+      const reach = .12 + .88 * Math.pow(random - Math.floor(random), .65);
+      node.x = hub.x + rx * reach * Math.cos(angle);
+      node.y = hub.y + ry * reach * Math.sin(angle);
+      const degree = this.neighbours.get(node.key)?.length || 0;
+      const density = Math.min(1, Math.max(.48, Math.sqrt(rx * ry / (28 * (hub.members || 1)))));
+      node.radius = density * Math.min(3.5, .56 + .11 * degree + (1 - reach) * 1.4 + (node.baseRadius - 3) * .44);
     }
+    agents.forEach((node, i) => {
+      const a = (i + .5) * Math.PI * 2 / agents.length;
+      node.x = w * (.5 + .46 * Math.cos(a));
+      node.y = h * (.5 + .43 * Math.sin(a));
+      node.radius = 3.2;
+    });
   }
 
   fit() {
-    if (!this.nodes.length) { this.view = { x: 0, y: 0, k: 1 }; return; }
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const n of this.nodes) {
-      minX = Math.min(minX, n.x); maxX = Math.max(maxX, n.x);
-      minY = Math.min(minY, n.y); maxY = Math.max(maxY, n.y);
-    }
-    const padLeft = this.chrome && this.width > 760 ? 336 : 40;
-    const padRight = this.chrome && this.width > 1180 && !this.feedHidden ? 380 : 40;
-    const padTop = this.chrome ? 84 : 40, padBottom = this.chrome ? 84 : 48;
-    const w = Math.max(this.width - padLeft - padRight, 100);
-    const h = Math.max(this.height - padTop - padBottom, 100);
-    const k = Math.min(w / Math.max(maxX - minX, 200), h / Math.max(maxY - minY, 200), 1.7) * FIT_CLOSER;
-    // The default framing is also the farthest out the view goes.
-    this.fitK = k;
-    this.view.k = k;
-    this.view.x = padLeft + w / 2 - ((minX + maxX) / 2) * k;
-    this.view.y = padTop + h / 2 - ((minY + maxY) / 2) * k;
-  }
-
-  tick() {
-    const nodes = this.nodes, count = nodes.length;
-    const weight = (n) => (n.kind === "neuron" ? 1 : 5);
-    for (let i = 0; i < count; i++) {
-      const a = nodes[i];
-      for (let j = i + 1; j < count; j++) {
-        const b = nodes[j];
-        let dx = b.x - a.x, dy = b.y - a.y;
-        let d2 = dx * dx + dy * dy;
-        if (d2 > 90000) continue;
-        if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 0.25; }
-        const force = (weight(a) * weight(b) * 520) / (d2 + 40);
-        const d = Math.sqrt(d2);
-        const fx = (dx / d) * force, fy = (dy / d) * force;
-        a.vx -= fx; a.vy -= fy; b.vx += fx; b.vy += fy;
-      }
-    }
-    for (const link of this.links) {
-      const { a, b } = link;
-      const dx = b.x - a.x, dy = b.y - a.y;
-      const d = Math.sqrt(dx * dx + dy * dy) || 0.01;
-      let rest = 58, stiffness = 0.02 + link.strength * 0.05;
-      if (link.kind === "hub") { rest = 46 + Math.sqrt(a.members || b.members || 1) * 11; stiffness = 0.05; }
-      if (link.kind === "agent") { rest = 230; stiffness = 0.008; }
-      const pull = (d - rest) * stiffness;
-      const fx = (dx / d) * pull, fy = (dy / d) * pull;
-      a.vx += fx; a.vy += fy; b.vx -= fx; b.vy -= fy;
-    }
-    for (const n of nodes) {
-      const gravity = n.kind === "hub" ? 0.012 : n.kind === "agent" ? 0.0025 : 0.004;
-      n.vx -= n.x * gravity; n.vy -= n.y * gravity;
-      if (n.fixed) { n.vx = 0; n.vy = 0; continue; }
-      n.vx *= 0.82; n.vy *= 0.82;
-      // A crowded start can throw nodes far out; cap the speed so the layout cannot explode.
-      const speed = Math.hypot(n.vx, n.vy);
-      if (speed > 60) { n.vx *= 60 / speed; n.vy *= 60 / speed; }
-      n.x += n.vx * this.alpha; n.y += n.vy * this.alpha;
-    }
-    this.alpha *= 0.992;
+    cancelAnimationFrame(this.pan);
+    this.touched = false;
+    this.fitK = 1;
+    this.view = { x: 0, y: 0, k: 1 };
   }
 
   sprite(color) {
@@ -769,12 +695,7 @@ class FlatGraph {
     requestAnimationFrame((t) => this.frame(t));
     const dt = Math.min((time - (this.last || time)) / 1000, 0.05);
     this.last = time;
-    if (this.alpha > 0.02 && !this.worker) {
-      this.tick();
-      // Until the user moves the camera, keep the whole graph framed while it settles.
-      if (!this.touched) this.fit();
-    }
-
+    if (this.width <= 1 || this.height <= 1 || this.offscreen) return;
     const ctx = this.ctx, { x, y, k } = this.view;
     this.onCamera(x, y, k);
     ctx.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
@@ -785,16 +706,17 @@ class FlatGraph {
     const dimming = this.hover || this.focus;
     const thin = 1 / Math.sqrt(k);
 
-    // Links, batched by colour and brightness, as on the 11/25 page: in the
-    // colour of their project, 0.2 + 0.4 × similarity between memories,
-    // 0.16 from a project, 0.1 from an agent, 0.03 when dimmed.
+    // Batch links of the same colour and brightness.
     const drawLinks = () => {
       const batches = new Map();
       for (const link of this.links) {
         const lit = !dimming || (this.bright(link.a) && this.bright(link.b));
         const color = link.kind === "synapse" ? link.b.color : link.a.color;
         let alpha = 0.03;
-        if (lit) alpha = link.kind === "hub" ? 0.16 : link.kind === "agent" ? 0.1 : 0.2 + link.strength * 0.4;
+        if (lit) alpha = link.kind === "hub" ? 0.24 : link.kind === "agent" ? 0.12 : 0.042 + link.strength * 0.1;
+        if (link.kind === "synapse" && link.a.hub !== link.b.hub && !dimming) {
+          alpha /= Math.max(1, Math.sqrt(this.hubCount / 5));
+        }
         const key = color + "|" + alpha.toFixed(2) + "|" + link.kind;
         if (!batches.has(key)) batches.set(key, { color, alpha, kind: link.kind, lines: [] });
         batches.get(key).lines.push(link);
@@ -836,17 +758,29 @@ class FlatGraph {
       ctx.globalCompositeOperation = "source-over";
     }
 
-    // Nodes.
+    // Project halos sit behind the solid memory dots.
     ctx.globalCompositeOperation = "lighter";
+    for (const hub of this.nodes) {
+      if (hub.kind !== "hub") continue;
+      const r = Math.min(hub.radius * 19, this.width * .2, this.height * .8 / Math.sqrt(this.hubCount));
+      ctx.globalAlpha = dimming && !this.bright(hub) ? .06 : .32;
+      ctx.drawImage(this.sprite(hub.color), hub.x - r, hub.y - r, r * 2, r * 2);
+    }
+    ctx.globalCompositeOperation = "source-over";
     for (const node of this.nodes) {
       const lit = !dimming || this.bright(node);
       const breathing = REDUCED_MOTION ? 1 : 1 + Math.sin(time / 900 + node.phase) * 0.07;
       const r = node.radius * (node === this.hover || node === this.selected ? 1.5 : 1) * breathing;
       const glow = r * (node.kind === "neuron" ? 3.2 : 2.5);
-      ctx.globalAlpha = lit ? (node.hollow ? 0.55 : 1) : 0.1;
+      const opacity = lit ? (node.hollow ? .55 : 1) : .09;
+      ctx.globalAlpha = opacity * .48;
       ctx.drawImage(this.sprite(node.color), node.x - glow, node.y - glow, glow * 2, glow * 2);
+      ctx.globalAlpha = opacity * Math.min(1, .28 + r * .22);
+      ctx.fillStyle = node.color;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, r, 0, 2 * Math.PI);
+      ctx.fill();
     }
-    ctx.globalCompositeOperation = "source-over";
     // Links over the glow (LINK_VISIBILITY.over2d): the web stays readable
     // where clusters' glows add up.
     if (LINK_VISIBILITY.over2d) drawLinks();
@@ -872,7 +806,7 @@ class FlatGraph {
           ctx.beginPath(); ctx.arc(node.x, node.y, s + p * 16, 0, Math.PI * 2); ctx.stroke();
         }
       } else if (node.hollow || node.kind === "hub") {
-        ctx.globalAlpha = lit ? (node.kind === "hub" ? 0.5 : 0.8) : 0.08;
+        ctx.globalAlpha = lit ? (node.kind === "hub" ? 0.21 : 0.8) : 0.08;
         ctx.strokeStyle = node.color;
         ctx.beginPath();
         ctx.arc(node.x, node.y, node.radius * (node.kind === "hub" ? 1.7 : 1.5), 0, Math.PI * 2);
@@ -936,19 +870,35 @@ class FlatGraph {
       return true;
     });
 
-    // Labels as on the 11/25 page: projects and agents always, entries when
-    // zoomed in.
+    // Keep project names readable over the connections. Skip overlapping
+    // labels until the user zooms in or points to a particular project.
+    const labels = [];
     ctx.textAlign = "center";
     for (const node of this.nodes) {
       const lit = !dimming || this.bright(node);
-      if (!node.label) continue;
-      // With labels hidden only the agents keep their names.
-      if (!this.showLabels && node.kind !== "agent") continue;
+      if (!node.label || (!this.showLabels && node.kind !== "hub")) continue;
       if (node.kind === "hub") {
-        ctx.globalAlpha = lit ? 0.94 : 0.15;
-        ctx.fillStyle = "#e9eefb";
-        ctx.font = `600 ${12.5 / k}px ui-sans-serif, system-ui, sans-serif`;
-        ctx.fillText(node.label, node.x, node.y - node.radius * 2 - 7 / k);
+        if (node !== this.hover && this.hubCount > 12 && !this.showLabels && k < 1.4
+            && !(this.focus?.has(node.key)) && labels.length >= 5) continue;
+        ctx.font = `500 ${12.5 / k}px Geist, system-ui, sans-serif`;
+        let text = node.label.slice(0, 32);
+        const max = Math.min(148, this.width * .32) / k;
+        while (text.length > 1 && ctx.measureText(text).width > max) text = text.slice(0, -1);
+        if (text !== node.label) text = text.slice(0, Math.max(1, text.length - 5)) + "…" + node.label.slice(-4);
+        const width = ctx.measureText(text).width + 12 / k;
+        const offset = node.radius + 9 / k;
+        const left = (node.x + offset + width) * k + x > this.width - 4
+          ? node.x - offset - width : node.x + offset;
+        if (node !== this.hover && labels.some((l) => Math.abs(l.y - node.y) < 24 / k && left < l.right && left + width > l.left)) continue;
+        labels.push({ left, right: left + width, y: node.y });
+        ctx.globalAlpha = lit ? .85 : .16;
+        ctx.fillStyle = "#090b11";
+        ctx.beginPath();
+        ctx.roundRect(left, node.y - 11 / k, width, 22 / k, 5 / k);
+        ctx.fill();
+        ctx.fillStyle = "#fff";
+        ctx.globalAlpha = lit ? 1 : .25;
+        ctx.fillText(text, left + width / 2, node.y + 4 / k);
       } else if (node.kind === "agent") {
         ctx.globalAlpha = lit ? 0.95 : 0.15;
         ctx.fillStyle = node.color;
@@ -986,7 +936,8 @@ class FlatGraph {
 
   centerOn(node) {
     this.touched = true;
-    const targetX = this.width > 760 ? (336 + this.width - 450) / 2 : this.width / 2;
+    cancelAnimationFrame(this.pan);
+    const targetX = this.width / 2;
     const targetY = this.height / 2;
     const k = Math.max(this.view.k, 1.6);
     const from = { ...this.view }, to = { k, x: targetX - node.x * k, y: targetY - node.y * k };
@@ -996,9 +947,9 @@ class FlatGraph {
       this.view.k = from.k + (to.k - from.k) * e;
       this.view.x = from.x + (to.x - from.x) * e;
       this.view.y = from.y + (to.y - from.y) * e;
-      if (p < 1) requestAnimationFrame(step);
+      if (p < 1) this.pan = requestAnimationFrame(step);
     };
-    if (REDUCED_MOTION) this.view = to; else requestAnimationFrame(step);
+    if (REDUCED_MOTION) this.view = to; else this.pan = requestAnimationFrame(step);
   }
 
   bind() {
@@ -1006,15 +957,19 @@ class FlatGraph {
     // Fingers on the canvas: one drags (a node or the view), two pinch.
     const touches = new Map();
     let pinch = null;
+    const midpoint = (a, b) => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top };
+    };
     const startPinch = () => {
       const [a, b] = [...touches.values()];
-      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const mid = midpoint(a, b);
       pinch = { distance: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1), k: this.view.k, world: this.toWorld(mid.x, mid.y) };
-      if (pointer.node) pointer.node.fixed = false;
       pointer.node = null;
       pointer.moved = true; // a pinch is never a tap
     };
     canvas.addEventListener("pointerdown", (event) => {
+      cancelAnimationFrame(this.pan);
       canvas.setPointerCapture(event.pointerId);
       if (event.pointerType === "touch") {
         touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -1024,7 +979,6 @@ class FlatGraph {
       pointer.down = true; pointer.moved = false;
       pointer.x = event.clientX; pointer.y = event.clientY;
       pointer.node = this.nodeAt(event.clientX, event.clientY, event.pointerType === "touch" ? 18 : 9);
-      if (pointer.node) pointer.node.fixed = true;
       canvas.classList.add("dragging");
     });
     canvas.addEventListener("pointermove", (event) => {
@@ -1032,7 +986,7 @@ class FlatGraph {
         touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
         if (pinch && touches.size >= 2) {
           const [a, b] = [...touches.values()];
-          const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+          const mid = midpoint(a, b);
           const distance = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
           const k = Math.min(Math.max(pinch.k * distance / pinch.distance, this.fitK ? this.fitK / ZOOM_OUT_SLACK : 0.15), 6);
           // Keep the point that started under the fingers under them.
@@ -1049,9 +1003,6 @@ class FlatGraph {
         pointer.x = event.clientX; pointer.y = event.clientY;
         if (pointer.node) {
           pointer.node.x += dx / this.view.k; pointer.node.y += dy / this.view.k;
-          this.alpha = Math.max(this.alpha, 0.3);
-          const i = this.nodes.indexOf(pointer.node);
-          if (this.worker && i >= 0) this.worker.postMessage({ type: "drag", index: i, x: pointer.node.x, y: pointer.node.y, z: 0 });
         } else {
           this.view.x += dx; this.view.y += dy;
           this.touched = true;
@@ -1080,11 +1031,6 @@ class FlatGraph {
       if (!pointer.down) return;
       pointer.down = false;
       canvas.classList.remove("dragging");
-      if (pointer.node) {
-        pointer.node.fixed = false;
-        const i = this.nodes.indexOf(pointer.node);
-        if (this.worker && i >= 0) this.worker.postMessage({ type: "release", index: i });
-      }
       if (!pointer.moved && event.type === "pointerup") this.onSelect(pointer.node);
       pointer.node = null;
     };
@@ -2657,7 +2603,7 @@ function decorativeGraph() {
 /* ---------- App ---------- */
 
 // 3D or 2D: /admin?graph=2d (or 3d) asks for one, otherwise the last choice
-// made with the button in this browser, otherwise 3D.
+// made with the button in this browser, otherwise 2D.
 const GRAPH_MODE_KEY = "lore.graph.mode";
 function wantedGraphMode() {
   const asked = new URLSearchParams(location.search).get("graph");
@@ -3300,7 +3246,7 @@ function tickClock() {
   renderAgents();
   for (const item of $("feed-list").children) {
     const when = item.querySelector(".when");
-    if (when) when.textContent = relative(secondsSince(item.dataset.at));
+    if (when && !when.title) when.textContent = relative(secondsSince(item.dataset.at));
   }
 }
 
@@ -3587,8 +3533,9 @@ function addToFeed(activity, live) {
 
 function setStat(id, value) {
   const node = $(id);
-  if (node.textContent === String(value)) return;
-  node.textContent = String(value);
+  const text = value?.toLocaleString() ?? "–";
+  if (node.textContent === text) return;
+  node.textContent = text;
   const card = node.parentElement;
   card.classList.remove("bump");
   void card.offsetWidth; // restart the animation
@@ -4691,6 +4638,7 @@ function taskExtras(item, task, notes, reload, statusLine) {
 
 function taskItem(task, admin) {
   const item = el("li", "board-item " + task.status);
+  item.dataset.taskId = task.id;
   const head = el("div", "board-item-head");
   head.append(el("span", "pill " + task.status, task.status),
     el("span", "board-title", task.title), el("span", "board-id", "#" + task.id));
@@ -7100,7 +7048,11 @@ graph.onSelect = (node) => {
     return;
   }
   graphPicked = node.key;
-  if (node.kind === "hub") { toggleFilter("project", node.label); return; }
+  if (node.kind === "hub") {
+    toggleFilter("project", node.label);
+    if (state.filter) graph.centerOn(node); else graphOverview();
+    return;
+  }
   if (node.kind === "agent") { toggleFilter("agent", node.name); return; }
   openDetail(node);
 };
