@@ -1,4 +1,6 @@
 //! Owner-reviewed immutable update candidates and versioned rollout state.
+use anyhow::{Result, bail};
+use rusqlite::{OptionalExtension, params};
 use super::Db;
 use crate::security_candidates::Candidate;
 
