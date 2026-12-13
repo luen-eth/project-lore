@@ -24,7 +24,7 @@
      sign-in shows); admin.js removes it, or turns it into a message with
      Retry when the first load fails or takes too long. -->
 <div id="boot" class="boot" role="status" aria-live="polite">
-  <div class="boot-mark" aria-hidden="true"><span></span><span></span><span></span><i></i><i></i><i></i></div>
+  <img class="lore-brand" src="/admin/icon.svg" alt="" width="52" height="52">
   <p id="boot-text" class="boot-text">Loading memories…</p>
   <div id="boot-failed" class="boot-failed" hidden>
     <p id="boot-error" class="boot-error"></p>
@@ -34,7 +34,7 @@
 
 <section id="login" class="login" hidden>
   <form id="login-form" class="login-card" autocomplete="off">
-    <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
+    <img class="lore-brand" src="/admin/icon.svg" alt="" width="52" height="52">
     <h1>lore</h1>
     <p class="login-tag">Shared memory for AI coding agents</p>
     <label class="field">
@@ -54,7 +54,7 @@
       <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer">Terms of Service</a> apply.</p>
   </form>
   <form id="second-factor" class="login-card" autocomplete="off" hidden>
-    <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
+    <img class="lore-brand" src="/admin/icon.svg" alt="" width="52" height="52">
     <h1>Second step</h1>
     <p class="muted">Confirm it is you, <b id="sf-user"></b>.</p>
     <button id="sf-passkey" type="button" hidden>Use a passkey</button>
@@ -76,28 +76,44 @@
     <span id="load-notice-text"></span>
     <button id="load-notice-retry" class="ghost small" type="button">Retry</button>
   </div>
-  <header class="top">
-    <div class="brand">
-      <div class="mark small" aria-hidden="true"><span></span><span></span><span></span></div>
-      <div class="brand-text">
-        <strong>lore</strong>
-        <span id="live" class="live off"><i></i><span id="live-text">Connecting</span></span>
-        <span id="role" class="role" hidden>Viewer</span>
-      </div>
+  <!-- Workspace icons from Lucide. See lucide-license.txt. -->
+  <button id="rail-mask" aria-label="Close navigation" type="button" hidden></button>
+  <aside id="rail" aria-label="Workspace">
+    <div class="rail-brand">
+      <img src="/admin/icon.svg" alt="" width="34" height="34"><strong>lore</strong>
+      <button type="button" id="rail-collapse" aria-label="Toggle navigation" title="Toggle navigation" aria-controls="rail" aria-expanded="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg></button>
     </div>
-    <!-- The views (bento.js): Overview is the grid; Board opens the board
-         panel; Agents is a menu. -->
-    <nav id="nav" class="nav" aria-label="Views">
-      <button class="nav-pill" type="button" data-view="overview" aria-current="page"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5 12 5l8 6.5"/><path d="M6.5 10v9h11v-9"/><path d="M10 19v-5h4v5"/></svg><span>Overview</span></button>
-      <button class="nav-pill" type="button" data-view="memories"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 3.5 8.5 12 13l8.5-4.5z"/><path d="M3.5 12.5 12 17l8.5-4.5"/><path d="M3.5 16.5 12 21l8.5-4.5"/></svg><span>Memories</span></button>
-      <button class="nav-pill" type="button" data-view="files" title="Files and notes kept for the projects"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a1.5 1.5 0 0 1 1.5-1.5h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M8 13h8M8 16h5"/></svg><span>Files</span></button>
-      <button class="nav-pill" type="button" data-view="notes" title="Notes kept for the projects"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5h9l4 4v13h-13z"/><path d="M14.5 3.5v4h4M8.5 12h7M8.5 15.5h7M8.5 8.5h3"/></svg><span>Notes</span></button>
-      <button class="nav-pill" type="button" data-view="todo" title="The to-do list"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="5" height="5" rx="1"/><path d="M4.8 15.8l1.4 1.4 2.6-2.8M11.5 7h9M11.5 16.5h9"/></svg><span>To-do</span></button>
-      <button class="nav-pill" type="button" data-view="vaults" title="The file vault (encrypted)"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="12" cy="12" r="3.2"/><path d="M12 8.8v1M12 14.2v1M8.8 12h1M14.2 12h1M6.5 19.5v1.5M17.5 19.5v1.5"/></svg><span>Vaults</span></button>
-      <button class="nav-pill" type="button" data-view="wallets" title="Wallets: lore signs for the agents, never handing out a key" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H17v3"/><rect x="4" y="8" width="16" height="11" rx="2"/><path d="M15 13.5h5"/><circle cx="16" cy="13.5" r=".6"/></svg><span>Wallets</span></button>
-      <button id="nav-agents" class="nav-pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="agents-menu"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="16.5" cy="9.5" r="2.4"/><path d="M15.5 14.2c2.6-.3 4.5 1.4 5 4.3"/></svg><span>Agents</span><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="chev"><path d="M7 10l5 5 5-5"/></svg></button>
-      <button class="nav-pill" type="button" data-view="board"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M15 4.5v15"/></svg><span>Board</span></button>
-    </nav>
+    <div class="rail-scroll">
+      <h2><span data-tr="Çalışma alanı">Workspace</span></h2>
+      <nav id="nav" aria-label="Views">
+        <button type="button" class="nav-pill" data-view="overview" aria-label="Overview"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg><span data-tr="Genel bakış">Overview</span></button>
+        <button type="button" class="nav-pill" data-view="memories" aria-label="Memories"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></svg><span data-tr="Hafıza">Memories</span></button>
+        <button type="button" class="nav-pill" data-view="graph" aria-label="Graph"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.586 5.414-5.172 5.172"/><path d="m18.586 13.414-5.172 5.172"/><path d="M6 12h12"/><circle cx="12" cy="20" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="4" cy="12" r="2"/></svg><span data-tr="Grafik">Graph</span></button>
+        <button type="button" class="nav-pill" id="nav-agents" aria-haspopup="menu" aria-expanded="false" aria-controls="agents-menu" aria-label="Agents"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg><span data-tr="Ajanlar">Agents</span></button>
+        <button type="button" class="nav-pill" data-view="board" aria-label="Tasks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.801 10A10 10 0 1 1 17 3.335"/><path d="m9 11 3 3L22 4"/></svg><span data-tr="Görevler">Tasks</span></button>
+        <button type="button" class="nav-pill" data-view="files" aria-label="Files"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span data-tr="Dosyalar">Files</span></button>
+        <details class="nav-more">
+          <summary><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg><span data-tr="Diğer">More</span></summary>
+          <button class="nav-pill" type="button" data-view="notes" title="Notes kept for the projects"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5h9l4 4v13h-13z"/><path d="M14.5 3.5v4h4M8.5 12h7M8.5 15.5h7M8.5 8.5h3"/></svg><span data-tr="Notlar">Notes</span></button>
+          <button class="nav-pill" type="button" data-view="todo" title="The to-do list"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="5" height="5" rx="1"/><path d="M4.8 15.8l1.4 1.4 2.6-2.8M11.5 7h9M11.5 16.5h9"/></svg><span data-tr="Yapılacaklar">To-do</span></button>
+          <button class="nav-pill" type="button" data-view="vaults" title="The file vault (encrypted)"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="12" cy="12" r="3.2"/><path d="M12 8.8v1M12 14.2v1M8.8 12h1M14.2 12h1M6.5 19.5v1.5M17.5 19.5v1.5"/></svg><span data-tr="Kasalar">Vaults</span></button>
+          <button class="nav-pill" type="button" data-view="wallets" title="Wallets: lore signs for the agents, never handing out a key" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H17v3"/><rect x="4" y="8" width="16" height="11" rx="2"/><path d="M15 13.5h5"/><circle cx="16" cy="13.5" r=".6"/></svg><span data-tr="Cüzdanlar">Wallets</span></button>
+        </details>
+      </nav>
+      <h2><button type="button" id="all-projects"><span data-tr="Projeler">Projects</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button></h2>
+      <ul id="recent-projects"></ul>
+      <button id="add-project" type="button" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg><span data-tr="Proje ekle">Add project</span></button>
+    </div>
+    <button id="settings-open" type="button" aria-label="Settings" aria-haspopup="menu" aria-expanded="false" aria-controls="settings-menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg><span data-tr="Ayarlar">Settings</span></button>
+    <button id="workspace-profile" type="button" aria-label="Profile and rules">
+      <span id="profile-letter"></span>
+      <span><strong id="role"></strong><small id="profile-role"></small></span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+    </button>
+  </aside>
+  <header class="top">
+    <button type="button" id="rail-open" aria-label="Open navigation" title="Open navigation" aria-controls="rail" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></svg></button>
+    <h1 id="page-title">Overview</h1>
     <div class="search-box">
       <button id="search-open" class="ghost icon only-narrow" type="button" aria-label="Search memories" aria-expanded="false" aria-controls="search">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
@@ -110,7 +126,8 @@
       </button>
     </div>
     <div class="top-tools">
-      <button id="settings-open" class="ghost tool" type="button" title="Settings" aria-label="Settings" aria-haspopup="menu" aria-expanded="false" aria-controls="settings-menu"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
+      <button type="button" id="alerts" aria-label="Board messages" title="Board messages" ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></svg></button>
+      <button id="new-memory" type="button" hidden aria-label="New memory"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg><span data-tr="Yeni kayıt">New memory</span></button>
     </div>
     <!-- Agents: the built-in agents' terminals, the browser window (enabled
          by browser.js when it is there) and the Agents panel. -->
@@ -145,36 +162,66 @@
       <button id="agents-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="agents-panel" hidden>Agents</button>
       <button id="users-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="users" hidden>Users</button>
       <button id="backup-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="backup">Backup and restore</button>
+      <button id="workspace-language" class="ghost" type="button" role="menuitem">Paneli Türkçe göster</button>
       <button id="logout" class="ghost" type="button">Sign out</button>
     </div>
   </header>
 
+  <div id="memory-notice" class="board-toast" role="status" hidden></div>
+  <dialog id="composer" aria-labelledby="composer-heading">
+    <form id="memory-form">
+      <div class="card-head">
+        <h2 id="composer-heading"></h2>
+        <button type="button" id="memory-close" aria-label="Close" title="Close" ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <p id="new-project-hint" class="muted" hidden><span data-tr="İlk kayıtla birlikte proje oluşturulur.">The first memory creates the project.</span></p>
+      <div class="form-pair">
+        <label><span data-tr="Proje">Project</span><input name="project" list="memory-projects" required autocomplete="off"></label>
+        <datalist id="memory-projects"></datalist>
+        <label><span data-tr="Tür">Type</span><select name="kind"></select></label>
+      </div>
+      <label><span data-tr="Başlık">Title</span><input name="title" maxlength="200" required></label>
+      <label><span data-tr="Ayrıntılar">Details</span><textarea name="body" maxlength="20000" rows="6" required></textarea></label>
+      <p id="memory-error" role="alert"></p>
+      <button type="submit" id="memory-save"><span data-tr="Kaydı oluştur">Save memory</span></button>
+    </form>
+  </dialog>
   <main id="bento" class="bento" aria-label="Overview">
-    <div id="bento-left" class="bento-col">
-    <section id="card-stats" class="card card-stats" aria-labelledby="card-stats-title">
-      <div class="card-head"><h2 id="card-stats-title"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 12h10M4 19h16"/><circle cx="17.5" cy="12" r="2.5"/></svg>System stats</h2><span class="pill-live live-mirror"><i></i>Live</span></div>
-      <section class="stats" aria-label="Totals">
-      <div class="stat" title="Memories"><svg class="stat-icon" viewBox="0 0 1024 1024" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><g transform="scale(42.6666667)"><path d="M18 10h0a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2" /><path d="M16 8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2" /><rect x="4" y="5" width="12" height="11" rx="2" /><circle cx="12" cy="9" r="0.65" /></g></svg><span>Memories</span><b id="stat-memories">–</b></div>
-      <div class="stat" title="Links"><svg class="stat-icon" viewBox="0 0 1024 1024" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><g transform="scale(42.6666667)"><path d="M10.727 9.651 7.397 15.279M13.273 9.651l3.33 5.628M8.55 17.3h6.9" /><circle cx="12" cy="7.5" r="2.5" /><circle cx="6.2" cy="17.3" r="2.35" /><circle cx="17.8" cy="17.3" r="2.35" /></g></svg><span>Links</span><b id="stat-links">–</b></div>
-      <div class="stat" title="Projects"><svg class="stat-icon" viewBox="0 0 1024 1024" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="68.267" stroke-linecap="round" stroke-linejoin="round"><g><path d="M128 768V277.333A64 64 0 0 1 192 213.333H330.667A64 64 0 0 1 375.922 232.078L442.745 298.901H768A64 64 0 0 1 832 362.901V426.667" /><path d="M192 832H762.88A64 64 0 0 0 824.96 783.573L909.44 495.093A53.333 53.333 0 0 0 858.24 426.667H284.16A64 64 0 0 0 222.72 472.747L130.56 750.08A64 64 0 0 0 192 832Z" /></g><g><ellipse cx="524.8" cy="629.333" rx="183.467" ry="68.267" transform="rotate(-35 524.8 629.333)" /></g></svg><span>Projects</span><b id="stat-projects">–</b></div>
-      <div class="stat" title="Agents active"><svg class="stat-icon" viewBox="0 0 1024 1024" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="68.2667" stroke-linecap="round" stroke-linejoin="round"><g><rect x="128" y="341.3333" width="512" height="469.3334" rx="106.6667" /><path d="M384 341.3333V213.3333" /><path d="M298.6667 554.6667h0M469.3333 554.6667h0" /></g><path d="M746.6667 576h42.6666L832 448l42.6667 213.3333L917.3333 576H960" /></svg><span>Agents active</span><b id="stat-online">–</b></div>
-      <div class="stat" title="Open tasks"><svg class="stat-icon" viewBox="0 0 1024 1024" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="68.2667" stroke-linecap="round" stroke-linejoin="round"><g><path d="M384 170.667H298.667A85.333 85.333 0 0 0 213.333 256V810.667A85.333 85.333 0 0 0 298.667 896H725.333A85.333 85.333 0 0 0 810.667 810.667V256A85.333 85.333 0 0 0 725.333 170.667H640" /><rect x="384" y="85.333" width="256" height="170.667" rx="42.667" /></g><g><path d="M341.333 448 384 490.667 469.333 405.333" /><path d="M554.667 448H682.667" /><rect x="341.333" y="597.333" width="85.333" height="85.333" rx="8" /><path d="M554.667 640H682.667" /></g></svg><span>Open tasks</span><b id="stat-tasks">–</b></div>
-      <div class="stat" title="Open sessions"><svg class="stat-icon" viewBox="0 0 1024 1024" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="68.2667" stroke-linecap="round" stroke-linejoin="round"><g><rect x="85.3333" y="170.6667" width="853.3334" height="682.6666" rx="85.3333" /><path d="M85.3333 384H938.6667" /><circle cx="810.6667" cy="277.3333" r="10.6667" /><path d="M256 512L384 640L256 768" /><path d="M512 768H682.6667" /></g></svg><span>Open sessions</span><b id="stat-sessions">–</b></div>
-        <div class="stat span" title="Files" hidden><span>Files</span><b id="stat-files">–</b></div>
-      </section>
-      <h3 class="card-sub">Recent projects</h3>
-      <ul id="recent-projects" class="recent-projects"><li class="skeleton" aria-hidden="true"></li><li class="skeleton" aria-hidden="true"></li><li class="skeleton" aria-hidden="true"></li></ul>
+    <section class="metrics" aria-label="Workspace totals">
+      <button class="metric card" type="button" data-metric="memories">
+        <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></svg><span data-tr="Hafıza">Memories</span></span><b id="stat-memories">–</b>
+        <svg class="trend" viewBox="0 0 110 40" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="fade-memories" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".24"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+          <path fill="url(#fade-memories)"/><path fill="none" stroke="currentColor" stroke-width="1.5"/>
+        </svg>
+      </button>
+      <button class="metric card" type="button" data-metric="links">
+        <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.586 5.414-5.172 5.172"/><path d="m18.586 13.414-5.172 5.172"/><path d="M6 12h12"/><circle cx="12" cy="20" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="4" cy="12" r="2"/></svg><span data-tr="Bağlantılar">Connections</span></span><b id="stat-links">–</b>
+        <svg class="trend" viewBox="0 0 110 40" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="fade-links" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".24"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+          <path fill="url(#fade-links)"/><path fill="none" stroke="currentColor" stroke-width="1.5"/>
+        </svg>
+      </button>
+      <button class="metric card" type="button" data-metric="online">
+        <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg><span data-tr="Aktif ajanlar">Active agents</span></span><b id="stat-online">–</b>
+        <svg class="trend" viewBox="0 0 110 40" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="fade-online" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".24"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+          <path fill="url(#fade-online)"/><path fill="none" stroke="currentColor" stroke-width="1.5"/>
+        </svg>
+      </button>
+      <button class="metric card" type="button" data-metric="tasks">
+        <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg><span data-tr="Açık görevler">Open tasks</span></span><b id="stat-tasks">–</b>
+        <svg class="trend" viewBox="0 0 110 40" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="fade-tasks" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".24"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+          <path fill="url(#fade-tasks)"/><path fill="none" stroke="currentColor" stroke-width="1.5"/>
+        </svg>
+      </button>
     </section>
-
-    <!-- stats.js builds the server widget (#srv); bento.js places it here. -->
-    <div id="card-server" class="card-slot"></div>
-    </div>
 
     <section id="card-graph" class="card card-graph" aria-labelledby="card-graph-title">
       <div class="card-head">
-        <h2 id="card-graph-title"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.2"/><circle cx="18" cy="6" r="1.8"/><circle cx="12" cy="17.5" r="2.6"/><path d="M8 8.3l2.7 6.6M16.5 7.4l-3.3 7.6M8.2 6.8l7.9-.6"/></svg><span>Memory graph<small>A shared, linked memory for your AI coding agents</small></span></h2>
-        <span id="graph-counts" class="card-count"></span>
-        <span class="pill-live live-mirror"><i></i>Live</span>
+        <h2 id="card-graph-title"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.586 5.414-5.172 5.172"/><path d="m18.586 13.414-5.172 5.172"/><path d="M6 12h12"/><circle cx="12" cy="20" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="4" cy="12" r="2"/></svg><span data-tr="Hafıza grafiği">Memory graph</span></h2>
+        <select id="graph-project" aria-label="Filter graph by project"></select>
         <button id="graph-labels" class="ghost tool small-tool" type="button" aria-pressed="false" title="Show labels" aria-label="Show labels"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></svg></button>
         <button id="graph-full" class="ghost tool small-tool" type="button" title="Open the graph full size" aria-label="Open the graph full size"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
       </div>
@@ -183,8 +230,8 @@
           <canvas id="graph" aria-label="Memory graph"></canvas>
           <canvas id="galaxy" class="galaxy" aria-label="Memory graph" hidden></canvas>
           <div id="empty" class="empty" hidden>
-            <h2>No memories yet</h2>
-            <p class="muted">Connect an agent to the MCP endpoint and let it log its first entry.</p>
+            <h2 data-tr="Henüz kayıt yok">No memories yet</h2>
+            <p class="muted" data-tr="Bir ajan ilk kaydı eklediğinde burada görünecek.">Connect an agent to the MCP endpoint and let it log its first entry.</p>
           </div>
           <div id="legend" class="legend muted small-text">
             <span><i class="key dot"></i>memory</span>
@@ -199,8 +246,8 @@
           <h3 class="card-sub">Graph controls</h3>
           <div class="graph-controls">
             <button id="graph-center" class="ghost tool" type="button" title="Fit the whole graph" aria-label="Fit the whole graph"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg></button>
-            <button id="graph-flat" class="ghost tool" type="button" title="Flat (2D)" aria-label="Flat graph (2D)" aria-pressed="true"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><circle cx="12" cy="12" r="2"/><path d="M7.5 7.5l3 3M16.5 7.5l-3 3M7.5 16.5l3-3M16.5 16.5l-3-3"/></svg></button>
-            <button id="graph-cube" class="ghost tool" type="button" title="3D (the engine)" aria-label="3D graph" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l7.5 4.2v8.6L12 20.5l-7.5-4.2V7.7z"/><path d="M4.5 7.7L12 12l7.5-4.3M12 12v8.5"/></svg></button>
+            <button id="graph-flat" class="ghost tool" type="button" title="Flat (2D)" aria-label="Flat graph (2D)" aria-pressed="true">2D</button>
+            <button id="graph-cube" class="ghost tool" type="button" title="3D (the engine)" aria-label="3D graph" aria-pressed="false">3D</button>
             <button id="graph-mode" class="graph-mode" type="button" aria-pressed="false" hidden>Show 2D</button>
             <button id="labels-toggle" class="labels-toggle" type="button" aria-pressed="false" hidden>Show labels</button>
             <span class="zoom">
@@ -214,32 +261,44 @@
 
     <aside id="feed" class="feed card">
       <div class="feed-head">
-        <h2><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Live activity</h2>
+        <span id="live" class="live off"><i></i><span id="live-text">Connecting</span></span>
+        <h2><span data-tr="Canlı etkinlik">Live activity</span></h2>
         <span id="feed-count" class="muted small-text"></span>
         <button id="terminal-launch" class="ghost term-launch" type="button" title="Open a built-in agent's terminal" aria-label="Open a built-in agent's terminal" hidden>
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15H17"/></svg>
         </button>
       </div>
       <ol id="feed-list" class="feed-list"><li class="skeleton" aria-hidden="true"></li><li class="skeleton" aria-hidden="true"></li><li class="skeleton" aria-hidden="true"></li><li class="skeleton" aria-hidden="true"></li><li class="skeleton" aria-hidden="true"></li><li class="skeleton" aria-hidden="true"></li></ol>
-      <p id="feed-empty" class="muted small-text feed-empty" hidden>Nothing yet. Actions appear here the moment an agent searches or writes.</p>
+      <p id="feed-empty" class="muted small-text feed-empty" data-tr="Henüz etkinlik yok. Ajanların işlemleri burada görünecek." hidden>Nothing yet. Actions appear here the moment an agent searches or writes.</p>
     </aside>
 
-    <section id="card-agents" class="card card-agents" aria-labelledby="card-agents-title">
-      <div class="card-head"><h2 id="card-agents-title"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="16.5" cy="9.5" r="2.4"/><path d="M15.5 14.2c2.6-.3 4.5 1.4 5 4.3"/></svg>Agents</h2><span id="agents-summary" class="card-count"></span></div>
-      <ul id="bento-agents" class="bento-agents"><li class="skeleton" aria-hidden="true"></li><li class="skeleton" aria-hidden="true"></li><li class="skeleton" aria-hidden="true"></li></ul>
-    </section>
-
-    <section id="card-board" class="card card-board" aria-labelledby="card-board-title">
-      <div class="card-head"><h2 id="card-board-title"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M15 4.5v15"/></svg>Board</h2><span id="board-summary" class="card-count"></span></div>
-      <div class="kanban">
-        <section class="lane lane-open" aria-label="Open"><div class="lane-head"><span>Open</span><b id="lane-open-count">–</b><button class="ghost tool lane-add" type="button" data-add="open" aria-label="Add a task" title="Add a task"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button></div><ul id="lane-open" class="lane-list"></ul></section>
-        <section class="lane lane-claimed" aria-label="In progress"><div class="lane-head"><span>In progress</span><b id="lane-claimed-count">–</b><button class="ghost tool lane-add" type="button" aria-label="Add a task" title="Add a task"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button></div><ul id="lane-claimed" class="lane-list"></ul></section>
-        <section class="lane lane-done" aria-label="Done"><div class="lane-head"><span>Done</span><b id="lane-done-count">–</b><button class="ghost tool lane-add" type="button" aria-label="Add a task" title="Add a task"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button></div><ul id="lane-done" class="lane-list"></ul></section>
+    <section id="card-agents" class="card table-card" aria-labelledby="card-agents-title">
+      <div class="card-head">
+        <h2 id="card-agents-title"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg><span data-tr="Ajanlar">Agents</span></h2>
+        <button id="agents-all" type="button"><span data-tr="Tümü">View all</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
       </div>
+      <div class="table-head"><span data-tr="Ajan">Agent</span><span data-tr="Proje">Project</span><span data-tr="Durum">Status</span><span data-tr="Son etkinlik">Last activity</span></div>
+      <ul id="bento-agents"></ul>
     </section>
 
+    <section id="card-board" class="card table-card" aria-labelledby="card-board-title">
+      <div class="card-head">
+        <h2 id="card-board-title"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg><span data-tr="Görevler">Tasks</span></h2>
+        <button class="lane-add" type="button" aria-label="Add a task" title="Add a task" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg></button>
+        <button id="tasks-all" type="button"><span data-tr="Tümü">View all</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+      </div>
+      <div class="table-head"><span data-tr="#">#</span><span data-tr="Başlık">Title</span><span data-tr="Proje">Project</span><span data-tr="Durum">Status</span><span data-tr="Ajan">Agent</span></div>
+      <ul id="task-rows"></ul>
+    </section>
+
+    <div id="card-server" class="card-slot"></div>
     <section id="card-clusters" class="card card-clusters" aria-labelledby="card-clusters-title">
-      <div class="card-head"><h2 id="card-clusters-title"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="8" r="3"/><circle cx="17" cy="7" r="2.2"/><circle cx="13" cy="17" r="3.4"/><path d="M9.6 9.6l1.6 4.2M15.3 8.6l-1.2 5"/></svg>Clusters</h2></div>
+      <div class="card-head"><h2 id="card-clusters-title"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></svg><span data-tr="Kümeler">Clusters</span></h2><span id="graph-counts"></span></div>
+      <div class="secondary-stats">
+        <span><span data-tr="Projeler">Projects</span> <b id="stat-projects">–</b></span>
+        <span><span data-tr="Açık oturumlar">Open sessions</span> <b id="stat-sessions">–</b></span>
+        <span><span data-tr="Dosyalar">Files</span> <b id="stat-files">–</b></span>
+      </div>
     </section>
     <section id="card-files" class="card card-files" aria-labelledby="card-files-title">
       <div class="card-head"><h2 id="card-files-title"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5h7l4 4v13h-11z"/><path d="M13.5 3.5v4h4M9 12.5h6M9 16h6"/></svg>Files and notes</h2><span class="card-count accent">Recent</span></div>

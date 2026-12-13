@@ -92,8 +92,31 @@ pub(super) async fn add_note(
     Extension(me): Extension<SignedIn>,
     Json(form): Json<NoteForm>,
 ) -> Response {
+    save_entry(admin, me, form, "note".into()).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct MemoryForm {
+    kind: String,
+    #[serde(flatten)]
+    fields: NoteForm,
+}
+
+/// `POST /admin/api/entries` uses the same attribution and validation as notes.
+pub(super) async fn add_memory(
+    State(admin): State<Arc<Admin>>,
+    Extension(me): Extension<SignedIn>,
+    Json(form): Json<MemoryForm>,
+) -> Response {
+    if !crate::db::KINDS.contains(&form.kind.as_str()) {
+        return bad_request("choose a supported memory type");
+    }
+    save_entry(admin, me, form.fields, form.kind).await
+}
+
+async fn save_entry(admin: Arc<Admin>, me: SignedIn, form: NoteForm, kind: String) -> Response {
     let Some(project) = filter(form.project) else {
-        return bad_request("name the project the note belongs to");
+        return bad_request("name the project the memory belongs to");
     };
     let (title, body) = match (
         checked(
@@ -109,13 +132,13 @@ pub(super) async fn add_note(
     ) {
         (Ok(Some(title)), Ok(Some(body))) => (title, body),
         (Err(why), _) | (_, Err(why)) => return bad_request(&why),
-        _ => return bad_request("a note needs a title and a text"),
+        _ => return bad_request("a memory needs a title and text"),
     };
     let state = admin.clone();
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let entry = state.db.insert(&NewEntry {
             project,
-            kind: "note".into(),
+            kind,
             title,
             body,
             tags: String::new(),
@@ -128,14 +151,21 @@ pub(super) async fn add_note(
             dirty: false,
             session_id: None,
         })?;
-        note_activity(
-            &state,
+        state.embedder.wake();
+        if let Ok(activity) = state.db.record_activity(
+            ADMIN_ACTOR,
             "log",
+            &entry.project,
+            None,
+            Some(entry.id),
+            &[],
             &format!(
-                "{} added the note #{} in {}: {}",
-                me.username, entry.id, entry.project, entry.title
+                "{} added the {} #{} in {}: {}",
+                me.username, entry.kind, entry.id, entry.project, entry.title
             ),
-        );
+        ) {
+            state.events.publish(activity);
+        }
         Ok(json!(entry))
     })
     .await;

@@ -118,7 +118,7 @@ const CONSENT_STYLE: &str = include_str!("../assets/consent.css");
 
 /// The page's Content Security Policy; the OAuth consent page uses it too.
 pub(crate) const CSP: &str = "default-src 'none'; script-src 'self' https://www.google.com/recaptcha/ \
-https://www.gstatic.com/recaptcha/; worker-src 'self'; style-src 'self'; img-src 'self' data:; \
+https://www.gstatic.com/recaptcha/; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; \
 connect-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/; \
 frame-src 'self' https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -345,6 +345,7 @@ const ROUTES: &[(&str, &str, Access)] = &[
         "/admin/api/tasks/{id}/hand-off",
         Access::Needs(Perm::Agents),
     ),
+    ("POST", "/admin/api/entries", Access::Needs(Perm::Write)),
     ("POST", "/admin/api/notes", Access::Needs(Perm::Write)),
     ("PUT", "/admin/api/notes/{id}", Access::Needs(Perm::Write)),
     (
@@ -1120,6 +1121,7 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .route("/admin/api/sessions", get(sessions))
         .route("/admin/api/sessions/{id}", get(session_detail))
         .route("/admin/api/board", get(board))
+        .route("/admin/api/entries", post(notes::add_memory))
         .route(
             "/admin/api/notes",
             get(notes::list_notes)
@@ -1348,6 +1350,8 @@ fn build_id() -> String {
             bento::SCRIPT,
             bento::STYLE,
             bento::GALAXY,
+            bento::GEIST,
+            bento::GEIST_EXT,
         ),
     )
         .hash(&mut hasher);
@@ -5964,6 +5968,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_composer_creates_typed_entries_for_the_signed_in_user() {
+        let (base, admin) = serve().await;
+        let cookie = format!("{COOKIE}=admin-token");
+        let path = "/admin/api/entries";
+        let mut form = json!({
+            "project": " Shop ", "kind": "decision", "title": "Plans",
+            "body": "Offer annual plans", "agent": "someone-else"
+        });
+        let response = post_with(&base, path, &cookie, form.clone()).await;
+        assert_eq!(response.status(), 200);
+        let entry: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(entry["kind"], "decision");
+        assert_eq!(entry["project"], "shop");
+        assert_eq!(entry["agent"], "admin");
+        let actions = admin.db.activity(1).unwrap();
+        assert_eq!(actions[0].entry_id, entry["id"].as_i64());
+        assert_eq!(actions[0].project, "shop");
+        for (key, invalid) in [
+            ("kind", "unknown"),
+            ("project", " "),
+            ("body", ""),
+            ("title", ""),
+        ] {
+            let original = form[key].take();
+            form[key] = json!(invalid);
+            assert_eq!(
+                post_with(&base, path, &cookie, form.clone()).await.status(),
+                400
+            );
+            form[key] = original;
+        }
+    }
+
+    #[tokio::test]
     async fn notes_and_to_dos_follow_the_roles() {
         let (base, admin) = serve().await;
         let client = reqwest::Client::new();
@@ -5999,6 +6037,7 @@ mod tests {
         for token in [None, Some("viewer-token")] {
             let expected = if token.is_some() { 403 } else { 401 };
             for request in [
+                call(reqwest::Method::POST, "/admin/api/entries", token).json(&note),
                 call(reqwest::Method::POST, "/admin/api/notes", token).json(&note),
                 call(reqwest::Method::PUT, "/admin/api/notes/1", token)
                     .json(&json!({ "title": "x" })),
