@@ -169,6 +169,8 @@ pub struct Lore {
     /// renamed, so the notice comes once.
     alias_notices: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>>,
     embedder: Embedder,
+    /// Limit notes waiting on the shared model lock in the blocking pool.
+    note_slots: std::sync::Arc<tokio::sync::Semaphore>,
     /// Hours after which an open session is closed as inactive.
     idle_hours: u32,
     events: Events,
@@ -902,6 +904,7 @@ impl Lore {
         Self {
             db,
             alias_notices: Default::default(),
+            note_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             embedder,
             idle_hours,
             events,
@@ -1321,12 +1324,22 @@ impl Lore {
                     }
                     related_text.push_str("Read one with `file_get`.\n");
                 }
+                let search_note = if vector.is_some() {
+                    ""
+                } else if !this.embedder.is_enabled() {
+                    "\n(Semantic search is off. Showing keyword matches only.)\n"
+                } else if !this.embedder.is_ready() && this.embedder.status().phase == "loading" {
+                    "\n(Semantic search is still warming up. Showing keyword matches only.)\n"
+                } else {
+                    "\n(Semantic search is unavailable for this request. Showing keyword matches only.)\n"
+                };
                 if hits.is_empty() {
                     let scope = project
                         .map(|p| format!(" in project `{p}`"))
                         .unwrap_or_default();
                     let mut out = format!("No entries found for \"{query}\"{scope}.");
                     out.push_str(&related_text);
+                    out.push_str(search_note);
                     return Ok(out);
                 }
                 let mut out = format!("{} entries for \"{query}\":\n", hits.len());
@@ -1346,11 +1359,7 @@ impl Lore {
                     ));
                 }
                 out.push_str(&related_text);
-                if !this.embedder.is_ready() {
-                    out.push_str(
-                        "\n(Semantic search is still warming up; results are keyword-only.)\n",
-                    );
-                }
+                out.push_str(search_note);
                 Ok(out)
             })();
             with_preface(preface, result)
@@ -1945,17 +1954,29 @@ impl Lore {
             .map(str::trim)
             .filter(|q| !q.is_empty())
             .map(str::to_string);
-        let vector = match &query {
-            Some(query) => self.embedder.embed_query(query).unwrap_or(None),
-            None => None,
-        };
+        // The model itself is serial. Leave other blocking workers free
+        // during a burst and keep keyword search available at capacity.
+        let semantic = query.is_some() && self.embedder.is_ready();
+        let permit = semantic
+            .then(|| self.note_slots.clone().try_acquire_owned().ok())
+            .flatten();
         blocking(move || {
             let session = this.require_session(&session_id, &agent, shared)?;
+            let at_capacity = semantic && permit.is_none();
+            let vector = query.as_deref().zip(permit).and_then(|(q, _permit)| {
+                this.embedder.embed_query(q).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "note query embedding failed");
+                    None
+                })
+            });
             let project = normalize_project_filter(args.project);
             let limit = args.limit.unwrap_or(10).clamp(1, 50) as usize;
             let mut out = String::new();
             if run {
                 out.push_str(RUN_READ_REMINDER);
+            }
+            if at_capacity {
+                out.push_str("Semantic search is busy. Showing keyword matches only.\n");
             }
             let entries: Vec<Entry> = match (&project, &query) {
                 (None, None) => {
@@ -2192,7 +2213,7 @@ impl Lore {
             let entries = if status == "done" {
                 Vec::new()
             } else {
-                this.db.recent(project.as_deref(), Some("todo"), limit).map_err(internal)?
+                this.db.pending_todos(project.as_deref(), limit, 0).map_err(internal)?
             };
             this.note(
                 &agent,
@@ -2284,7 +2305,7 @@ impl Lore {
                         entry.kind
                     ));
                 }
-                if let Some(task) = db::moved_to_board(&entry.body) {
+                if let Some(task) = entry.todo_task_id {
                     return Ok(format!(
                         "Entry #{id} was already moved to the board as task #{task}; nothing new \
                          was added."
@@ -2309,52 +2330,23 @@ impl Lore {
         if project.trim().is_empty() {
             project = db::GENERAL_PROJECT.to_string();
         }
-        let answer = self
-            .task_add(
-                Parameters(TaskAddArgs {
-                    session_id: args.session_id,
-                    project,
-                    title,
-                    body: details,
-                    assignee: args.assignee,
-                    repo: args.repo,
-                    dokploy_project_id: args.dokploy_project_id,
-                    cloudflare_zone: args.cloudflare_zone,
-                    manual: args.manual,
-                    vault_files: None,
-                }),
-                Extension(parts),
-            )
-            .await?;
-        let Some(entry) = from else {
-            return Ok(answer);
-        };
-        let task_id = answer
-            .strip_prefix("Task #")
-            .and_then(|rest| rest.split_whitespace().next())
-            .unwrap_or("?")
-            .to_string();
-        let db = self.db.clone();
-        let body = format!("{}\n\n{}", entry.body.trim_end(), {
-            let id: i64 = task_id.parse().unwrap_or(0);
-            db::moved_to_board_line(id)
-        });
-        let id = entry.id;
-        blocking(move || {
-            db.amend(
-                id,
-                &db::Patch {
-                    body: Some(body),
-                    ..Default::default()
-                },
-            )
-            .map_err(internal)
-            .map(|_| ())
-        })
-        .await?;
-        Ok(format!(
-            "{answer}\nEntry #{id} now points at task #{task_id}."
-        ))
+        self.create_task(
+            TaskAddArgs {
+                session_id: args.session_id,
+                project,
+                title,
+                body: details,
+                assignee: args.assignee,
+                repo: args.repo,
+                dokploy_project_id: args.dokploy_project_id,
+                cloudflare_zone: args.cloudflare_zone,
+                manual: args.manual,
+                vault_files: None,
+            },
+            parts,
+            from,
+        )
+        .await
     }
 
     #[tool(
@@ -2404,6 +2396,15 @@ impl Lore {
         &self,
         Parameters(args): Parameters<TaskAddArgs>,
         Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        self.create_task(args, parts, None).await
+    }
+
+    async fn create_task(
+        &self,
+        args: TaskAddArgs,
+        parts: Parts,
+        source: Option<Entry>,
     ) -> Result<String, String> {
         let agent = agent_of(&parts);
         let shared = agent == SHARED_AGENT;
@@ -2492,7 +2493,6 @@ impl Lore {
                 manual: args.manual.unwrap_or(false),
                 manual_by: format!("agent:{actor}"),
             };
-            let task = this.db.add_task(&new).map_err(internal)?;
             // The identity lore verified: the token's agent (a built-in
             // agent's is marked, so its tasks are never run).
             let author = if terminal {
@@ -2502,9 +2502,13 @@ impl Lore {
             } else {
                 agent.clone()
             };
-            this.db
-                .set_task_author(task.id, &author)
-                .map_err(internal)?;
+            let task = this
+                .db
+                .add_authored_task(&new, &author, source.as_ref())
+                .map_err(|e| e.to_string())?;
+            if source.is_some() {
+                this.embedder.wake();
+            }
             this.note(
                 actor,
                 "task_add",
@@ -2518,6 +2522,12 @@ impl Lore {
                 "Task #{} added to `{}`: {}",
                 task.id, task.project, task.title
             );
+            if let Some(entry) = source {
+                answer.push_str(&format!(
+                    "\nEntry #{} now points at task #{}.",
+                    entry.id, task.id
+                ));
+            }
             if let Some(ids) = args.vault_files.as_deref().filter(|ids| !ids.is_empty()) {
                 match this.task_vault_files_change(&parts, task.id, ids, &[]) {
                     Ok(lines) if !lines.is_empty() => {
@@ -5606,7 +5616,7 @@ impl Lore {
     fn embed_entry(&self, entry: &Entry) {
         match self.embedder.embed_passage(&entry.embedding_text()) {
             Ok(Some(vector)) => {
-                if let Err(error) = self.db.store_embedding(entry.id, &vector) {
+                if let Err(error) = self.db.store_embedding(entry, &vector) {
                     tracing::warn!(%error, id = entry.id, "storing embedding failed");
                 }
             }
@@ -6830,6 +6840,17 @@ mod tests {
             .await
             .unwrap();
         assert!(found.contains("Pricing idea"), "{found}");
+        for query in ["annual", "unmatchedword"] {
+            let result = lore
+                .recall(
+                    call(&session, json!({"query": query})),
+                    as_agent(Some("chatgpt")),
+                )
+                .await
+                .unwrap();
+            assert!(result.contains("Semantic search is off"), "{result}");
+            assert!(!result.contains("warming up"), "{result}");
+        }
         // Only notes are edited and deleted through the note tools.
         let other = lore
             .db
@@ -8831,7 +8852,14 @@ mod tests {
             )
             .await
             .unwrap();
-        (text.split_whitespace().nth(1).unwrap().to_string(), text)
+        // Built-in agents receive their browser policy before the session line.
+        let session = text
+            .lines()
+            .find_map(|line| line.strip_prefix("Session "))
+            .and_then(|line| line.split_whitespace().next())
+            .expect("hello includes the session id");
+        assert!(session.starts_with("s_"));
+        (session.to_string(), text)
     }
 
     /// A terminal's CLI is a caller of its own: it claims and finishes

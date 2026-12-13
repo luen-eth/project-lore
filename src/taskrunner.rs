@@ -475,50 +475,57 @@ impl TaskRunner {
         }
         {
             let mut state = self.state();
-            if state.passed.len() > PASSED_KEPT {
+            if state.passed.len() >= PASSED_KEPT {
                 state.passed.clear();
             }
         }
-        let db = self.db.clone();
+        // Filter assignments before LIMIT. Walk past transient skips without
+        // offsets: tasks that were claimed or marked skipped leave the set.
         let (idle, max) = (self.settings.idle_minutes, self.settings.max_auto_attempts);
-        // Filtered in SQL (idle, not waiting, under the attempt maximum,
-        // not delegated), so skipped tasks never crowd out eligible ones.
-        let mut tasks = blocking(move || db.eligible_auto_tasks(idle, max, QUEUE_LIMIT)).await?;
-        let builtin = self.hub.agents();
         for agent in ready {
-            let mut index = 0;
-            while index < tasks.len() {
-                let task = &tasks[index].task;
-                let assignee = task.assignee.as_str();
-                if !assignee.is_empty() && assignee != agent.name {
-                    let why = if builtin.iter().any(|name| name == assignee) {
-                        format!("meant for {assignee}")
-                    } else {
-                        format!("meant for {assignee}, not a built-in agent")
-                    };
-                    self.state().passed.insert(task.id, why);
-                    index += 1;
-                    continue;
-                }
-                match self.board_plan(&tasks[index], &agent).await {
-                    Ok(plan) => {
-                        let task = tasks.remove(index).task;
-                        if let Err(error) = self.start_task(&agent, &task, &plan, None).await {
-                            tracing::warn!(error = %format!("{error:#}"), task = task.id, "starting a run failed");
+            let mut cursor = None;
+            'pages: loop {
+                let db = self.db.clone();
+                let name = agent.name.clone();
+                let after = cursor.take();
+                let page = blocking(move || {
+                    db.eligible_page(idle, max, QUEUE_LIMIT, Some(&name), after.as_ref())
+                })
+                .await?;
+                let full = page.len() == QUEUE_LIMIT;
+                for item in page {
+                    if crate::shutdown::is_stopping() {
+                        return Ok(());
+                    }
+                    let task = &item.task;
+                    cursor = Some((task.created_at.clone(), task.id));
+                    match self.board_plan(&item, &agent).await {
+                        Ok(plan) => {
+                            if let Err(error) = self.start_task(&agent, task, &plan, None).await {
+                                tracing::warn!(error = %format!("{error:#}"), task = task.id, "starting a run failed");
+                            }
+                            break 'pages;
                         }
-                        break;
+                        Err(Skip::Note(why)) => {
+                            let note = format!("lore's task runner skipped this task: {why}");
+                            let db = self.db.clone();
+                            let id = task.id;
+                            blocking(move || db.note_task_skip(id, &note)).await?;
+                            let mut state = self.state();
+                            if state.passed.len() < PASSED_KEPT {
+                                state.passed.insert(id, why);
+                            }
+                        }
+                        Err(Skip::Later(why)) => {
+                            let mut state = self.state();
+                            if state.passed.len() < PASSED_KEPT {
+                                state.passed.insert(task.id, why);
+                            }
+                        }
                     }
-                    Err(Skip::Note(why)) => {
-                        let task = tasks.remove(index).task;
-                        let note = format!("lore's task runner skipped this task: {why}");
-                        let db = self.db.clone();
-                        blocking(move || db.note_task_skip(task.id, &note)).await?;
-                        self.state().passed.insert(task.id, why);
-                    }
-                    Err(Skip::Later(why)) => {
-                        self.state().passed.insert(task.id, why);
-                        index += 1;
-                    }
+                }
+                if !full || crate::shutdown::is_stopping() {
+                    break;
                 }
             }
         }
@@ -2025,6 +2032,11 @@ impl TaskRunner {
                         "touched less than {} minutes ago",
                         self.settings.idle_minutes
                     ),
+                )
+            } else if !task.assignee.is_empty() && !self.hub.is_builtin(&task.assignee) {
+                (
+                    "passed",
+                    format!("assigned to external agent {}", task.assignee),
                 )
             } else if let Some(why) = state.passed.get(&task.id) {
                 ("passed", why.clone())

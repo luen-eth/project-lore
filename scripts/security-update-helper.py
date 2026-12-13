@@ -8,6 +8,8 @@ The module is importable for offline fixture tests (python3-apt is loaded lazily
 
 import concurrent.futures
 import fcntl
+import hashlib
+import stat
 import json
 import math
 import os
@@ -48,6 +50,8 @@ def distro():
             key, value = line.split("=", 1)
             fields[key] = value.strip('"\'')
     ident, version = fields.get("ID", ""), fields.get("VERSION_ID", "")
+    if ident in ("rhel", "almalinux", "rocky") and re.fullmatch(r"(?:9|10)(?:\.[0-9]+)?", version):
+        return {"id": ident, "version": version, "ecosystem": ident + ":" + version, "backend": "rpm"}
     codename = fields.get("VERSION_CODENAME", "")
     if ident not in ("ubuntu", "debian") or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", codename):
         raise Refused("unsupported_distribution")
@@ -154,14 +158,26 @@ def cvss3(vector):
         return None
 
 
+def cvss4(vector):
+    """Use the reference-compatible implementation for existing base vectors."""
+    if not isinstance(vector, str) or not vector.startswith("CVSS:4.0/") or len(vector) > 512:
+        return None
+    try:
+        from cvss import CVSS4
+        score = float(CVSS4(vector).scores()[0])
+        return score if math.isfinite(score) and 0 <= score <= 10 else None
+    except Exception:
+        # Missing optional module and malformed vectors require review.
+        return None
+
+
 def severity(record):
     scores = []
     for entry in record.get("severity", []):
-        if entry.get("type") == "CVSS_V3":
-            vector = entry.get("score")
-            score = cvss3(vector)
-            if score is not None:
-                scores.append((score, vector))
+        kind, vector = entry.get("type"), entry.get("score")
+        score = cvss4(vector) if kind == "CVSS_V4" else cvss3(vector) if kind == "CVSS_V3" else None
+        if score is not None:
+            scores.append((score, vector))
     return max(scores, default=(None, None), key=lambda item: item[0] if item[0] is not None else -1)
 
 
@@ -400,11 +416,141 @@ def apply_updates(request, apt, apt_pkg, system):
         os.close(lock)
 
 
+# RPM support consumes a short-lived owner-approved manifest of local
+# packages. No package names, files or release URLs come from an agent.
+RPM_DIR = Path("/etc/lore-maintenance/rpm")
+RPM_FORMAT = "%{NAME} %{ARCH} %{EPOCHNUM}:%{VERSION}-%{RELEASE}"
+
+
+def trusted_rpm_file(path):
+    if path.resolve(strict=True) != path or not stat.S_ISREG(path.stat().st_mode):
+        raise Refused("invalid_rpm_file")
+    for part in [path, *path.parents]:
+        info = part.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise Refused("untrusted_rpm_file")
+    return path
+
+
+def rpm_command(*args, timeout=30):
+    result = subprocess.run(["/usr/bin/rpm", *args], text=True, capture_output=True, timeout=timeout,
+                            env=dict(os.environ, LC_ALL="C"), check=False)
+    if result.returncode != 0:
+        raise Refused("rpm_command_failed")
+    return result.stdout.strip()
+
+
+def rpm_installed(name):
+    values = rpm_command("-q", "--qf", RPM_FORMAT + "\\n", name).splitlines()
+    if len(values) != 1:
+        raise Refused("rpm_requires_one_installed_version")
+    return values[0]
+
+
+def rpm_item(row):
+    name = row["name"]
+    if not NAME.fullmatch(name) or ":" in name or name == "kernel" or name.startswith("kernel-"):
+        raise Refused("rpm_package_requires_review")
+    digest = row["sha256"]
+    if not re.fullmatch("[0-9a-f]{64}", digest):
+        raise Refused("invalid_rpm_digest")
+    path = trusted_rpm_file(RPM_DIR / (digest + ".rpm"))
+    sha = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            sha.update(chunk)
+    if sha.hexdigest() != digest:
+        raise Refused("rpm_file_changed")
+    signatures = rpm_command("-Kv", str(path))
+    if not re.search(r"Signature.*: OK", signatures) or "NOT OK" in signatures or "NOKEY" in signatures:
+        raise Refused("signed_rpm_required")
+    current = rpm_installed(name)
+    candidate = rpm_command("-qp", "--qf", RPM_FORMAT, str(path))
+    if current not in (row["installed"], candidate) or candidate != row["candidate"]:
+        raise Refused("rpm_version_changed")
+    if current.split()[:2] != candidate.split()[:2] or current.split()[0] != name:
+        raise Refused("rpm_identity_changed")
+    if rpm_command("-qp", "--qf", "[%{OBSOLETENAME}\\n]", str(path)):
+        raise Refused("rpm_replacements_require_review")
+    return {"name": name, "version": current, "candidate": candidate, "sha256": digest}
+
+
+def rpm_report(request, system):
+    manifest_path = trusted_rpm_file(RPM_DIR / "approved.json")
+    if manifest_path.stat().st_size > 256 * 1024:
+        raise Refused("rpm_manifest_limit")
+    raw = manifest_path.read_bytes()
+    plan = json.loads(raw)
+    if plan.get("distribution") != system["ecosystem"] or not time.time() < plan["expires_at"] <= time.time() + 7 * 86400:
+        raise Refused("rpm_manifest_expired_or_wrong_host")
+    packages = plan["packages"]
+    if not isinstance(packages, list) or not 1 <= len(packages) <= 128:
+        raise Refused("invalid_rpm_manifest")
+    allowed = check_names(request.get("packages", []), NAME, 128)
+    threshold = request.get("threshold", 8.)
+    if type(threshold) not in (float, int) or not 0 <= threshold <= 10:
+        raise Refused("invalid_threshold")
+    targets, findings, seen = [], [], set()
+    for row in packages:
+        if not ADVISORY.fullmatch(row["advisory"]) or row["name"] in seen:
+            raise Refused("invalid_rpm_approval")
+        seen.add(row["name"])
+        target = rpm_item(row)
+        score, vector = severity(row)
+        state = ("already_current" if target["version"] == target["candidate"]
+                 else "severity_unavailable" if score is None else "below_threshold" if score < threshold
+                 else "eligible" if target["name"] in allowed else "package_or_origin_review")
+        if state == "eligible":
+            targets.append(target)
+        findings.append({"source": row["name"], "advisory": row["advisory"], "cvss": score,
+                         "cvss_vector": vector, "status": state, "fixed_source_version": target["candidate"]})
+    return {"status": "report", "complete": True, "system": system, "observed_at": int(time.time()),
+            "package_count": len(packages), "source": "owner-approved signed RPM bundle",
+            "bundle_id": hashlib.sha256(raw).hexdigest(), "expires_at": plan["expires_at"],
+            "findings": findings, "targets": targets, "services": service_health(request.get("services", []))}
+
+
+def rpm_apply(request, system):
+    if os.geteuid() != 0 or request.get("system") != system:
+        raise Refused("rpm_host_changed")
+    lock = os.open("/run/lock/lore-security-updates.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        report = rpm_report(request, system)
+        if not report["targets"] or report["targets"] != request.get("targets") or report["bundle_id"] != request.get("bundle_id"):
+            raise Refused("rpm_plan_changed")
+        services = report["services"]
+        if not services or not all(services.values()):
+            raise Refused("pre_update_health_failed")
+        paths = [str(RPM_DIR / (item["sha256"] + ".rpm")) for item in report["targets"]]
+        # Check the entire transaction, without dependency fetching, forced
+        # replacement, downgrade flags or an implicit second transaction.
+        rpm_command("-U", "--test", *paths, timeout=120)
+        now = time.time()
+        if not now < request.get("not_after", 0) <= now + 3600 or report["expires_at"] <= now:
+            raise Refused("maintenance_window_expired")
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        rpm_command("-U", *paths, timeout=360)
+        health = service_health(list(services))
+        exact = all(rpm_installed(t["name"]) == t["candidate"] for t in report["targets"])
+        return {"status": "updated" if exact and all(health.values()) else "failed",
+                "services": health, "checks": {"exact_versions": exact, "signed_bundle": True},
+                "reboot_required": Path("/run/reboot-required").exists()}
+    finally:
+        os.close(lock)
+
+
 def main(request):
+    system = distro()
+    if system.get("backend") == "rpm":
+        if request.get("action") == "report":
+            return rpm_report(request, system)
+        if request.get("action") == "apply":
+            return rpm_apply(request, system)
+        raise Refused("unknown_action")
     import apt
     import apt_pkg
     apt_pkg.init()
-    system = distro()
     if request.get("action") == "apply":
         return apply_updates(request, apt, apt_pkg, system)
     if request.get("action") != "report":

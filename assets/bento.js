@@ -896,7 +896,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = LoreUsage;
       if (!seen || time > seen.time) latest.set(project, { project, agent: agent || (seen && seen.agent) || "", time, at });
     };
     if (state.brain) for (const neuron of state.brain.neurons) see(neuron.project, neuron.agent, neuron.created_at);
-    for (const activity of state.feed) see(activity.project, activity.agent, activity.at);
+    for (const activity of state.recentActions.values()) see(activity.project, activity.agent, activity.at);
     for (const session of state.sessions) see(session.project, session.agent, session.last_seen_at);
     return [...latest.values()].sort((a, b) => b.time - a.time).slice(0, 5);
   }

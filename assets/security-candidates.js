@@ -3,7 +3,11 @@
   "use strict";
   const stateNames = { draft: "Draft", analyzing: "Analyzing exact versions with OSV", analysis_failed: "Analysis failed",
     analysis_ready: "Analysis ready for review", review_required: "Coverage incomplete — manual investigation needed",
-    reviewed_manual_rollout: "Reviewed for manual rollout", manual_rollout_recorded: "Manual rollout recorded",
+    deploying: "Updating and checking service health", deployed: "Updated and healthy",
+    rolled_back: "Previous image restored and healthy", rollout_refused: "Rollout refused. Check host configuration.",
+    rollback_failed: "Rollback failed. Inspect the service immediately.",
+    rollout_unknown: "Outcome unknown. Inspect before retrying.",
+    reviewed_manual_rollout: "Reviewed", manual_rollout_recorded: "Manual rollout recorded",
     manual_rollout_attention: "Manual rollout recorded — health checks failed" };
   function comparison(analysis) {
     const current = new Set(analysis.current && analysis.current.advisory_ids || []);
@@ -11,13 +15,20 @@
     return { current: current.size, candidate: candidate.size, removed: [...current].filter(id => !candidate.has(id)), introduced: [...candidate].filter(id => !current.has(id)) };
   }
   function label(state) { return stateNames[state] || "Unknown"; }
-  if (typeof module !== "undefined" && module.exports) module.exports = { comparison, label };
+  function mayRollOut(item, now) {
+    const age = now - item.analysis?.fetched_at;
+    const proof = item.rollout_evidence;
+    return ["docker_image", "dokploy_application"].includes(item.kind) && proof?.source === "signed_images"
+      && Number.isSafeInteger(proof.server_id) && proof.server_id > 0 && item.status === "reviewed_manual_rollout"
+      && item.analysis?.complete === true && age >= 0 && age < 86400;
+  }
+  if (typeof module !== "undefined" && module.exports) module.exports = { comparison, label, mayRollOut };
   if (typeof document === "undefined") return;
   const section = document.getElementById("security-updates");
   if (!section) return;
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = String(text); return n; };
   const details = el("details", "security-candidates"); details.append(el("summary", "", "Image, application and dependency updates"));
-  details.append(el("p", "muted small-text", "Compare current and candidate CycloneDX SBOMs at immutable image digests or commits. Review records do not deploy anything. Image signatures, SBOM-to-digest binding and rollout health are recorded by you and are not machine-verified."));
+  details.append(el("p", "muted small-text", "Compare current and candidate CycloneDX SBOMs at immutable image digests or commits. Upload two inventories for manual review, or generate both from signed images on an enrolled server. Deployment requires separate confirmation after review."));
   const notice = el("p", "small-text"); notice.setAttribute("role", "status"); details.append(notice);
   const form = el("form", "security-policy-form");
   const field = (text, input) => { const l = el("label", "board-field", text); l.append(input); return l; };
@@ -31,6 +42,49 @@
   const candidateSBOM = el("textarea"); candidateSBOM.rows = 5; candidateSBOM.required = true; candidateSBOM.maxLength = 256 * 1024;
   form.append(field("Resource type", kind), field("Resource identifier", resource), field("Current immutable reference", current), field("Candidate immutable reference", candidate), field("Current CycloneDX JSON (300 components maximum)", currentSBOM), field("Candidate CycloneDX JSON", candidateSBOM));
   const actions = el("div", "security-policy-actions"); const save = el("button", "primary small", "Save update candidate"); save.type = "submit"; actions.append(save); form.append(actions); details.append(form);
+  const server = el("select");
+  const collect = el("button", "ghost small", "Generate both SBOMs and save");
+  collect.type = "button";
+  collect.disabled = true;
+  const automatic = el("div", "security-policy-form");
+  automatic.append(field("Enrolled image host", server), collect);
+  details.append(automatic);
+  kind.addEventListener("change", () => { automatic.hidden = kind.value === "dependencies"; });
+  collect.addEventListener("click", async () => {
+    if (!server.value || !resource.reportValidity() || !current.reportValidity() || !candidate.reportValidity()) return;
+    collect.disabled = true;
+    notice.textContent = "Verifying signatures and generating inventories…";
+    try {
+      const created = await send("/admin/api/security-update-candidates/collect", {
+        server_id: Number(server.value), kind: kind.value, resource: resource.value.trim(),
+        current_ref: current.value.trim(), candidate_ref: candidate.value.trim(),
+      });
+      notice.textContent = "Saved signed inventory pair #" + created.id + ". Review before deploying.";
+      await load();
+    } catch (error) { notice.textContent = error.message; }
+    finally { collect.disabled = !server.value; }
+  });
+  async function loadServers() {
+    collect.disabled = true;
+    const response = await api("/admin/api/security-updates");
+    if (!response.ok || !details.open) return;
+    const data = await response.json();
+    const previous = server.value;
+    const choices = (data.servers || []).filter(s => !s.hosts_lore && s.host_key_state === "pinned");
+    server.replaceChildren();
+    for (const host of choices) {
+      const option = el("option", "", host.name + " (#" + host.id + ")");
+      option.value = String(host.id);
+      server.append(option);
+    }
+    if (choices.some(host => String(host.id) === previous)) server.value = previous;
+    if (!choices.length) {
+      const option = el("option", "", "No verified external server available");
+      option.value = "";
+      server.append(option);
+    }
+    collect.disabled = !choices.length || !data.vault_enabled || !data.operations_enabled;
+  }
   const refresh = el("button", "ghost small", "Refresh candidates"); refresh.type = "button"; details.append(refresh);
   const list = el("div", "security-policy-list"); details.append(list); section.append(details);
   let busy = false, running = false;
@@ -52,7 +106,7 @@
       const response = await api("/admin/api/security-update-candidates");
       if (!response.ok) throw new Error("Update candidates could not be loaded.");
       const data = await response.json(); running = false; list.replaceChildren();
-      for (const item of data.candidates) { running ||= item.status === "analyzing"; list.append(card(item)); }
+      for (const item of data.candidates) { running ||= ["analyzing", "deploying"].includes(item.status); list.append(card(item)); }
       if (!data.candidates.length) list.append(el("p", "muted small-text", "No update candidates saved."));
     } catch (error) { notice.textContent = error.message; }
     finally { busy = false; }
@@ -60,6 +114,11 @@
   function card(item) {
     const box = el("section", "security-policy"); box.append(el("h3", "", `${item.resource} · ${label(item.status)}`));
     box.append(el("p", "small-text security-ref", `${item.current_ref} → ${item.candidate_ref}`));
+    if (item.rollout_evidence?.source === "signed_images") {
+      const proof = item.rollout_evidence;
+      box.append(el("p", "small-text", "Signed images on server #" + proof.server_id + " · " +
+        proof.current_count + " → " + proof.candidate_count + " components"));
+    }
     const a = item.analysis;
     if (a && a.error) box.append(el("p", "bad small-text", a.error));
     if (a && a.current) {
@@ -95,11 +154,22 @@
     if (item.status === "analysis_ready") {
       const note = el("textarea"); note.rows = 3; note.maxLength = 2000;
       box.append(field("Review note: advisory changes, provenance checks and rollout plan", note));
-      action("Record review for manual rollout", "review", () => ({ note: note.value }));
+      action("Record review", "review", () => ({ note: note.value }));
     }
     if (item.review_note) box.append(el("p", "small-text", "Review: " + item.review_note));
     if (item.status === "reviewed_manual_rollout") {
-      box.append(el("p", "muted small-text", "Deploy through your existing process, then record the observed immutable reference and health-check evidence here. This form does not execute deployment or verify it remotely."));
+      if (mayRollOut(item, Date.now() / 1000)) {
+        const confirm = input("Paste the full candidate sha256 digest");
+        box.append(field("Confirm deployment to server #" + item.rollout_evidence.server_id +
+          ". Failed health checks trigger a return to the previous image.", confirm));
+        action("Deploy reviewed image and verify health", "rollout",
+          () => ({ confirm_ref: confirm.value.trim() }), () => {
+            if (!mayRollOut(item, Date.now() / 1000) || confirm.value.trim() !== item.candidate_ref) {
+              throw new Error("Review must be current and the digest must match.");
+            }
+          });
+      }
+      box.append(el("p", "muted small-text", "If deployed manually, record the observed version and health result below."));
       const observed = input("Observed image digest or commit after rollout");
       const health = el("textarea"); health.rows = 3; health.maxLength = 2000;
       const healthStatus = el("select"); for (const [value, text] of [["passed", "Health checks passed"], ["failed", "Health checks failed"]]) { const o = el("option", "", text); o.value = value; healthStatus.append(o); }
@@ -113,9 +183,13 @@
     }
     box.append(message); return box;
   }
-  refresh.addEventListener("click", load);
-  details.addEventListener("toggle", () => { if (details.open) load(); });
+  function refreshPanel() {
+    load();
+    if (mayUse()) loadServers().catch(() => { collect.disabled = true; });
+  }
+  refresh.addEventListener("click", refreshPanel);
+  details.addEventListener("toggle", () => { if (details.open) refreshPanel(); });
   setInterval(() => { if (running && details.open && section.open && !document.getElementById("servers").hidden) load(); }, 7000);
   const login = document.getElementById("login");
-  if (login) new MutationObserver(() => { if (!login.hidden) { running = false; list.replaceChildren(); currentSBOM.value = ""; candidateSBOM.value = ""; details.open = false; } }).observe(login, { attributes: true, attributeFilter: ["hidden"] });
+  if (login) new MutationObserver(() => { if (!login.hidden) { running = false; server.replaceChildren(); collect.disabled = true; list.replaceChildren(); currentSBOM.value = ""; candidateSBOM.value = ""; details.open = false; } }).observe(login, { attributes: true, attributeFilter: ["hidden"] });
 })();

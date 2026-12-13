@@ -1,6 +1,4 @@
-//! Owner-reviewed immutable update candidates; never a deployment queue.
-use anyhow::{Result, bail};
-use rusqlite::{OptionalExtension, params};
+//! Owner-reviewed immutable update candidates and versioned rollout state.
 use super::Db;
 use crate::security_candidates::Candidate;
 
@@ -23,7 +21,12 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Candidate> {
 
 impl Db {
     pub fn interrupt_security_candidate_analyses(&self) -> Result<usize> {
-        Ok(self.lock().execute("UPDATE security_update_candidates SET status='analysis_failed', generation=generation+1 WHERE status='analyzing'",[])?)
+        Ok(self.lock().execute(
+            "UPDATE security_update_candidates SET status=CASE status
+            WHEN 'deploying' THEN 'rollout_unknown' ELSE 'analysis_failed' END,
+            generation=generation+1 WHERE status IN ('analyzing','deploying')",
+            [],
+        )?)
     }
     pub fn security_candidates(&self) -> Result<Vec<serde_json::Value>> {
         let conn = self.lock();

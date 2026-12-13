@@ -712,7 +712,7 @@ impl Db {
     /// the owner asked for (manual or not).
     pub fn auto_task(&self, id: i64) -> Result<Option<AutoTask>> {
         Ok(self
-            .auto_tasks_where(0, 1, &format!("AND id = {id}"))?
+            .auto_tasks_where(0, 1, &format!("AND id = {id}"), None, None)?
             .into_iter()
             .next())
     }
@@ -721,7 +721,7 @@ impl Db {
     /// (not updated for `idle_minutes`) and whether the runner already
     /// took or skipped it since it was last re-queued.
     pub fn auto_tasks(&self, idle_minutes: i64, limit: usize) -> Result<Vec<AutoTask>> {
-        self.auto_tasks_where(idle_minutes, limit, "")
+        self.auto_tasks_where(idle_minutes, limit, "", None, None)
     }
 
     /// The tasks the scheduler may take now, oldest first: open,
@@ -729,11 +729,23 @@ impl Db {
     /// attempts, not delegated (a delegated task waits for its own agent)
     /// and not manual (lore never assigns a manual task by itself). Filtered here, before the limit, so skipped tasks never
     /// crowd out eligible ones.
-    pub fn eligible_auto_tasks(
+    #[cfg(test)]
+    fn eligible_auto_tasks(
         &self,
         idle_minutes: i64,
         max_attempts: i64,
         limit: usize,
+    ) -> Result<Vec<AutoTask>> {
+        self.eligible_page(idle_minutes, max_attempts, limit, None, None)
+    }
+
+    pub fn eligible_page(
+        &self,
+        idle_minutes: i64,
+        max_attempts: i64,
+        limit: usize,
+        agent: Option<&str>,
+        after: Option<&(String, i64)>,
     ) -> Result<Vec<AutoTask>> {
         let filter = format!(
             "AND updated_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1)
@@ -742,7 +754,7 @@ impl Db {
              AND COALESCE(manual, 0) = 0",
             max_attempts.max(0)
         );
-        self.auto_tasks_where(idle_minutes, limit, &filter)
+        self.auto_tasks_where(idle_minutes, limit, &filter, agent, after)
     }
 
     fn auto_tasks_where(
@@ -750,18 +762,23 @@ impl Db {
         idle_minutes: i64,
         limit: usize,
         filter: &str,
+        agent: Option<&str>,
+        after: Option<&(String, i64)>,
     ) -> Result<Vec<AutoTask>> {
         let conn = self.lock();
         let sql = format!(
             "SELECT {}, updated_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1),
                     {WAITING_SQL}, auto_attempts, author
              FROM tasks WHERE status = 'open' AND claimed_by = '' {filter}
+               AND (?3 IS NULL OR assignee = '' OR assignee = ?3)
+               AND (?4 IS NULL OR (created_at, id) > (?4, ?5))
              ORDER BY created_at, id LIMIT ?2",
             super::TASK_COLUMNS
         );
         let mut stmt = conn.prepare(&sql)?;
         let offset = format!("-{} minutes", idle_minutes.max(0));
-        let rows = stmt.query_map(params![offset, limit as i64], |row| {
+        let (at, id) = after.map(|(at, id)| (Some(at), *id)).unwrap_or_default();
+        let rows = stmt.query_map(params![offset, limit as i64, agent, at, id], |row| {
             Ok(AutoTask {
                 task: super::Task::from_row(row)?,
                 idle: row.get(20)?,
@@ -1728,6 +1745,33 @@ mod tests {
         assert!(db.builtin_agent("codex").unwrap().is_none());
         // An OAuth agent cannot be re-authorized under a built-in name.
         assert!(db.oauth_agents().unwrap().is_empty());
+    }
+
+    #[test]
+    fn assigned_tasks_do_not_hide_later_pages() {
+        let (db, _) = temp_db("assigned-pages");
+        for i in 0..202 {
+            db.add_task(&super::super::NewTask {
+                project: "shop".into(),
+                title: i.to_string(),
+                created_by: "owner".into(),
+                assignee: if i < 200 {
+                    "busy".into()
+                } else {
+                    String::new()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let page = db.eligible_page(0, 2, 200, Some("free"), None).unwrap();
+        assert_eq!(page.len(), 2);
+        let first = &page[0].task;
+        let cursor = (first.created_at.clone(), first.id);
+        let next = db
+            .eligible_page(0, 2, 1, Some("free"), Some(&cursor))
+            .unwrap();
+        assert_eq!(next[0].task.id, page[1].task.id);
     }
 
     /// E10: the eligible tasks are filtered before the limit, so waiting,

@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{db::{Db, ServerCommand}, events::Events, servers::{self, ServerVault}, ssh::Stdin, vault::VaultKey, whatsapp::WhatsappHub};
 
+const ROLLOUT: &str = include_str!("../scripts/security-rollout.py");
 const HELPER: &str = include_str!("../scripts/security-update-helper.py");
 const READ_COMMAND: &str = "/usr/bin/python3 -c 'import json,sys; request=json.loads(sys.stdin.readline()); exec(sys.stdin.read())'";
 const APPLY_COMMAND: &str = "sudo -n -- /usr/bin/python3 -c 'import json,sys; request=json.loads(sys.stdin.readline()); exec(sys.stdin.read())'";
@@ -115,11 +116,11 @@ impl SecurityUpdates {
     }
 
     pub fn capabilities() -> Value {
-        json!({"distributions":["Ubuntu archive", "Debian"], "default_mode":"report",
-               "source":"Distribution records via OSV; source package and distro-version matching",
-               "requirements":["Pinned SSH host key", "python3 and python3-apt on selected server", "HTTPS access to api.osv.dev", "systemd service checks", "non-interactive sudo for approved updates"],
-               "cvss":"CVSS v3 vectors only; missing/unsupported severity requires manual review",
-               "extensions":{"docker_images":"immutable candidate + SBOM analysis + reviewed manual rollout", "dokploy":"immutable candidate + SBOM analysis + reviewed manual rollout", "application_dependencies":"immutable candidate + SBOM analysis + reviewed manual rollout", "ubuntu_pro_esm":"manual review; not automated"},
+        json!({"distributions":["Ubuntu archive", "Debian", "RHEL / Rocky / AlmaLinux (approved RPM bundles)"], "default_mode":"report",
+               "source":"APT distribution records via OSV or a locally approved RPM manifest",
+               "requirements":["Pinned SSH host key", "Python 3 and systemd", "APT hosts need python3-apt and access to api.osv.dev", "RPM hosts need a local signed bundle", "systemd service checks", "non-interactive sudo for approved updates"],
+               "cvss":"CVSS v3 and v4 (Python cvss 3.6 required for v4). Missing scores require review.",
+               "extensions":{"docker_images":"signed image inventory and owner-authorized rollout with rollback", "dokploy":"signed image inventory and owner-authorized rollout with rollback", "application_dependencies":"immutable candidate + SBOM analysis + reviewed manual rollout", "ubuntu_pro_esm":"manual review; not automated"},
                "inventory_disclosure":"Only source package names, versions and distribution release are queried at api.osv.dev; SSH credentials remain in Lore"})
     }
 
@@ -237,14 +238,45 @@ impl SecurityUpdates {
         }
         let targets = report["targets"].as_array().ok_or("invalid package report")?;
         if targets.is_empty() {
-            let no_patch = report["findings"].as_array().is_some_and(|items| items.iter().any(|f| f["status"] == "no_patch"));
-            report["status"] = json!(if no_patch { "no_patch" } else { "review_required" });
+            if report["system"]["backend"] == "rpm"
+                && report["findings"].as_array().is_some_and(|rows| {
+                    !rows.is_empty() && rows.iter().all(|row| row["status"] == "already_current")
+                })
+            {
+                report["status"] = json!("already_current");
+                return Ok(report);
+            }
+            let no_patch = report["findings"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|f| f["status"] == "no_patch"));
+            report["status"] = json!(if no_patch {
+                "no_patch"
+            } else {
+                "review_required"
+            });
             return Ok(report);
         }
         if targets.len() > 128 { return Err("too many package changes for one maintenance job".into()); }
         let now = crate::db::unix_now();
-        let end = policy.maintenance_end(now).ok_or("maintenance window ended")?.min(now + 900);
-        let result = self.command(policy, actor, true, json!({"action":"apply", "system":report["system"], "targets":targets, "services":policy.services, "not_after":end})).await?;
+        let end = policy
+            .maintenance_end(now)
+            .ok_or("maintenance window ended")?
+            .min(now + 900);
+        if report["system"]["backend"] == "rpm" {
+            let pilot = self
+                .db
+                .security_runs(policy.server_id, 50)
+                .map_err(internal)?
+                .into_iter()
+                .find(|run| Some(run.id) == policy.pilot_run_id);
+            if !pilot.is_some_and(|run| {
+                run.report["bundle_id"].is_string()
+                    && run.report["bundle_id"] == report["bundle_id"]
+            }) {
+                return Err("RPM approval changed. Review the new bundle before applying".into());
+            }
+        }
+        let result = self.command(policy, actor, true, json!({"action":"apply", "bundle_id":report["bundle_id"], "threshold":policy.cvss_threshold, "packages":policy.packages, "system":report["system"], "targets":targets, "services":policy.services, "not_after":end})).await?;
         let success = result["status"] == "updated";
         report["status"] = if success && result["reboot_required"] == true { json!("reboot_required") } else { result["status"].clone() };
         report["update"] = result;
@@ -268,25 +300,144 @@ impl SecurityUpdates {
         Ok(())
     }
 
-    async fn command(&self, policy: &Policy, actor: &str, apply: bool, payload: Value) -> Result<Value, String> {
-        let server = self.db.server(policy.server_id).map_err(internal)?.ok_or("server removed")?;
+    async fn command(
+        &self,
+        policy: &Policy,
+        actor: &str,
+        apply: bool,
+        payload: Value,
+    ) -> Result<Value, String> {
+        self.remote(policy.server_id, actor, apply, payload, None)
+            .await
+    }
+
+    pub async fn image_job(
+        &self,
+        server_id: i64,
+        actor: &str,
+        payload: Value,
+        expected_host: Option<&str>,
+    ) -> Result<Value, String> {
+        let _slot = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "maintenance workers busy")?;
+        let deploy = expected_host.is_some();
+        let server = self
+            .db
+            .server(server_id)
+            .map_err(internal)?
+            .ok_or("server not found")?;
+        let binding = server_binding(&server.info);
+        if expected_host.is_some_and(|expected| expected != binding.as_str()) {
+            return Err("target changed since inventory".into());
+        }
+        if payload["action"] != (if deploy { "deploy" } else { "inventory" }) {
+            return Err("invalid image job".into());
+        }
+        let mut response = self
+            .remote(server_id, actor, deploy, payload, Some(&binding))
+            .await?;
+        if !response.is_object() {
+            return Err("unexpected image response".into());
+        }
+        if !deploy && response["status"] != "inventory" {
+            return Err(helper_error(&response));
+        }
+        response["server_binding"] = json!(binding);
+        Ok(response)
+    }
+
+    async fn remote(
+        &self,
+        server_id: i64,
+        actor: &str,
+        apply: bool,
+        payload: Value,
+        image_binding: Option<&str>,
+    ) -> Result<Value, String> {
+        let server = self
+            .db
+            .server(server_id)
+            .map_err(internal)?
+            .ok_or("server removed")?;
+        if let Some(expected) = image_binding {
+            if !self.db.ops_enabled().map_err(internal)?
+                || server.info.hosts_lore
+                || servers::host_key_refusal(&server.info).is_some()
+                || server_binding(&server.info) != expected
+            {
+                return Err(
+                    "image maintenance requires an enabled, pinned, unchanged external server"
+                        .into(),
+                );
+            }
+            if self.servers.config.max_timeout < Duration::from_secs(600) {
+                return Err("image maintenance needs a 600 second SSH time budget".into());
+            }
+        }
         let key = self.key.as_ref().ok_or("vault disabled")?;
-        let _permits = self.servers.permits(policy.server_id, Some(actor)).await.ok_or("SSH slots busy")?;
-        if self.servers.rate.hit(actor).is_some() { return Err("SSH rate limit reached".into()); }
-        let timeout = self.servers.config.max_timeout.min(Duration::from_secs(600));
+        let _permits = self
+            .servers
+            .permits(server_id, Some(actor))
+            .await
+            .ok_or("SSH slots busy")?;
+        if self.servers.rate.hit(actor).is_some() {
+            return Err("SSH rate limit reached".into());
+        }
+        let timeout = self
+            .servers
+            .config
+            .max_timeout
+            .min(Duration::from_secs(600));
         let cap = self.servers.config.output_cap.min(MAX_REPORT);
         let mut stdin = serde_json::to_vec(&payload).map_err(internal)?;
         stdin.push(b'\n');
-        stdin.extend_from_slice(HELPER.as_bytes());
-        let command = if apply { APPLY_COMMAND } else { READ_COMMAND };
-        let mut row = ServerCommand { server_id: Some(policy.server_id), server_name: server.info.name.clone(),
-            agent: actor.into(), tool: "security_updates".into(), command: if apply { "Lore approved package update".into() } else { "Lore distribution security report".into() },
-            stdin_bytes: stdin.len() as i64, timeout_s: timeout.as_secs() as i64, outcome: "running".into(), ..Default::default() };
+        let helper = if image_binding.is_some() {
+            ROLLOUT
+        } else {
+            HELPER
+        };
+        stdin.extend_from_slice(helper.as_bytes());
+        let command = if apply || image_binding.is_some() {
+            APPLY_COMMAND
+        } else {
+            READ_COMMAND
+        };
+        let title = match (image_binding.is_some(), apply) {
+            (true, true) => "Lore approved image rollout",
+            (true, false) => "Lore signed image inventory",
+            (false, true) => "Lore approved package update",
+            (false, false) => "Lore distribution security report",
+        };
+        let mut row = ServerCommand {
+            server_id: Some(server_id),
+            server_name: server.info.name.clone(),
+            agent: actor.into(),
+            tool: "security_updates".into(),
+            command: title.into(),
+            stdin_bytes: stdin.len() as i64,
+            timeout_s: timeout.as_secs() as i64,
+            outcome: "running".into(),
+            ..Default::default()
+        };
         let command_id = self.db.log_server_command(&row).map_err(internal)?;
-        let outcome = servers::run(&self.db, key, &self.servers, &server, servers::Command {
-            command: command.into(), stdin: Stdin::Bytes(stdin), timeout, output_cap: cap, stdout_sink: None,
-        }).await;
-        let _ = self.db.touch_server_used(policy.server_id, actor);
+        let outcome = servers::run(
+            &self.db,
+            key,
+            &self.servers,
+            &server,
+            servers::Command {
+                command: command.into(),
+                stdin: Stdin::Bytes(stdin),
+                timeout,
+                output_cap: cap,
+                stdout_sink: None,
+            },
+        )
+        .await;
+        let _ = self.db.touch_server_used(server_id, actor);
         let answer = match outcome {
             Ok(outcome) => {
                 row.exit_status = outcome.exit_status.map(i64::from);
@@ -301,7 +452,16 @@ impl SecurityUpdates {
             }
             Err(_) => Err("SSH command failed; check the pinned host key and server connection".into()),
         };
-        row.outcome = if answer.as_ref().is_ok_and(|v| v["status"] != "failed") { "ok".into() } else { "failed".into() };
+        row.outcome = if answer.as_ref().is_ok_and(|v| {
+            !matches!(
+                v["status"].as_str(),
+                None | Some("failed" | "refused" | "rollback_failed" | "rollout_unknown")
+            )
+        }) {
+            "ok".into()
+        } else {
+            "failed".into()
+        };
         row.detail = "Structured maintenance evidence is in the security update run log".into();
         let _ = self.db.finish_server_command(command_id, &row);
         answer

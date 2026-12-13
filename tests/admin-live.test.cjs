@@ -206,3 +206,22 @@ test("a new server build reloads without a redundant pulse", async () => {
   assert.equal(f.context.reloaded, true);
   assert.deepEqual(f.requests, ["/admin/api/session"]);
 });
+
+test("reconnect reconciles activity even at the same brain version", async () => {
+  const f = fixture();
+  const requested = f.context.api;
+  let catchUp;
+  f.context.api = (path, options) => {
+    if (path.endsWith("/pulse")) catchUp = options?.headers?.["X-Lore-Catch-Up"];
+    return requested(path, options);
+  };
+  f.pulse.activity = [{ id: 2 }, { id: 1 }];
+  let received;
+  f.context.reconcileFeed = (rows) => { received = rows; };
+  f.state.source.emit("error");
+  f.state.source.emit("open");
+  await drain();
+  assert.equal(catchUp, "1");
+  assert.deepEqual(received, f.pulse.activity);
+  assert.equal(f.context.refreshed, undefined);
+});

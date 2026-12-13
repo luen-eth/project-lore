@@ -1,6 +1,6 @@
 //! Tracked update candidates for images, Dokploy applications and application
-//! dependencies. Analysis and review are real; rollout remains explicitly
-//! manual until an adapter can verify provenance and health itself.
+//! dependencies. Only catalogued, signed image transitions are eligible
+//! for automated rollout after separate owner review and authorization.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -210,8 +210,12 @@ async fn analyze_inventory(http: &reqwest::Client, inventory: &Inventory) -> Res
 }
 
 pub async fn analyze(candidate: &Candidate) -> Result<Value, String> {
-    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20)).build().map_err(|_| "could not create advisory client")?;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| "could not create advisory client")?;
+    let generated = candidate.rollout_evidence["source"] == "signed_images";
     let work = async {
         let current = analyze_inventory(&http, &candidate.current).await?;
         let target = analyze_inventory(&http, &candidate.candidate).await?;
@@ -219,8 +223,10 @@ pub async fn analyze(candidate: &Candidate) -> Result<Value, String> {
             "current_ref":candidate.current_ref,"candidate_ref":candidate.candidate_ref,
             "complete":current["complete"] == true && target["complete"] == true,
             "current":current,"candidate":target,
-            "provenance":"Owner-supplied SBOM; digest binding and signatures are not machine-verified",
-            "rollout":"manual; review does not deploy, build or claim verified image provenance"}))
+            "provenance": if generated { "Syft inventories from signed images on the enrolled host" }
+                            else { "Owner-supplied inventory" },
+            "rollout": if generated { "Separate owner authorization required" } else { "Manual rollout only" }}),
+        )
     };
     tokio::time::timeout(Duration::from_secs(120), work).await.map_err(|_| "analysis timed out")?
 }

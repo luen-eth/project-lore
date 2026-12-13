@@ -128,6 +128,7 @@ pub(super) async fn add_note(
             dirty: false,
             session_id: None,
         })?;
+        state.embedder.wake();
         note_activity(
             &state,
             "log",
@@ -169,6 +170,7 @@ pub(super) async fn edit_note(
         }
         let entry = state.db.amend(id, &patch)?;
         if let Some(entry) = &entry {
+            state.embedder.wake();
             note_activity(
                 &state,
                 "amend",
@@ -198,35 +200,30 @@ pub(super) struct TodosQuery {
     project: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    page: usize,
 }
 
 /// `GET /admin/api/todos`: the to-do list across every project (or one):
 /// board tasks by status (`open`: open and claimed, the default; `done`;
-/// `all`) and, unless `done`, the note-style to-dos.
+/// all or manual). Open and all include pending note-style to-dos.
 pub(super) async fn list_todos(
     State(admin): State<Arc<Admin>>,
     Query(query): Query<TodosQuery>,
 ) -> Response {
     let project = super::resolved_project(&admin.db, query.project);
     let status = filter(query.status).unwrap_or_else(|| "open".into());
-    let statuses: &'static [&'static str] = match status.as_str() {
-        "done" => &["done"],
-        "all" => &[],
-        _ => &["open", "claimed"],
-    };
     let state = admin.clone();
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
-        let tasks = state.db.tasks(project.as_deref(), statuses, 200)?;
-        let entries = if status == "done" {
-            Vec::new()
-        } else {
-            state.db.recent(project.as_deref(), Some("todo"), 200)?
-        };
+        const PAGE: usize = 200;
+        let offset = query.page.min(1_000_000) * PAGE;
+        let (tasks, entries, total) = state.db.todo_page(project.as_deref(), &status, PAGE, offset)?;
+        let more = offset + PAGE < total;
         let projects = state.db.projects()?.into_iter().map(|p| p.project).collect::<Vec<_>>();
         let task_notes = state
             .db
             .task_notes(&tasks.iter().map(|task| task.id).collect::<Vec<_>>())?;
-        Ok(json!({ "tasks": tasks, "task_notes": task_notes, "entries": entries, "projects": projects, "general": GENERAL_PROJECT }))
+        Ok(json!({ "tasks": tasks, "total": total, "more": more, "task_notes": task_notes, "entries": entries, "projects": projects, "general": GENERAL_PROJECT }))
     })
     .await;
     respond(result)
@@ -250,7 +247,7 @@ pub(super) async fn todo_from_entry(
         if entry.kind != "todo" {
             anyhow::bail!("entry #{id} is not a note-style to-do");
         }
-        if let Some(task) = crate::db::moved_to_board(&entry.body) {
+        if let Some(task) = entry.todo_task_id {
             anyhow::bail!("entry #{id} was already moved to the board as task #{task}");
         }
         if entry.body.chars().count() > crate::db::BODY_MAX_CHARS {
@@ -263,29 +260,22 @@ pub(super) async fn todo_from_entry(
         if title.trim().is_empty() {
             title = format!("To-do #{id}");
         }
-        let task = state.db.add_task(&NewTask {
-            project: entry.project.clone(),
-            title,
-            body: entry.body.clone(),
-            assignee: String::new(),
-            created_by: ADMIN_ACTOR.into(),
-            session_id: None,
-            targets: crate::db::TaskTargets::default(),
-            manual: false,
-            manual_by: String::new(),
-        })?;
-        state.db.set_task_author(task.id, &page_author(&me))?;
-        state.db.amend(
-            id,
-            &Patch {
-                body: Some(format!(
-                    "{}\n\n{}",
-                    entry.body.trim_end(),
-                    crate::db::moved_to_board_line(task.id)
-                )),
-                ..Default::default()
+        let task = state.db.add_authored_task(
+            &NewTask {
+                project: entry.project.clone(),
+                title,
+                body: entry.body.clone(),
+                assignee: String::new(),
+                created_by: ADMIN_ACTOR.into(),
+                session_id: None,
+                targets: crate::db::TaskTargets::default(),
+                manual: false,
+                manual_by: String::new(),
             },
+            &page_author(&me),
+            Some(&entry),
         )?;
+        state.embedder.wake();
         note_activity(
             &state,
             "task_add",
