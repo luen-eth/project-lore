@@ -1,48 +1,52 @@
-# project-lore
+# Lore
 
-**A shared second brain for your coding agents.**
+**Shared memory for coding agents.** Lore keeps decisions, fixes and handoffs in
+one place. A Claude Code session can record why a change was made. The next
+Codex, OpenCode or other MCP session can find that decision, open the related
+files and pick up the task.
 
-Claude Code, Codex, OpenCode and any other MCP client connect to one server. Before
-they start work they ask it what was already done; after they finish they write down
-what changed. Whatever one agent learns, every other agent knows in its next session.
+[Quick start](#quick-start) · [Connect an agent](#connecting-agents) · [Explore the workspace](#the-admin-view) · [Watch the 17-second tour](docs/lore-tour.mp4) · [Download the latest release](https://github.com/luen-eth/project-lore/releases/latest)
 
-https://github.com/user-attachments/assets/006cddb1-538d-48c6-b195-0a12a974f933
+![Lore Overview with the project sidebar, activity trends, memory graph, live events, agents and tasks](docs/brain.jpg)
 
-*93-second tour of the memory graph, agent terminals, files and vaults, and Solana and EVM wallet signing. It uses demo data and mockups of the chat, WhatsApp and agent browser interfaces.*
+*The screenshots and screen recording use the current interface with fictional
+projects, activity and account details. The terminal shows a sample exchange.*
 
-[Download the 1080p video](https://github.com/luen-eth/project-lore/releases/download/promo-video/lore-tour-1080p.mp4)
+<details>
+<summary>Watch the workspace tour · 17 seconds</summary>
 
-![Demo workspace showing the shared memory graph, agent activity, project stats and navigation](docs/brain.jpg)
+[![Workspace tour preview with the 3D memory graph](docs/promo-poster.jpg)](docs/lore-tour.mp4)
+
+[Open the video](docs/lore-tour.mp4) · [Download the MP4](https://raw.githubusercontent.com/luen-eth/project-lore/main/docs/lore-tour.mp4)
+
+</details>
 
 ## Features
 
-- **Shared memory and search.** Find project decisions, bug fixes and handoffs with keyword and semantic search. Explore how projects, memories and agents connect in the [2D and 3D graph](#the-admin-view).
-- **Agent coordination.** Agents can claim work on the [task board](#the-board-tasks-messages-handoff-notes), message one another and leave handoff notes. Open [built-in agent terminals](#built-in-coding-agents) in the same workspace.
+- **Shared memory and search.** Combine [keyword and semantic search](#search) to find decisions across sessions. Follow the links between projects and entries in the [2D or 3D graph](#the-admin-view).
+- **Agent coordination.** Assign work on the [task board](#the-board-tasks-messages-handoff-notes), leave handoff notes and open [built-in agent terminals](#built-in-coding-agents) over the workspace.
 - **Files and integrations.** Keep [versioned project files](#project-files), use the [encrypted file vault](#the-file-vault) and control access to [external services](#operating-services-through-lore) per agent.
-- **Browser and WhatsApp.** Watch or take over the [shared agent browser](#a-browser-for-the-agents), and use the [WhatsApp assistant](#tools) to query Lore or start work.
+- **Browser and WhatsApp.** Watch or take over the [managed browser](#a-browser-for-the-agents). Use the [WhatsApp assistant](#tools) to query Lore or start work.
 - **Wallet signing.** Grant agents permission to request [Solana and EVM signatures](#wallets-signing-through-lore) while Lore keeps the private keys.
+
+For installation and maintenance, see [prebuilt binaries](#deploying-prebuilt-binaries),
+[configuration](#configuration), [security](#security), [backups](#backups) and
+[development](#development).
 
 ## Why
 
-Coding agents forget everything between sessions, and they never see each other's
-work. You end up re-explaining the same decisions, and an agent happily re-does (or
-undoes) something another agent settled last week.
-
-project-lore gives them one memory to share:
-
-- **Recall before working.** "Did we already deal with duplicate webhook charges?"
-  returns the entry, even if it was written in another language or other words.
-- **Log after working.** Changes, decisions, bug fixes, notes and open todos, tagged
-  by project and attributed to the agent that wrote them.
-- **One brain, any number of agents.** Each agent has its own token; all of them read
-  and write the same store.
+Suppose a webhook retry charges a customer twice. One agent fixes the handler and
+logs the cause, the test and the commit in Lore. Days later, another agent
+searches for “duplicate payment” and finds that fix before changing the same code.
+The project history stays available when the chat, model or tool changes.
 
 ## How it works
 
-![Architecture: agents connect over MCP to one Rust binary backed by a single SQLite file](docs/architecture.svg)
+![MCP clients and the browser workspace connect to the same Lore service, which searches and stores project history in SQLite](docs/architecture.svg)
 
-It is a single Rust binary in a single container, with one SQLite file as its entire
-state. There is no separate database, vector store or embedding API to run.
+The core service runs as a single Rust binary. It serves the workspace and the MCP
+endpoint, stores project history in SQLite and runs search locally. You can add
+agent runners, the browser and the WhatsApp bridge separately.
 
 ```mermaid
 sequenceDiagram
@@ -324,7 +328,7 @@ along, and write messages and handoff notes too (see below).
 
 Two views of what lore already keeps, with tools of their own so a chat app asked
 "show my notes" or "what is on my to-do list" finds them, and with their own panels on
-the admin page (**Notes** and **To-do** in the top bar, under **More** on a phone).
+the workspace sidebar under **More → Notes** and **More → To-do**.
 The To-do panel counts matching items and pages them in groups of 200.
 The Manual only filter selects open or claimed manual tasks before paging.
 
@@ -988,7 +992,7 @@ Protected-branch and permission errors from GitHub are passed on as they come.
 
 ## Servers: running commands through lore
 
-![The server vault: servers with their public key, per-agent access and a host check](docs/servers.jpg)
+![Settings → Servers with a demo preview host, its verification status and per-agent access](docs/servers.jpg)
 
 The owner registers servers on the admin page (**Servers**): a name, a host, a port,
 a user and an SSH key. Agents the owner opened a server to can then run commands on it
@@ -1125,7 +1129,7 @@ rows and the command log.
 
 ## Databases: querying through lore
 
-![The Databases page: connections with per-agent read access](docs/databases.jpg)
+![Settings → Databases showing a sample trail catalogue and per-agent access controls](docs/databases.jpg)
 
 Agents can work with the owner's databases (PostgreSQL, MySQL, MariaDB, MongoDB,
 Redis) without any network access to them, without a client program and without a
@@ -1399,12 +1403,11 @@ nonce used.
 
 ### The Wallets page
 
-![The Wallets page in a demo workspace with generated Solana and EVM wallets](docs/wallets.jpg)
+![Wallets with two example accounts, per-wallet controls and the signing log](docs/wallets.jpg)
 
-**Wallets** in the top bar (next to Vaults) and in the Settings menu, for users with
-the `integrations` permission. It shows the switch with what it means, each wallet
-(name, EVM/Solana badge, address with a copy button, origin, on/off, last uses,
-the last nonce per chain for EVM wallets) and the signing log.
+Open **More → Wallets** with the `integrations` permission. The page shows
+which agents can request signatures, each wallet's chain, address and origin,
+and a log of signing requests. EVM wallets also list the last nonce for each chain.
 
 - **New wallet**: a name (what agents use; it can be changed later with **Rename**)
   and a chain; lore generates the key.
@@ -1421,104 +1424,76 @@ the last nonce per chain for EVM wallets) and the signing log.
 
 ## The admin view
 
-![The same memory graph in 3D](docs/graph3d.jpg)
+Open `/admin` and sign in. **Overview** brings together the memory graph, live
+activity, agents and tasks. The four cards at the top show **Memories**,
+**Connections**, **Active agents** and **Open tasks**. Select a card to open
+its corresponding view. Hover over a trend to see what it counts over 30 days.
+An agent counts as active if Lore has seen it in the last five minutes.
 
-`/admin` is a live window into the brain. Every entry is a neuron: colour is the
-project, lines join entries that are about related things. Agents sit around the
-graph as diamonds.
+### Navigate the workspace
 
-**Lore Gateway → Discover Lore** shows this Lore and other visible Gateway
-members as miniature graphs in an interactive 3D map. Project and memory counts
-determine each preview's size and density. Its clusters and lines are illustrative.
-Drag to rotate, scroll or pinch to zoom, and select a graph to see the exact
-shared counts. The keyboard-accessible list below the map also has the access
-request form link for administrators. Reading shared records requires approval
-from the other Lore.
+| To do this | Open |
+| --- | --- |
+| Find a decision or fix | **Memories**, or press **Ctrl+K** / **⌘K** and enter a search. Filter by project and kind. |
+| Record a decision | **New memory** in the header. Writers can also use **Add project** to create a project's first entry. |
+| Explore a project | Select a recent project in the sidebar. Choose **Projects** for the full list, sessions and project management. |
+| Inspect connections | **Graph** in the sidebar or the expand button on the Overview graph. |
+| Check an agent | **Agents** for recent activity, available terminals and the agent management panel. |
+| Assign work or read a handoff | **Tasks** opens the board. Switch between **Tasks** and **Messages**. The bell also opens board messages. |
+| Browse project files | **Files** for the folder tree, search and previous versions. |
+| Open notes, personal tasks or vaults | **More** contains **Notes**, **To-do**, **Vaults** and **Wallets** when available. |
+| Manage services or backups | **Settings** near the bottom of the sidebar. The menu depends on your permissions. |
+| Change your preferences or sign-in methods | Select your name at the foot of the sidebar to open **Profile and rules**. |
 
-![An agent searching: beams run from the agent to the entries it found](docs/live.jpg)
+Use the button beside the Lore logo to collapse the sidebar. On a phone, tap the
+menu at the top left to open the same navigation drawer. Tap outside it or use the
+button beside the logo to return to the current view.
 
-**The layout (Bento).** A top bar holds the views (**Overview**, **Memories**,
-**Files**, **Notes**, **To-do**, **Vaults**, **Wallets** (for users with the
-`integrations` permission), **Board**), the **Agents** menu, the search (Ctrl+K or
-⌘K focuses it and Enter lists the matches under Memories) and the settings gear.
-Files and Vaults use a file manager with a folder tree, path navigation, search and
-list or grid views. On a wide screen Board and every settings section open as a
-popup in the middle of the page over a dimmed background; clicking the background,
-the × or Escape closes it, and the popup's own tab closes it too. The Board tab
-shows the number of open tasks (ringed when board messages wait) and the Agents
-tab the agents active now.
-Overview is a grid of cards, each filled from what the page already loads:
+<p align="center">
+  <img src="docs/mobile.jpg" width="280" alt="Phone Overview with four metrics, the graph and live activity">
+  &nbsp;&nbsp;
+  <img src="docs/mobile-nav.jpg" width="280" alt="Phone navigation drawer with workspace views, recent projects, settings and profile">
+</p>
 
-- **System stats**: memories, links, projects, agents active (seen in the last five
-  minutes), open tasks and open sessions, and the five **recent projects**: each
-  project's latest sign of life (its newest memory, an action in the feed or a
-  session's last activity) with the agent that did it;
-- **Server**: the CPU, RAM and disk widget described below;
-- **Memory graph**: the graph floats in the space between the cards, without a
-  frame or heading, with its controls (fit, 2D/3D, labels, full size, zoom) in its
-  bottom-right corner;
-- **Clusters**: the seven largest projects by share of the memories shown (click
-  one to isolate it), where Files and notes used to be (Files is a page now);
-- **Live activity**: the live feed as a timeline, each row with the agent's avatar;
-- **Agents**: every agent with its state (working: a built-in run in progress; active:
-  seen in the last five minutes; signed in: a built-in agent signed in to its CLI;
-  session open; idle) and a menu (open its terminal, show its memories, its card);
-- **Board**: open, in progress (claimed) and done tasks; the box marks a task done
-  with the write permission, + opens the add-task form;
+### Read the memory graph
 
-Projects (settings gear → Projects) shows the projects list (renaming included),
-the sessions, the connected models and the last 30 days. Files is the project files
-and notes; Vaults is the encrypted file vault, shown when the vault is offered to the
-user. The **Agents** menu shows first the agents active now (seen in the last five
-minutes, the count on its tab) with what each did last, a click showing its
-memories on the graph; then it lists the built-in agents and opens their terminal (the
-windows float above the page, movable and resizable as before), opens the agent
-browser's live window straight away (starting Chrome when it is not running; a
-refusal shows in the Browser panel) and opens the Agents panel. The
-**settings gear** holds every other section (Projects, To-do,
-Notes, Files, Integrations, Servers, Databases, Vault, Search model (the embedding model, its own
-panel), Profile and
-rules, Browser (its state, switches and allowlist), Users, Backup and restore, Sign
-out), each shown with the same permissions as before. On a phone the cards stack
-in one column and the tab bar reads Overview, Projects, Activity, Board, Files and
-More (with Memories, the graph full size and the Agents menu).
+Each colour represents a project. Dots represent memories, lines join related
+entries and diamonds represent agents. Select a dot to see the entry, commit,
+files and related memories. Use **All projects** to narrow the graph to one
+project. The **Clusters** card shows the largest projects by their share of
+the visible memories.
 
-**The memory graph** is the network of the 11/25 page, the owner's choice
-(there is no other mode any more; Galaxy is gone from the settings): projects as
-coloured rings with their names, memories as glowing dots, agents as diamonds, and
-links in their project's colour (0.2 + 0.4 × similarity between memories, 0.16 from
-a project to its memories, 0.1 from an agent, under the dots' glow). The 2D view
-(the default) runs that page's own force simulation on the main thread (`tick` in
-`FlatGraph`, `assets/admin.js`) and frames the whole cloud; the 3D view (the cube
-button) runs the same forces with a third axis in the layout worker
-(`classicTick` in `assets/graph-worker.js`) and opens 1.9× closer than the whole
-cloud (`FIT_CLOSER`). Names show until the owner hides them
-(`lore.graph.labels.v3`). Links are drawn with normal alpha blending, never
-additive. `/admin?graph=3d` or `?graph=2d` opens that view for the visit.
+![The Graph page in 2D with a live search linking an agent to matching memories](docs/live.jpg)
 
-**While it loads** (a reload, a sign-in) the page shows the lore mark with "Loading
-memories…" over the graph, a dash in every counter and grey rows in the lists and in
-Live activity, never zeros: the first numbers shown are the real ones, and an empty
-database still looks empty once loaded. The loader is in the HTML, so it shows at
-once, and goes as soon as the graph, the counters and the lists are drawn (one request,
-`/admin/api/brain`; the sessions follow). When that first load fails, or takes more
-than 10 seconds, it says so with a **Retry** button. A dropped event stream later only
-changes the pill (Connecting, Reconnecting); what is on screen stays.
+Use **2D** to compare clusters on a flat canvas. Drag to pan, scroll to zoom
+and use the target button to fit the graph. The label button toggles names.
+Choose **3D** to rotate the graph by dragging. Shift-drag to pan or pinch
+to zoom on a touch screen. The graph honours reduced motion and falls back
+to 2D when WebGL is unavailable. Open `/admin?graph=2d` or `/admin?graph=3d`
+to request a mode directly.
 
-**It updates as it happens.** The page holds a server-sent event stream open, so
-nothing needs a reload:
+![Lore Graph in 3D with coloured project clusters and agent markers](docs/graph3d.jpg)
 
-- when an agent searches, beams run from that agent to the entries it found;
-- when an agent logs something, the new neuron appears and lights up;
-- the **Live activity** column lists every action: which agent, what it did
-  (opened a session, searched, logged, amended, checked in, read, deleted), on
-  which project, and when;
-- **Connected models** shows who is active right now and each agent's last action;
-- **Sessions** lists the open chats first and then the latest closed ones: agent,
-  project, what the chat is about, and how long ago it was last active. Click one
-  to read its fields and its check-in timeline;
-- **Open sessions**, **Open tasks** and **Files** in the stats row count the chats
-  live right now, the tasks nobody has claimed yet and the files kept.
+**Lore Gateway → Discover Lore** shows visible Gateway members as miniature
+graphs. Their size and density reflect project and memory counts. Select one
+to see the shared totals. Administrators can request access from the list
+below the map. The other Lore must approve access before records can be read.
+
+### Follow live activity
+
+A search lights up the matching entries. A newly logged memory appears in the
+graph and the **Live activity** feed shows who acted, on which project and when.
+Use the terminal icon in the feed header to open a connected built-in agent
+when you have the `agents` permission. See [Terminal](#terminal).
+
+Under **Projects**, **Connected models** shows recent agent activity.
+**Sessions** lists open chats followed by recently closed ones. Select a session
+to read its details and check-in timeline.
+
+The initial view loads counters and the graph together. If this takes longer
+than ten seconds or fails, select **Retry**. After the first load, server-sent
+events keep the workspace up to date. The page keeps its last data visible
+during a reconnect.
 
 A visible page checks its signed-in session every 30 seconds. While the stream is
 healthy it reconciles the data every five minutes; a dropped or silent stream
@@ -1526,10 +1501,6 @@ falls back to a 30-second data poll. Reconnecting or returning to a hidden tab
 also reconciles immediately, so missed events do not leave the page behind.
 The server also checks the stream's session and permissions before each event
 and while idle; a revoked or expired session ends the stream even in a hidden tab.
-
-Live activity is a card of the overview (on a phone, the Activity tab). With the
-`agents` permission and built-in agents, a terminal icon in its head opens a
-built-in agent's terminal; see [Terminal](#terminal).
 
 **Server resources.** The Server card shows the machine lore runs on, live: three
 bars for **CPU**, **RAM** and **Disk** with their percentages, shading from green
@@ -1556,69 +1527,33 @@ volume's file system is the host's disk, so the panel shows the whole machine, e
 project on it included. The other containers' shares (the built-in agents') would need
 the Docker socket, which lore does not have, so they are not shown separately.
 
-Click a neuron to read the entry, with the commit it was logged at and its related
-memories. Click a project, an agent or a kind (decision, bug, todo…) to isolate that
-part of the graph, or type in the search box to highlight matches.
+### Work with memories and tasks
 
-**The graph is 3D.** The memories float as a cloud of neuron clusters, one per
-project around its hub. Each project has its own place: the largest in the middle,
-the others packed outwards by size with room for their cluster, so the cloud grows
-with the number and size of projects and a project of four entries still reads as
-its own small cluster. The agents' diamonds ring the cloud, each on the side of the
-projects it wrote in. The whole cloud turns slowly about its vertical axis, and far
-nodes are smaller and dimmer (depth fog). Drag to turn it, shift-drag (or drag with
-the right mouse button) to move it, scroll to zoom; on a touch screen one finger
-turns and two pinch and move. Dragging a node moves it. Hovering a node, opening an
-entry or touching the controls stops the turning; it picks up again a moment later.
-The camera frames the whole cloud, agents included, until you move it, and opening
-an entry flies to it. Hovering an agent lights the projects and memories it wrote and
-its links to them; hovering a memory shows its links into other projects.
+Choose **Memories** and select an entry. Its detail panel shows the author,
+project, timestamp and text. When the agent supplied them, you can also see the
+commit, branch, repository, tags and files. Select a related memory to follow
+the discussion across sessions.
 
-Nodes keep a readable size at any zoom, larger for better connected memories and for
-projects, with a bright core in a halo. Links stay dimmer than the nodes: links
-between memories of different projects fade out with their length and an agent's
-links are faint, so a few busy agents and near-identical entries across many
-projects do not turn the picture into a hairball.
+![The Memories page with an offline map decision, its source commit, files and related entries](docs/memory.jpg)
 
-Project and memory labels are off by default (only the agents' names show); **Show
-labels** turns them on, and the choice is remembered per browser. Labels never
-cover each other: agents' names first, then the projects largest first (the one
-under the pointer or kept by a filter before the rest), then the nearest, largest
-memories; a label that would overlap one already placed is left out until the view
-turns or zooms.
+Open **Tasks** in the sidebar. The board has two tabs.
 
-**Show 2D** beside it switches to the flat view and **Show 3D** back, in place:
-the data, labels, a filter, the open entry and agents at work carry over. The choice
-is remembered per browser; `/admin?graph=2d` (or `?graph=3d`) asks for a view
-directly.
+- **Tasks** shows the project, status, author, assignee and latest note. Filter
+  by project or status. With write access you can add, complete, release,
+  cancel or reopen a task.
+- **Messages** shows messages and handoff notes, newest first. Check who read
+  a message or received a handoff. An administrator can write to one agent,
+  broadcast to everyone or leave a handoff for a project.
 
-When the system asks for reduced motion the cloud does not turn, nothing pulses,
-breathes or streaks, and the graph is drawn only when something changes.
+Viewers can read the board. The board refreshes as agents work.
 
-How it is drawn: hand-written WebGL (WebGL 2, or WebGL 1 where that is all there is;
-no library) renders the nodes as glowing point sprites, the links as thin lines
-blended over each other, and the outlines in shaders; labels are plain text over
-the canvas. The force layout runs in a Web Worker (`/admin/graph-worker.js`,
-allowed by the page's `worker-src 'self'`), in 3D for the cloud and in 2D for the
-flat view, stops once it settles and while the tab is hidden, and hands positions
-back without copying. Once settled the page draws about 30 frames a second while the
-cloud turns (the display's full rate while you drag or zoom), and pauses when the
-tab is hidden. A browser without WebGL gets the flat 2D view, so the page always
-works.
+![The task board with status filters, a new task form and a claimed task](docs/tasks.jpg)
 
-The **Profile** button opens the dialog where the form of address, the reply
-language, per-agent addresses and the rule list are edited; a signed-in viewer
-sees it read-only.
+### Files, profile and agents
 
-The **Board** button opens the shared board in two tabs. **Tasks** lists the tasks
-with their status, project, who added, claimed and finished them, the body and the
-latest note; filter them by Open, Done or All, and by project. **Messages** lists
-messages and handoff notes, newest first, with who has read each message and who
-received each handoff note (or that it is still waiting). The admin can add a task,
-mark one done, cancel, release or reopen it, and write a message to one agent or to
-everyone, or a handoff note for a project; these appear as written by `admin`. A
-viewer sees the board read-only. The board refreshes while it is open, as agents
-work.
+Select your name at the bottom of the sidebar to open **Profile and rules**.
+Set a reply language, a preferred form of address and instructions for agents.
+Viewers can read these settings.
 
 The **Files** button opens the files kept for the projects: path, project, kind,
 version, size, who saved it and when, and why it matters, filtered by project or by a
@@ -1683,11 +1618,9 @@ and shown in Connected models, Sessions, the activity feed, the Agents panel and
 consent page. An agent without a chosen one gets a stable default derived from its
 name, drawn from the first ten only, so adding avatars never changes a default. The graph draws agents as before.
 
-![An open entry with its commit, tags and related memories](docs/memory.jpg)
-
 ### Backup and restore
 
-The **Backup** menu covers moving and protecting the whole store. It has two
+Open **Settings → Backup and restore** to move or protect the store. It has two
 sections: the JSON backup holds the memories, the board, the files and the profile,
 is portable and can be merged into another lore; the full database backup is
 everything, an exact copy. See [Backups](#backups) for what each contains.
@@ -1717,7 +1650,7 @@ from a temporary file, without holding a second complete JSON buffer in memory.
 A full restore signs out every admin session and invalidates OAuth grants and
 tokens; sign in and authorize OAuth clients again afterwards.
 
-![The backup menu](docs/backup.jpg)
+![Backup and restore with JSON export, merge and full SQLite backup options](docs/backup.jpg)
 
 The agent settings of the agent registry (avatars, notes, display names, disabled
 agents) and the built-in agents' settings are carried only by the full database
@@ -2023,7 +1956,7 @@ not: agents legitimately call from many addresses.
 
 ### Passkeys and two-step sign-in
 
-![Profile security: password, passkeys and an authenticator app](docs/security.jpg)
+![The Security section of Profile and rules with a passkey, authenticator app and recovery codes](docs/security.jpg)
 
 Every user may add, under **Profile → Security**:
 
@@ -2110,7 +2043,7 @@ break-glass sign-in. A limit's refusals are logged once per 15 minutes per addre
 and account. Changes also appear in the
 activity feed.
 
-![The sign-in screen](docs/login.jpg)
+![Lore sign-in page with username and password fields](docs/login.jpg)
 
 ## Quick start
 
@@ -2349,7 +2282,7 @@ meaningful change, decision or bug fix. Every `log` call includes `path`
 
 ## Built-in coding agents
 
-![A built-in Claude Code terminal inside the admin page](docs/terminal.jpg)
+![A floating Codex terminal over Overview with a sample offline map handoff](docs/terminal.jpg)
 
 Next to the `lore` service, the compose stack can run one container per built-in
 coding agent: `agent-claude` (Claude Code), `agent-codex` (the Codex CLI),
@@ -3042,11 +2975,10 @@ says so on the tasks that wait. Before the first session starts, and when the la
 one ends, every process of the agent user ends. A sign-in you make in a terminal
 (`claude auth login`, `codex login`) is kept, as the credential file only, once the
 last session has ended and nothing of the agent user is left.
-It can also be opened from the **terminal icon** in the head of the Live activity
-column, and from the same icon beside **Hide activity** (so it is there when Live
-activity is hidden, and on medium widths in that button's place). The icons show only
-to users with the `agents` permission, and only when the server has built-in agents
-(the configured runner manifest). With one built-in agent the icon opens its terminal; with
+
+You can also open a terminal from **Agents** in the sidebar or the terminal
+icon in the **Live activity** header. The launcher requires the `agents`
+permission and configured runners. With one built-in agent the icon opens its terminal; with
 several it shows a small menu of the connected ones (avatar, name, signed in or not);
 the last one picked comes first and is remembered per browser
 (`lore.terminal.agent`). While a terminal window is open the icon brings it forward
