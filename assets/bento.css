@@ -633,7 +633,7 @@ body { background: var(--bg); }
   position: fixed; inset: var(--top) 0 0 var(--rail); z-index: 1; overflow-y: auto;
   display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); align-content: start; gap: var(--gap); grid-auto-rows: max-content;
   padding: 0 var(--pad) 24px; scrollbar-width: thin; scrollbar-color: #ffffff20 transparent;
-  --stage: clamp(400px, 50.5dvh, 700px); --inset: clamp(15px, 1.4vw, 25px);
+  --stage: clamp(400px, 50.5dvh, 700px); --secondary-card: 224px; --inset: clamp(15px, 1.4vw, 25px);
 }
 .card {
   min-width: 0; border: 1px solid var(--card-edge); border-radius: var(--radius); background: var(--card);
@@ -748,11 +748,23 @@ body { background: var(--bg); }
 #card-board .table-head span:last-child, .unassigned { text-align: center; }
 #task-list [data-task-id]:focus { outline: 1px solid var(--accent); }
 #graph-counts, .secondary-stats { color: var(--muted); font-size: 12px; }
-.secondary-stats { display: flex; gap: 15px; margin-bottom: 10px; }
+#graph-counts { white-space: nowrap; flex: none; }
+.secondary-stats { display: flex; gap: 15px; margin-bottom: 10px; flex: none; }
+#card-server, #card-clusters { height: var(--secondary-card); min-width: 0; min-height: 0; overflow: hidden; }
 #card-clusters { padding-bottom: 15px; }
-#card-server:empty { display: none; }
-#card-server:empty + #card-clusters { grid-column: 1/-1; }
-#card-server .srv { background: var(--card); box-shadow: none; }
+#card-clusters .clusters {
+  flex: 1; min-height: 0; align-content: start; overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: #ffffff20 transparent;
+}
+#card-server:empty, #card-server:has(> #srv[hidden]) { display: none; }
+#card-server:empty + #card-clusters,
+#card-server:has(> #srv[hidden]) + #card-clusters { grid-column: 1/-1; }
+#card-server .srv {
+  height: 100%; max-height: 100%; overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: #ffffff20 transparent;
+  background: var(--card); box-shadow: none;
+}
+#card-server .srv > * { flex: none; }
 @media (min-width: 761px) {
   #app > .as-page, #side.open, .view-sheet { left: calc(var(--rail) + var(--pad)); right: var(--pad); }
   #side.open { background: var(--bg); }
