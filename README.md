@@ -1430,6 +1430,12 @@ activity, agents and tasks. The four cards at the top show **Memories**,
 its corresponding view. Hover over a trend to see what it counts over 30 days.
 An agent counts as active if Lore has seen it in the last five minutes.
 
+Choose **Settings → Language** or use the selector on the sign-in screen.
+The interface supports English, Turkish, French and Russian. Lore starts with
+your preferred supported browser language and remembers your selection in
+this browser. Changing the language reloads the page. It leaves project names,
+memories, terminal output and the reply language in **Profile and rules** intact.
+
 ### Navigate the workspace
 
 | To do this | Open |
@@ -1466,7 +1472,10 @@ the visible memories.
 ![The Graph page in 2D with a live search linking an agent to matching memories](docs/live.jpg)
 
 Use **2D** to compare clusters on a flat canvas. Drag to pan, scroll to zoom
-and use the target button to fit the graph. The label button toggles names.
+and use the target button to fit the graph. The first view starts one **+**
+step closer than the widest view. Lore remembers your last zoom in this
+browser separately for each account and for 2D and 3D. The target button
+saves the widest view for the current mode. The label button toggles names.
 Choose **3D** to rotate the graph by dragging. Shift-drag to pan or pinch
 to zoom on a touch screen. The graph honours reduced motion and falls back
 to 2D when WebGL is unavailable. Open `/admin?graph=2d` or `/admin?graph=3d`

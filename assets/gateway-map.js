@@ -3,6 +3,7 @@
    counts as abstract graphs. Its lines carry no relationship data. */
 (() => {
   "use strict";
+  const { loreText } = typeof module === "undefined" ? window : require("./i18n.js");
 
   const COLORS = ["#8bbcff", "#c5a4ff", "#7adfc8", "#efadda", "#e8c680", "#8cd7ed"];
   const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
@@ -136,7 +137,7 @@
     let context;
     try { context = canvas.getContext("2d"); } catch (_) { /* The list remains usable. */ }
     if (!context || !nodes.length || typeof environment.requestAnimationFrame !== "function") {
-      status.textContent = "The visual map is unavailable here. Every visible Lore is listed below.";
+      status.textContent = loreText("The visual map is unavailable here. Every visible Lore is listed below.");
       return null;
     }
 
@@ -201,7 +202,7 @@
     let previews;
     try { previews = nodes.map(sprite); }
     catch (_) {
-      status.textContent = "The visual map is unavailable here. Every visible Lore is listed below.";
+      status.textContent = loreText("The visual map is unavailable here. Every visible Lore is listed below.");
       return null;
     }
     function select(index, openCard = false) {
@@ -209,8 +210,8 @@
       const node = nodes[index];
       for (const [i, card] of cards.entries()) card.dataset.selected = String(i === index);
       if (openCard) cards[index].open = true;
-      const number = (value) => value === null ? "unavailable" : value.toLocaleString();
-      selectedText.textContent = `${node.alias}${node.own ? " · This Lore" : ""} · Memories: ${number(node.memories)} · Projects: ${number(node.projects)}`;
+      const number = (value) => value === null ? "unavailable" : value.toLocaleString(loreLocale);
+      selectedText.textContent = loreText("{0}{1} · Memories: {2} · Projects: {3}", node.alias, node.own ? loreText(" · This Lore") : "", number(node.memories), number(node.projects));
       selection.hidden = false;
       loop.invalidate();
     }
@@ -221,7 +222,7 @@
       input();
     }
     function motionLabel() {
-      motionButton.textContent = motion ? "Pause rotation" : "Start rotation";
+      motionButton.textContent = motion ? loreText("Pause rotation") : loreText("Start rotation");
       motionButton.setAttribute("aria-pressed", String(motion));
     }
     function paint(time, elapsed) {
@@ -365,7 +366,7 @@
       listen(card.querySelector("summary"), "click", () => select(index));
       const button = document.createElement("button");
       button.type = "button"; button.className = "ghost small gateway-map-focus";
-      button.textContent = "Focus in map";
+      button.textContent = loreText("Focus in map");
       listen(button, "click", () => {
         select(index, true);
         camera.target = [...nodes[index].position]; camera.zoom = 1.3;
@@ -389,7 +390,7 @@
       observer.observe(stage); cleanup.push(() => observer.disconnect());
     }
     stage.hidden = controls.hidden = false;
-    status.textContent = "Select a graph to see its shared counts.";
+    status.textContent = loreText("Select a graph to see its shared counts.");
     motionLabel(); resize(); select(0);
     return {
       destroy() {

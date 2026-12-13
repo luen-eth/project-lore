@@ -32,12 +32,12 @@
   const root = el("section", "srv glass");
   root.id = "srv";
   root.hidden = true;
-  root.setAttribute("aria-label", "Server resources");
+  root.setAttribute("aria-label", loreText("Server resources"));
 
   const head = el("button", "srv-head");
   head.type = "button";
-  head.title = "Collapse or expand the server widget";
-  const title = el("span", "srv-title", "Server");
+  head.title = loreText("Collapse or expand the server widget");
+  const title = el("span", "srv-title", loreText("Server"));
   const brief = el("span", "srv-brief");
   const chevron = el("span", "srv-chevron", "▾");
   chevron.setAttribute("aria-hidden", "true");
@@ -45,7 +45,7 @@
 
   const body = el("button", "srv-body");
   body.type = "button";
-  body.title = "Show or hide the details";
+  body.title = loreText("Show or hide the details");
 
   function meter(label) {
     const row = el("span", "srv-row");
@@ -58,7 +58,7 @@
     body.append(row);
     return { row, fill, value };
   }
-  const meters = { cpu: meter("CPU"), mem: meter("RAM"), disk: meter("Disk") };
+  const meters = { cpu: meter("CPU"), mem: meter("RAM"), disk: meter(loreText("Disk")) };
 
   const spark = svg("svg", { class: "srv-spark", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", "aria-hidden": "true" });
   const area = svg("polygon", { class: "srv-area", points: "" });
@@ -70,15 +70,15 @@
   details.hidden = true;
   const fields = {};
   for (const [key, label] of [
-    ["load", "Load 1/5/15"], ["cores", "Cores"], ["mem", "Memory"], ["swap", "Swap"], ["disk", "Disk"], ["free", "Disk free"],
-    ["rss", "lore memory"], ["lcpu", "lore CPU"], ["box", "Container"],
+    ["load", loreText("Load 1/5/15")], ["cores", loreText("Cores")], ["mem", loreText("Memory")], ["swap", loreText("Swap")], ["disk", loreText("Disk")], ["free", loreText("Disk free")],
+    ["rss", loreText("lore memory")], ["lcpu", loreText("lore CPU")], ["box", loreText("Container")],
   ]) {
     const term = el("dt", null, label);
     const value = el("dd", null, "–");
     details.append(term, value);
     fields[key] = { term, value };
   }
-  const note = el("p", "srv-note", "Host totals. Agent containers are not shown separately.");
+  const note = el("p", "srv-note", loreText("Host totals. Agent containers are not shown separately."));
   details.append(note);
 
   root.append(head, body, details);
@@ -147,21 +147,21 @@
     const c = sample.cpu, mm = sample.memory, d = sample.disk, l = sample.lore || {};
     fields.load.value.textContent = c && c.load ? c.load.map((v) => v.toFixed(2)).join("  ") : "\u2013";
     fields.cores.value.textContent = c ? String(c.cores) : "\u2013";
-    fields.mem.value.textContent = mm ? `${gib(mm.used)} of ${gib(mm.total)}` : "–";
+    fields.mem.value.textContent = mm ? loreText("{0} of {1}", gib(mm.used), gib(mm.total)) : "–";
     fields.swap.value.textContent = mm
-      ? (mm.swap_total ? `${gib(mm.swap_used)} of ${gib(mm.swap_total)}` : "none")
+      ? (mm.swap_total ? loreText("{0} of {1}", gib(mm.swap_used), gib(mm.swap_total)) : loreText("none"))
       : "–";
-    fields.disk.value.textContent = d ? `${gib(d.used)} of ${gib(d.total)}` : "–";
+    fields.disk.value.textContent = d ? loreText("{0} of {1}", gib(d.used), gib(d.total)) : "–";
     fields.free.value.textContent = d ? gib(d.free) : "\u2013";
     fields.rss.value.textContent = l.rss ? mib(l.rss) : "–";
     fields.lcpu.value.textContent = l.cpu_percent === null || l.cpu_percent === undefined
-      ? "–" : `${pct(l.cpu_percent)} of the host`;
+      ? "–" : loreText("{0} of the host", pct(l.cpu_percent));
     const boxed = l.container_memory !== null && l.container_memory !== undefined;
     fields.box.term.hidden = fields.box.value.hidden = !boxed;
     if (boxed) {
       fields.box.value.textContent = l.container_limit
-        ? `${mib(l.container_memory)} of ${mib(l.container_limit)}`
-        : `${mib(l.container_memory)}, no limit`;
+        ? loreText("{0} of {1}", mib(l.container_memory), mib(l.container_limit))
+        : loreText("{0}, no limit", mib(l.container_memory));
     }
 
     root.classList.remove("stale");

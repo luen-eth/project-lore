@@ -2,6 +2,7 @@
    renders the panel content; no iframe or separate application is involved. */
 (() => {
   "use strict";
+  const { loreText } = typeof module === "undefined" ? window : require("./i18n.js");
 
   const SETTINGS = "/admin/gateway";
   const MAP = "/admin/gateway/map";
@@ -18,7 +19,7 @@
   function formBody(fields) {
     const body = new URLSearchParams();
     for (const [key, value] of fields) {
-      if (typeof value !== "string") throw new Error("Gateway forms accept text fields only.");
+      if (typeof value !== "string") throw new Error(loreText("Gateway forms accept text fields only."));
       body.append(key, value);
     }
     return body;
@@ -60,14 +61,14 @@
             referrerPolicy: "same-origin" });
           if (own !== generation) return;
           if (!response.ok) throw new Error(response.status === 403
-            ? "You do not have permission to open this Gateway section."
-            : "Gateway could not be loaded. Please try again.");
+            ? loreText("You do not have permission to open this Gateway section.")
+            : loreText("Gateway could not be loaded. Please try again."));
           const html = await response.text();
           if (own !== generation) return;
           render(html, response.url || url, options);
         } catch (error) {
           if (own === generation && error.name !== "AbortError" && error.message !== "signed out") {
-            fail(error.message || "Gateway could not be loaded. Please try again.");
+            fail(error.message || loreText("Gateway could not be loaded. Please try again."));
           }
         } finally {
           if (own === generation) pending(false);
@@ -172,7 +173,8 @@
   });
 
   function showContent(fragment) {
-    title.textContent = fragment.dataset.gatewayPage || "Lore Gateway";
+    window.localizeGateway(fragment);
+    title.textContent = loreText(fragment.dataset.gatewayPage || "Lore Gateway");
     say("");
     for (const form of fragment.querySelectorAll("form")) syncCapabilityForm(form);
     syncControls();
@@ -189,13 +191,13 @@
       busy = waiting;
       panel.setAttribute("aria-busy", String(waiting));
       for (const button of content.querySelectorAll("form button")) button.disabled = waiting;
-      if (waiting) say(writing ? "Saving…" : "Loading Gateway…");
+      if (waiting) say(writing ? loreText("Saving…") : loreText("Loading Gateway…"));
     },
     fail: (message) => say(message, true),
     render(html, responseUrl, options) {
       const documentPage = new DOMParser().parseFromString(html, "text/html");
       const fragment = documentPage.querySelector("#gateway-content > [data-gateway-page]");
-      if (!fragment) throw new Error("This Gateway view is unavailable. Reload Lore and try again.");
+      if (!fragment) throw new Error(loreText("This Gateway view is unavailable. Reload Lore and try again."));
       replaceContent(document.importNode(fragment, true));
       // Successful native actions redirect to settings or notifications. Error
       // responses remain on /action, which is never used as a page address.

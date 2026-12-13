@@ -27,9 +27,9 @@
   /* The page shown says someone is looking, so the session is not idle. */
   const ALIVE_EVERY = 60 * 1000;
 
-  $("name").textContent = agent || "Terminal";
-  $("what").textContent = mode === "shell" ? "Shell as the agent user" : "The CLI's own interface";
-  document.title = `${agent} · ${mode === "shell" ? "shell" : "terminal"} · project-lore`;
+  $("name").textContent = agent || loreText("Terminal");
+  $("what").textContent = mode === "shell" ? loreText("Shell as the agent user") : loreText("The CLI's own interface");
+  document.title = `${agent} · ${mode === "shell" ? loreText("shell") : loreText("terminal")} · project-lore`;
   if (avatar && /^[a-z0-9-]+$/.test(avatar)) {
     $("avatar").src = `/admin/avatars/${avatar}.svg`;
     $("avatar").hidden = false;
@@ -70,14 +70,14 @@
 
   /* What the one action button does in each state. */
   const ACTIONS = {
-    ended: ["New session", () => connect(true)],
-    taken: ["Take it back", () => connect(false)],
-    detached: ["Reconnect", () => connect(false)],
+    ended: [loreText("New session"), () => connect(true)],
+    taken: [loreText("Take it back"), () => connect(false)],
+    detached: [loreText("Reconnect"), () => connect(false)],
   };
 
   function clock(unix) {
     const date = new Date((Number(unix) || 0) * 1000);
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return date.toLocaleTimeString(loreLocale, { hour: "2-digit", minute: "2-digit" });
   }
 
   function setState(name, text) {
@@ -114,7 +114,7 @@
       old.close();
     }
     replaying = false;
-    setState("connecting", fresh ? "Starting a new session…" : "Connecting…");
+    setState("connecting", fresh ? loreText("Starting a new session…") : loreText("Connecting…"));
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(`${scheme}//${location.host}/admin/api/builtin/${encodeURIComponent(agent)}/terminal`);
     ws.binaryType = "arraybuffer";
@@ -133,7 +133,7 @@
       try { message = JSON.parse(event.data); } catch { return; }
       if (message.type === "opened") {
         term.reset();
-        setState("open", `New session · since ${clock(message.since)}`);
+        setState("open", loreText("New session · since {0}", clock(message.since)));
         catchUpSize();
         term.focus();
       } else if (message.type === "attached") {
@@ -141,8 +141,8 @@
         // again for this window's size.
         replaying = true;
         term.reset();
-        const from = message.taken_from ? ` (taken from ${message.taken_from}'s window)` : "";
-        setState("open", `Resumed · running since ${clock(message.since)}${from}`);
+        const from = message.taken_from ? loreText(" (taken from {0}'s window)", message.taken_from) : "";
+        setState("open", loreText("Resumed · running since {0}{1}", clock(message.since), from));
         catchUpSize();
       } else if (message.type === "replayed") {
         // term.write is asynchronous: this runs once everything written
@@ -154,31 +154,31 @@
           term.focus();
         });
       } else if (message.type === "exit" || message.type === "ended") {
-        const code = message.code === null || message.code === undefined ? "" : ` (exit ${message.code})`;
-        const at = message.at ? ` at ${clock(message.at)}` : "";
-        const text = `The session ended${at}${code}${message.message ? ": " + message.message : ""}`;
+        const code = message.code === null || message.code === undefined ? "" : loreText(" (exit {0})", message.code);
+        const at = message.at ? loreText(" at {0}", clock(message.at)) : "";
+        const text = loreText("The session ended{0}{1}{2}", at, code, message.message ? ": " + message.message : "");
         setState("ended", text);
         say(text);
-        if (message.type === "ended") say("Press New session to start another.", 90);
+        if (message.type === "ended") say(loreText("Press New session to start another."), 90);
       } else if (message.type === "ends_soon") {
         // The maximum age is near: said in the terminal and to the page
         // around it, which keeps it beside the state.
-        const text = `This session ends at ${clock(message.at)} (maximum ${message.max_hours} hours);`
-          + " End it, or keep working and open a new one after";
+        const text = loreText("This session ends at {0} (maximum {1} hours);", clock(message.at), message.max_hours)
+          + loreText(" End it, or keep working and open a new one after");
         say(text, 33);
         $("notice").textContent = text;
         $("notice").hidden = false;
         tellParent({ type: "lore-terminal-notice", text });
       } else if (message.type === "taken") {
-        const text = `Opened in another window${message.by ? " (" + message.by + ")" : ""}; the session goes on there`;
+        const text = loreText("Opened in another window{0}; the session goes on there", message.by ? " (" + message.by + ")" : "");
         setState("taken", text);
         say(text, 33);
       } else if (message.type === "detached") {
-        const text = message.message || "This window was detached; the session goes on";
+        const text = message.message || loreText("This window was detached; the session goes on");
         setState("detached", text);
         say(text, 33);
       } else if (message.type === "error") {
-        const text = message.message || "The terminal could not be opened";
+        const text = message.message || loreText("The terminal could not be opened");
         setState("detached", text);
         say(text);
       }
@@ -189,11 +189,11 @@
       // Refused before it opened: signed out, no `agents` permission, or
       // another origin. The server says which only to a fetch, not here.
       if (state === "connecting") {
-        setState("detached", "Disconnected: sign in again, or check the agents permission");
-        say("Disconnected: sign in again, or check the agents permission");
+        setState("detached", loreText("Disconnected: sign in again, or check the agents permission"));
+        say(loreText("Disconnected: sign in again, or check the agents permission"));
       } else if (state === "open") {
-        setState("detached", "Disconnected; the session goes on in the agent's container");
-        say("Disconnected; the session goes on in the agent's container. Reconnect to see it again.", 33);
+        setState("detached", loreText("Disconnected; the session goes on in the agent's container"));
+        say(loreText("Disconnected; the session goes on in the agent's container. Reconnect to see it again."), 33);
       }
     });
   }
@@ -233,7 +233,7 @@
       socket = null;
       old.close();
     }
-    setState("detached", "Hidden; the session goes on");
+    setState("detached", loreText("Hidden; the session goes on"));
   }
 
   /* End session: the program and everything started in it stop. */

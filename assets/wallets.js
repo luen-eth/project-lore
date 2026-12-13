@@ -60,12 +60,12 @@
     return String(text === undefined || text === null ? "" : text).replace(HIDDEN, (c) => "\\u{" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "}");
   }
   function copyButton(text, label) {
-    const node = button(label || "Copy", "", async () => {
+    const node = button(label || loreText("Copy"), "", async () => {
       try {
         await navigator.clipboard.writeText(text);
-        node.textContent = "Copied";
-        setTimeout(() => { node.textContent = label || "Copy"; }, 1500);
-      } catch (_) { say("The browser did not allow copying.", "bad"); }
+        node.textContent = loreText("Copied");
+        setTimeout(() => { node.textContent = label || loreText("Copy"); }, 1500);
+      } catch (_) { say(loreText("The browser did not allow copying."), "bad"); }
     });
     return node;
   }
@@ -80,7 +80,7 @@
      anywhere else and is dropped whenever the page is left. */
   const ui = { data: null, log: [], form: null, renaming: null, exported: null };
 
-  const toggle = el("button", "ghost", "Wallets");
+  const toggle = el("button", "ghost", loreText("Wallets"));
   toggle.id = "wallets-toggle";
   toggle.type = "button";
   toggle.hidden = true;
@@ -93,7 +93,7 @@
   panel.id = "wallets";
   panel.hidden = true;
   const head = el("div", "board-head");
-  head.append(el("h2", "", "Wallets"));
+  head.append(el("h2", "", loreText("Wallets")));
   const count = el("span", "muted small-text");
   head.append(count);
   const banner = el("p", "integrations-banner");
@@ -161,7 +161,7 @@
       const log = await api("/admin/api/wallets/events");
       ui.log = log.ok ? (await log.json()).events : [];
     } catch (error) {
-      if (String(error && error.message) !== "signed out") say("The wallets could not be loaded.", "bad");
+      if (String(error && error.message) !== "signed out") say(loreText("The wallets could not be loaded."), "bad");
       return;
     }
     render();
@@ -170,20 +170,20 @@
   function render() {
     const data = ui.data;
     if (!data || panel.hidden) return;
-    count.textContent = `${data.wallets.length} wallet${data.wallets.length === 1 ? "" : "s"}`;
+    count.textContent = loreCount(data.wallets.length, "wallet");
     banner.hidden = data.vault_enabled;
-    banner.textContent = "Set LORE_VAULT_KEY on the server to keep wallets.";
+    banner.textContent = loreText("Set LORE_VAULT_KEY on the server to keep wallets.");
     scroll.replaceChildren();
     scroll.append(switchBox(data));
     if (mayManage() && data.vault_enabled) {
       const row = el("div", "board-actions wallet-toolbar");
-      row.append(button("New wallet", "", () => { ui.form = "new"; render(); }));
-      row.append(button("Import a key", "", () => { ui.form = "import"; render(); }));
+      row.append(button(loreText("New wallet"), "", () => { ui.form = "new"; render(); }));
+      row.append(button(loreText("Import a key"), "", () => { ui.form = "import"; render(); }));
       scroll.append(row);
       if (ui.form) scroll.append(walletForm(ui.form));
     }
     const list = el("ul", "board-list wallet-list");
-    if (!data.wallets.length) list.append(el("li", "none", "No wallet yet."));
+    if (!data.wallets.length) list.append(el("li", "none", loreText("No wallet yet.")));
     for (const wallet of data.wallets) list.append(card(wallet));
     scroll.append(list);
     scroll.append(signingLog());
@@ -197,17 +197,17 @@
     check.disabled = !mayManage();
     check.addEventListener("change", async () => {
       const want = check.checked;
-      if (want && !window.confirm("Let agents sign with these wallets? Each agent also needs its wallets level set to full in the Integrations panel. Agents may then sign any transaction or message without asking; every signature is logged here.")) { check.checked = false; return; }
+      if (want && !window.confirm(loreText("Let agents sign with these wallets? Each agent also needs its wallets level set to full in the Integrations panel. Agents may then sign any transaction or message without asking; every signature is logged here."))) { check.checked = false; return; }
       const { response, body } = await send("/admin/api/wallets/enabled", { enabled: want }, "PUT");
-      if (response.ok) { data.enabled = want; say(want ? "Agents may use wallets." : "Agents may not use wallets.", "ok"); }
-      else { check.checked = !want; say(body.error || `The switch could not be changed (${response.status}).`, "bad"); }
+      if (response.ok) { data.enabled = want; say(want ? loreText("Agents may use wallets.") : loreText("Agents may not use wallets."), "ok"); }
+      else { check.checked = !want; say(loreText(body.error) || loreText("The switch could not be changed ({0}).", response.status), "bad"); }
     });
-    label.append(check, el("span", "wallet-switch-title", "Agents may use wallets"));
+    label.append(check, el("span", "wallet-switch-title", loreText("Agents may use wallets")));
     box.append(label);
-    box.append(el("p", "muted small-text", "Agents never get a key: they ask lore to sign (an EVM transaction, a message, EIP-712 typed data, a Solana transaction) and get the signature or the signed transaction back. Lore does not broadcast; agents send what lore signed through their own RPC access. They can also read balances and nonces. Off by default; each agent also needs its wallets level (Integrations panel, wallets column), off for every agent until you turn it on. There is no per-transaction approval: everything is logged below."));
-    if (data.enabled && !data.ops_enabled) box.append(el("p", "small-text bad", "\"Agents may operate services\" is off in Integrations, so agents cannot sign right now."));
+    box.append(el("p", "muted small-text", loreText("Agents never get a key: they ask lore to sign (an EVM transaction, a message, EIP-712 typed data, a Solana transaction) and get the signature or the signed transaction back. Lore does not broadcast; agents send what lore signed through their own RPC access. They can also read balances and nonces. Off by default; each agent also needs its wallets level (Integrations panel, wallets column), off for every agent until you turn it on. There is no per-transaction approval: everything is logged below.")));
+    if (data.enabled && !data.ops_enabled) box.append(el("p", "small-text bad", loreText("\"Agents may operate services\" is off in Integrations, so agents cannot sign right now.")));
     const on = Object.entries(data.levels || {}).filter(([, level]) => level === "full").map(([agent]) => agent);
-    box.append(el("p", "small-text", on.length ? `Agents with wallet access: ${on.join(", ")}` : "No agent has wallet access yet."));
+    box.append(el("p", "small-text", on.length ? loreText("Agents with wallet access: {0}", on.join(", ")) : loreText("No agent has wallet access yet.")));
     return box;
   }
 
@@ -215,23 +215,23 @@
     const item = el("li", "board-item server-card wallet-card" + (wallet.enabled ? "" : " wallet-off"));
     const top = el("div", "board-item-head");
     top.append(el("span", "board-title", wallet.name), el("span", "pill wallet-chain wallet-" + wallet.chain, wallet.chain === "evm" ? "EVM" : "Solana"), el("span", "board-id", "#" + wallet.id));
-    top.append(el("span", "pill " + (wallet.origin === "imported" ? "agent" : "ok"), wallet.origin));
-    if (!wallet.enabled) top.append(el("span", "pill bad", "off"));
+    top.append(el("span", "pill " + (wallet.origin === "imported" ? "agent" : "ok"), loreText(wallet.origin)));
+    if (!wallet.enabled) top.append(el("span", "pill bad", loreText("off")));
     item.append(top);
     const address = el("div", "wallet-address");
-    address.append(el("code", "mono", wallet.address), copyButton(wallet.address, "Copy address"));
+    address.append(el("code", "mono", wallet.address), copyButton(wallet.address, loreText("Copy address")));
     item.append(address);
-    const used = wallet.last_used_at ? `Last used ${wallet.last_used_at} by ${visible(wallet.last_used_by)}` : "Never used by an agent";
-    item.append(el("p", "board-meta", `${used} · created ${wallet.created_at} by ${wallet.created_by}${wallet.exported_at ? ` · key exported ${wallet.exported_at}` : ""}`));
+    const used = wallet.last_used_at ? loreText("Last used {0} by {1}", wallet.last_used_at, visible(wallet.last_used_by)) : loreText("Never used by an agent");
+    item.append(el("p", "board-meta", loreText("{0} · created {1} by {2}{3}", used, wallet.created_at, wallet.created_by, wallet.exported_at ? loreText(" · key exported {0}", wallet.exported_at) : "")));
     if (wallet.chain === "evm" && (wallet.nonces || []).length) {
       const nonces = el("ul", "wallet-nonces");
-      for (const n of wallet.nonces) nonces.append(el("li", "mono small-text", `chain ${n.chain_id}: last nonce ${n.nonce} · ${n.signed_at} · ${visible(n.signed_by)} · ${n.tx_hash}`));
-      item.append(el("h4", "", "Last nonce per chain"), nonces);
+      for (const n of wallet.nonces) nonces.append(el("li", "mono small-text", loreText("chain {0}: last nonce {1} · {2} · {3} · {4}", n.chain_id, n.nonce, n.signed_at, visible(n.signed_by), n.tx_hash)));
+      item.append(el("h4", "", loreText("Last nonce per chain")), nonces);
     }
     if ((wallet.recent || []).length) {
       const recent = el("ul", "wallet-recent");
       for (const e of wallet.recent) recent.append(el("li", "small-text", `${e.created_at} · ${visible(e.agent)} · ${e.action} · ${e.outcome}${e.network ? " · " + visible(e.network) : ""}`));
-      item.append(el("h4", "", "Last uses"), recent);
+      item.append(el("h4", "", loreText("Last uses")), recent);
     }
     if (ui.exported && ui.exported.id === wallet.id) item.append(exportBox(wallet));
     if (ui.renaming === wallet.id) item.append(renameForm(wallet));
@@ -240,25 +240,25 @@
       const on = input("checkbox");
       on.checked = wallet.enabled;
       const onLabel = el("label", "server-agent");
-      onLabel.append(on, el("span", "", "Agents may use it"));
+      onLabel.append(on, el("span", "", loreText("Agents may use it")));
       on.addEventListener("change", async () => {
         const { response, body } = await send(`/admin/api/wallets/${wallet.id}`, { enabled: on.checked }, "PUT");
         if (response.ok) { say(`${wallet.name}: ${on.checked ? "on" : "off"}`, "ok"); load(); }
-        else { on.checked = !on.checked; say(body.error || `Changing it failed (${response.status}).`, "bad"); }
+        else { on.checked = !on.checked; say(loreText(body.error) || loreText("Changing it failed ({0}).", response.status), "bad"); }
       });
       row.append(onLabel);
-      row.append(button("Export key", "", () => exportKey(wallet)));
-      row.append(button("Rename", "", () => { ui.renaming = wallet.id; render(); }));
-      row.append(button("Delete", "danger", () => remove(wallet)));
+      row.append(button(loreText("Export key"), "", () => exportKey(wallet)));
+      row.append(button(loreText("Rename"), "", () => { ui.renaming = wallet.id; render(); }));
+      row.append(button(loreText("Delete"), "danger", () => remove(wallet)));
       item.append(row);
     }
     return item;
   }
 
   async function exportKey(wallet) {
-    if (!window.confirm(`Show the private key of ${wallet.name}? Anyone who sees it controls the wallet's funds. You will be asked to confirm it is you.`)) return;
+    if (!window.confirm(loreText("Show the private key of {0}? Anyone who sees it controls the wallet's funds. You will be asked to confirm it is you.", wallet.name))) return;
     const { response, body } = await send(`/admin/api/wallets/${wallet.id}/export`, undefined, "POST");
-    if (!response.ok) { say(body.error || `The export failed (${response.status}).`, "bad"); return; }
+    if (!response.ok) { say(loreText(body.error) || loreText("The export failed ({0}).", response.status), "bad"); return; }
     ui.exported = { id: wallet.id, forms: body.forms || [], warning: body.warning || "" };
     say("");
     render();
@@ -266,33 +266,33 @@
 
   function exportBox(wallet) {
     const box = el("section", "server-banner wallet-export");
-    box.append(el("h4", "", `Private key of ${wallet.name}`));
+    box.append(el("h4", "", loreText("Private key of {0}", wallet.name)));
     box.append(el("p", "small-text", ui.exported.warning));
     for (const form of ui.exported.forms) {
-      const label = form.format === "hex" ? "Hex (MetaMask, ethers)" : form.format === "base58" ? "Base58 (Phantom, Solflare)" : "JSON array (solana-keygen file)";
+      const label = form.format === "hex" ? loreText("Hex (MetaMask, ethers)") : form.format === "base58" ? loreText("Base58 (Phantom, Solflare)") : loreText("JSON array (solana-keygen file)");
       const row = el("div", "wallet-key-row");
-      row.append(el("span", "small-text", label), el("pre", "server-key wallet-key", form.key), copyButton(form.key, "Copy key"));
+      row.append(el("span", "small-text", label), el("pre", "server-key wallet-key", form.key), copyButton(form.key, loreText("Copy key")));
       box.append(row);
     }
-    box.append(button("Hide", "", () => { ui.exported = null; render(); }));
+    box.append(button(loreText("Hide"), "", () => { ui.exported = null; render(); }));
     return box;
   }
 
   function renameForm(wallet) {
     const form = el("form", "board-form");
     const name = input("text", "", wallet.name);
-    form.append(field("New name (what agents use)", name));
+    form.append(field(loreText("New name (what agents use)"), name));
     const row = el("div", "board-actions");
-    const save = el("button", "ghost small", "Rename");
+    const save = el("button", "ghost small", loreText("Rename"));
     save.type = "submit";
-    row.append(save, button("Cancel", "", () => { ui.renaming = null; render(); }));
+    row.append(save, button(loreText("Cancel"), "", () => { ui.renaming = null; render(); }));
     form.append(row);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const { response, body } = await send(`/admin/api/wallets/${wallet.id}`, { name: name.value }, "PUT");
-      if (!response.ok) { say(body.error || `Renaming failed (${response.status}).`, "bad"); return; }
+      if (!response.ok) { say(loreText(body.error) || loreText("Renaming failed ({0}).", response.status), "bad"); return; }
       ui.renaming = null;
-      say(`Renamed to ${body.wallet.name}.`, "ok");
+      say(loreText("Renamed to {0}.", body.wallet.name), "ok");
       load();
     });
     return form;
@@ -301,24 +301,24 @@
   function walletForm(kind) {
     const form = el("form", "board-form");
     form.autocomplete = "off";
-    form.append(el("h4", "", kind === "new" ? "New wallet" : "Import a private key"));
+    form.append(el("h4", "", kind === "new" ? loreText("New wallet") : loreText("Import a private key")));
     const name = input("text", "treasury, base-hot, sol-trading");
     const chain = select([["evm", "EVM (Ethereum, Base, Arbitrum, …)"], ["solana", "Solana"]], "evm");
     const row1 = el("div", "board-form-row");
-    row1.append(field("Name (what agents use)", name), field("Chain", chain));
+    row1.append(field(loreText("Name (what agents use)"), name), field(loreText("Chain"), chain));
     form.append(row1);
     let secret = null;
     if (kind === "import") {
-      secret = input("password", "0x… hex (EVM) · base58 or [64 numbers] (Solana)");
+      secret = input("password", loreText("0x… hex (EVM) · base58 or [64 numbers] (Solana)"));
       secret.autocomplete = "new-password";
-      form.append(field("Private key (sent once, stored encrypted; you will confirm it is you)", secret));
+      form.append(field(loreText("Private key (sent once, stored encrypted; you will confirm it is you)"), secret));
     } else {
-      form.append(el("p", "muted small-text", "Lore makes the key from the server's random source and keeps it encrypted. Export it later if you need it elsewhere."));
+      form.append(el("p", "muted small-text", loreText("Lore makes the key from the server's random source and keeps it encrypted. Export it later if you need it elsewhere.")));
     }
     const row = el("div", "board-actions");
-    const save = el("button", "ghost small", kind === "new" ? "Create" : "Import");
+    const save = el("button", "ghost small", kind === "new" ? loreText("Create") : loreText("Import"));
     save.type = "submit";
-    row.append(save, button("Cancel", "", () => { if (secret) secret.value = ""; ui.form = null; render(); }));
+    row.append(save, button(loreText("Cancel"), "", () => { if (secret) secret.value = ""; ui.form = null; render(); }));
     form.append(row);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -334,28 +334,28 @@
         save.disabled = false;
       }
       const { response, body } = answer;
-      if (!response.ok) { say(body.error || `Saving failed (${response.status}).`, "bad"); return; }
+      if (!response.ok) { say(loreText(body.error) || loreText("Saving failed ({0}).", response.status), "bad"); return; }
       ui.form = null;
-      say(`${kind === "new" ? "Created" : "Imported"} ${body.wallet.name}: ${body.wallet.address}`, "ok");
+      say(`${kind === "new" ? loreText("Created") : loreText("Imported")} ${body.wallet.name}: ${body.wallet.address}`, "ok");
       load();
     });
     return form;
   }
 
   async function remove(wallet) {
-    const typed = window.prompt(`Delete ${wallet.name} (${wallet.address})?\n\nThis removes its private key from lore for good. Unless you exported the key, the wallet's funds can never be moved again.\n\nType the wallet's name to delete it:`);
+    const typed = window.prompt(loreText("Delete {0} ({1})?\n\nThis removes its private key from lore for good. Unless you exported the key, the wallet's funds can never be moved again.\n\nType the wallet's name to delete it:", wallet.name, wallet.address));
     if (typed === null) return;
-    if (typed.trim() !== wallet.name) { say("The name did not match; nothing was deleted.", "bad"); return; }
+    if (typed.trim() !== wallet.name) { say(loreText("The name did not match; nothing was deleted."), "bad"); return; }
     const { response, body } = await send(`/admin/api/wallets/${wallet.id}`, { confirm_name: typed }, "DELETE");
-    if (response.ok) { say(`Deleted ${wallet.name}.`, "ok"); forget(); load(); }
-    else say(body.error || `Deleting failed (${response.status}).`, "bad");
+    if (response.ok) { say(loreText("Deleted {0}.", wallet.name), "ok"); forget(); load(); }
+    else say(loreText(body.error) || loreText("Deleting failed ({0}).", response.status), "bad");
   }
 
   function signingLog() {
     const section = el("section", "server-log wallet-log");
-    section.append(el("h4", "", "Signing log"));
+    section.append(el("h4", "", loreText("Signing log")));
     const list = el("ul", "ops-log server-commands");
-    if (!ui.log.length) list.append(el("li", "none", "Nothing signed yet."));
+    if (!ui.log.length) list.append(el("li", "none", loreText("Nothing signed yet.")));
     for (const row of ui.log) {
       const outcome = row.outcome === "ok" ? "ok" : row.outcome === "denied" ? "denied" : "error";
       const item = el("li", "server-command " + outcome);

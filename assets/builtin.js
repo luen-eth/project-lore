@@ -41,33 +41,33 @@
 
   const KIND_LABEL = { claude: "Claude Code", codex: "Codex", opencode: "opencode", gemini: "Antigravity CLI" };
   const METHOD_LABEL = {
-    device: "Sign in with ChatGPT (device code)",
-    interactive: "Sign in with claude.ai",
+    device: loreText("Sign in with ChatGPT (device code)"),
+    interactive: loreText("Sign in with claude.ai"),
   };
   /* A kind whose interactive sign-in is not claude.ai's. */
   const KIND_METHOD_LABEL = {
-    gemini: { interactive: "Sign in with Google" },
+    gemini: { interactive: loreText("Sign in with Google") },
   };
   /* The agent's persistent volume holds only its sign-in and a week of
      conversation transcripts (50 MiB each at most): above this, say so. */
   const STATE_WARN_BYTES = 512 * 1024 * 1024;
   const CREDENTIAL_HELP = {
-    setup_token: "Run claude setup-token on your own computer and paste the token it prints (valid for a year).",
-    auth_json: "Paste the contents of an auth.json from a computer where you signed Codex in (~/.codex/auth.json).",
-    api_key: "Paste the API key.",
+    setup_token: loreText("Run claude setup-token on your own computer and paste the token it prints (valid for a year)."),
+    auth_json: loreText("Paste the contents of an auth.json from a computer where you signed Codex in (~/.codex/auth.json)."),
+    api_key: loreText("Paste the API key."),
   };
   /* What a kind's pasted credential is, where it differs. */
   const KIND_CREDENTIAL_HELP = {
     gemini: {
-      api_key: "A Gemini API key from Google AI Studio (aistudio.google.com), billed per token. It is used only while no Google sign-in is stored: the Google sign-in comes first.",
+      api_key: loreText("A Gemini API key from Google AI Studio (aistudio.google.com), billed per token. It is used only while no Google sign-in is stored: the Google sign-in comes first."),
     },
   };
   /* Where each opencode provider's key comes from, and what it costs. */
   const PROVIDER_HELP = {
-    deepseek: "A key from the DeepSeek platform (platform.deepseek.com).",
-    "opencode-go": "An API key from your OpenCode Go subscription in the opencode console (opencode.ai).",
-    anthropic: "An Anthropic API key from the Anthropic console: Claude models billed per token, not a Claude subscription.",
-    openai: "An OpenAI API key from the OpenAI platform: GPT models billed per token, not a ChatGPT subscription.",
+    deepseek: loreText("A key from the DeepSeek platform (platform.deepseek.com)."),
+    "opencode-go": loreText("An API key from your OpenCode Go subscription in the opencode console (opencode.ai)."),
+    anthropic: loreText("An Anthropic API key from the Anthropic console: Claude models billed per token, not a Claude subscription."),
+    openai: loreText("An OpenAI API key from the OpenAI platform: GPT models billed per token, not a ChatGPT subscription."),
   };
 
   function el(tag, className, text) {
@@ -90,18 +90,18 @@
   }
 
   function ago(iso) {
-    if (!iso) return "never";
+    if (!iso) return loreText("never");
     const seconds = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
-    if (seconds < 90) return "just now";
-    if (seconds < 5400) return `${Math.round(seconds / 60)} min ago`;
-    if (seconds < 129600) return `${Math.round(seconds / 3600)} h ago`;
-    return `${Math.round(seconds / 86400)} days ago`;
+    if (seconds < 90) return loreText("just now");
+    if (seconds < 5400) return loreText("{0} min ago", Math.round(seconds / 60));
+    if (seconds < 129600) return loreText("{0} h ago", Math.round(seconds / 3600));
+    return loreText("{0} days ago", Math.round(seconds / 86400));
   }
 
   /* A unix time as the hour and minute here. */
   function clock(unix) {
     const date = new Date((Number(unix) || 0) * 1000);
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return date.toLocaleTimeString(loreLocale, { hour: "2-digit", minute: "2-digit" });
   }
 
   function agoUnix(unix) {
@@ -113,15 +113,15 @@
     return (agent.terminals || []).find((session) => session.mode === mode) || null;
   }
 
-  const MODE_LABEL = { cli: "Terminal", shell: "Shell" };
+  const MODE_LABEL = { cli: loreText("Terminal"), shell: loreText("Shell") };
 
   /* "Terminal session running since 10:42 · last output 2 min ago". */
   function sessionLine(session) {
-    let line = `${MODE_LABEL[session.mode] || "Terminal"} session running since ${clock(session.started_at)}`
-      + ` · last output ${agoUnix(session.last_output_at)}`;
-    if (typeof session.viewer === "string") line += ` · shown in ${session.viewer}'s window`;
-    else if (session.viewer === null || session.viewer === false) line += " · no window shows it";
-    else if (session.viewer === true) line += " · shown in a window";
+    let line = loreText("{0} session running since {1}", MODE_LABEL[session.mode] || loreText("Terminal"), clock(session.started_at))
+      + loreText(" · last output {0}", agoUnix(session.last_output_at));
+    if (typeof session.viewer === "string") line += loreText(" · shown in {0}'s window", session.viewer);
+    else if (session.viewer === null || session.viewer === false) line += loreText(" · no window shows it");
+    else if (session.viewer === true) line += loreText(" · shown in a window");
     return line;
   }
 
@@ -189,7 +189,7 @@
     list.replaceChildren();
     for (const agent of ui.data.agents) list.append(card(agent));
     const connected = ui.data.agents.filter((agent) => agent.connected).length;
-    $("builtin-count").textContent = `${connected} of ${ui.data.agents.length} connected`;
+    $("builtin-count").textContent = loreText("{0} of {1} connected", connected, ui.data.agents.length);
   }
 
   function pill(text, className) {
@@ -206,78 +206,78 @@
     const title = el("span", "board-title", shown(agent));
     if (agent.display_name) title.append(el("small", "agent-tech", agent.name));
     head.append(image, title);
-    const kind = (KIND_LABEL[agent.kind] || "unknown CLI") + (agent.kind === "opencode" && agent.provider ? ` · ${agent.provider}` : "");
+    const kind = (KIND_LABEL[agent.kind] || loreText("unknown CLI")) + (agent.kind === "opencode" && agent.provider ? ` · ${agent.provider}` : "");
     head.append(pill(kind, "token"));
-    head.append(agent.connected ? pill("connected", "open") : pill("not connected", "closed"));
-    head.append(agent.signed_in ? pill("signed in", "open") : pill("not signed in", "implicit"));
+    head.append(agent.connected ? pill("connected", "open") : pill(loreText("not connected"), "closed"));
+    head.append(agent.signed_in ? pill(loreText("signed in"), "open") : pill(loreText("not signed in"), "implicit"));
     if (agent.enabled) head.append(pill("enabled", "oauth"));
-    if (agent.second_runner) head.append(pill("second runner refused", "closed"));
+    if (agent.second_runner) head.append(pill(loreText("second runner refused"), "closed"));
     item.append(head);
     if (agent.second_runner) {
       const seen = agent.second_runner;
       item.append(el("p", "builtin-warning",
-        `A second runner tried to connect as ${agent.name} from ${seen.address} ${ago(seen.at)}`
-        + (seen.count > 1 ? ` (${seen.count} times)` : "")
-        + " while its own runner was connected, and was refused. Its runner secret may have leaked:"
-        + " generate a new one and restart its container."));
+        loreText("A second runner tried to connect as {0} from {1} {2}", agent.name, seen.address, ago(seen.at))
+        + (seen.count > 1 ? loreText(" ({0} times)", seen.count) : "")
+        + loreText(" while its own runner was connected, and was refused. Its runner secret may have leaked:")
+        + loreText(" generate a new one and restart its container.")));
     }
 
     const lines = [];
     if (agent.connected) {
-      lines.push(`Runner connected ${ago(agent.connected_at)}` + (agent.cli_version ? ` · ${agent.cli_version}` : ""));
+      lines.push(loreText("Runner connected {0}", ago(agent.connected_at)) + (agent.cli_version ? ` · ${agent.cli_version}` : ""));
     } else {
       lines.push(agent.last_seen_at
-        ? `Its container was last connected ${ago(agent.last_seen_at)}.`
-        : "Its container has not connected yet: start it with docker compose -f docker-compose.agents.yml up -d.");
+        ? loreText("Its container was last connected {0}.", ago(agent.last_seen_at))
+        : loreText("Its container has not connected yet: start it with docker compose -f docker-compose.agents.yml up -d."));
     }
     if (agent.kind === "opencode" && agent.connected) {
       lines.push(modelLine(agent));
     }
     if (agent.signed_in) {
-      let line = `Signed in${agent.login_method ? " with " + agent.login_method : ""}`;
-      if (agent.login_ends) line += ` · ends ${day(agent.login_ends)}`;
-      if (agent.status_at) line += ` · checked ${ago(agent.status_at)}`;
+      let line = loreText("Signed in{0}", agent.login_method ? " with " + agent.login_method : "");
+      if (agent.login_ends) line += loreText(" · ends {0}", day(agent.login_ends));
+      if (agent.status_at) line += loreText(" · checked {0}", ago(agent.status_at));
       lines.push(line);
     }
     const resources = agent.resources;
     if (resources) {
       const parts = [];
-      if (resources.load !== null && resources.load !== undefined) parts.push(`load ${resources.load.toFixed(2)}`);
-      if (resources.mem_used_bytes) parts.push(`memory ${bytes(resources.mem_used_bytes)}` + (resources.mem_limit_bytes ? ` of ${bytes(resources.mem_limit_bytes)}` : ""));
-      if (resources.work_free_bytes) parts.push(`${bytes(resources.work_free_bytes)} free for work`);
-      if (resources.state_bytes !== null && resources.state_bytes !== undefined) parts.push(`volume ${bytes(resources.state_bytes)}`);
-      if (resources.state_free_bytes) parts.push(`${bytes(resources.state_free_bytes)} free on the volume`);
-      if (resources.cleaned) parts.push(`cleaned ${resources.cleaned} leftover item${resources.cleaned === 1 ? "" : "s"}`);
+      if (resources.load !== null && resources.load !== undefined) parts.push(loreText("load {0}", resources.load.toFixed(2)));
+      if (resources.mem_used_bytes) parts.push(loreText("memory {0}", bytes(resources.mem_used_bytes)) + (resources.mem_limit_bytes ? loreText(" of {0}", bytes(resources.mem_limit_bytes)) : ""));
+      if (resources.work_free_bytes) parts.push(loreText("{0} free for work", bytes(resources.work_free_bytes)));
+      if (resources.state_bytes !== null && resources.state_bytes !== undefined) parts.push(loreText("volume {0}", bytes(resources.state_bytes)));
+      if (resources.state_free_bytes) parts.push(loreText("{0} free on the volume", bytes(resources.state_free_bytes)));
+      if (resources.cleaned) parts.push(loreText("cleaned {0}", loreCount(resources.cleaned, "leftover item")));
       if (parts.length) lines.push(parts.join(" · "));
     }
     const sessions = agent.terminals || [];
     if (sessions.length) {
       const since = Math.min(...sessions.map((session) => session.started_at));
-      lines.push(`Busy: a terminal session is open (since ${clock(since)}); board runs and help wait until it ends`);
+      lines.push(loreText("Busy: a terminal session is open (since {0}); board runs and help wait until it ends", clock(since)));
       for (const session of sessions) lines.push(sessionLine(session));
     }
     for (const ended of agent.terminals_ended || []) {
       if (sessionOf(agent, ended.mode)) continue;
-      lines.push(`Last ${(MODE_LABEL[ended.mode] || "terminal").toLowerCase()} session ended at ${clock(ended.at)}: ${ended.message}`);
+      lines.push(loreText("Last {0} session ended at {1}: {2}", (MODE_LABEL[ended.mode] || "terminal").toLowerCase(), clock(ended.at), ended.message));
     }
     const saves = agent.vault_saves;
     if (saves && saves.versions) {
-      lines.push(`Saved to the vault: ${saves.versions} file version${saves.versions === 1 ? "" : "s"}, ${bytes(saves.bytes)}`
-        + (saves.last ? ` (last: ${saves.last.path}, ${ago(saves.last.at)})` : ""));
+      lines.push(loreText("Saved to the vault: {0}, {1}", loreCount(saves.versions, "file version"), bytes(saves.bytes))
+        + (saves.last ? loreText(" (last: {0}, {1})", saves.last.path, ago(saves.last.at)) : ""));
     }
     for (const line of lines) item.append(el("div", "board-meta", line));
     if (resources && resources.state_bytes > STATE_WARN_BYTES) {
       item.append(el("p", "builtin-warning",
-        `Its volume holds ${bytes(resources.state_bytes)}: more than the stored sign-in and a week of`
-        + " conversation transcripts should need. Look at the container's /var/lib/lore-runner."));
+        loreText("Its volume holds {0}: more than the stored sign-in and a week of", bytes(resources.state_bytes))
+        + loreText(" conversation transcripts should need. Look at the container's /var/lib/lore-runner.")));
     }
     if (agent.status_detail) item.append(el("pre", "builtin-detail", agent.status_detail));
 
     const box = el("dl", "agent-stats");
     const stat = (label, value) => box.append(el("dt", "", label), el("dd", "", value));
-    stat("Model", agent.model || (["opencode", "gemini"].includes(agent.kind) && agent.default_model ? `${agent.default_model} (default)` : "the CLI's default"));
-    stat("Board tasks", agent.enabled ? `up to ${agent.daily_cap} a day` + (agent.active_hours ? `, ${agent.active_hours} UTC` : "") : "off");
-    stat("Help for other agents", agent.available ? "available" : "off");
+    stat(loreText("Model"), agent.model || (["opencode", "gemini"].includes(agent.kind) && agent.default_model ? loreText("{0} (default)", agent.default_model) : loreText("the CLI's default")));
+    stat(loreText("Board tasks"), agent.enabled ? loreText("up to {0} a day", agent.daily_cap) + (agent.active_hours ? `, ${agent.active_hours} UTC` : "") : "off");
+    stat(loreText("Help for other agents"), agent.available ? "available" : "off");
     item.append(box);
 
     if (!manage) return item;
@@ -293,9 +293,9 @@
   /* The model an opencode agent starts with: the owner's choice, else the
      runner's default; none without a key. */
   function modelLine(agent) {
-    if (!agent.signed_in) return "Model in use: none, no API key stored";
-    if (agent.model) return `Model in use: ${agent.model} (chosen)`;
-    return agent.default_model ? `Model in use: ${agent.default_model} (default)` : "Model in use: choose one below";
+    if (!agent.signed_in) return loreText("Model in use: none, no API key stored");
+    if (agent.model) return loreText("Model in use: {0} (chosen)", agent.model);
+    return agent.default_model ? loreText("Model in use: {0} (default)", agent.default_model) : loreText("Model in use: choose one below");
   }
 
   /* An opencode agent's providers: each with its own key, stored or not
@@ -305,19 +305,19 @@
     const busy = ui.busy.has(agent.name);
     for (const key of agent.keys || []) {
       const row = el("div", "builtin-provider");
-      let state = "not stored";
+      let state = loreText("not stored");
       if (key.stored) state = "stored" + (key.saved ? ` ${day(key.saved)}` : "");
-      else if (key.from_env) state = "set in the container's environment";
+      else if (key.from_env) state = loreText("set in the container's environment");
       row.append(el("strong", "", key.label), el("span", "muted small-text", state));
       const actions = el("span", "board-actions");
       const add = (node) => { node.disabled = busy || !agent.connected; actions.append(node); };
       const id = "api_key:" + key.provider;
-      add(button("Paste API key", "", () => {
+      add(button(loreText("Paste API key"), "", () => {
         ui.credential[agent.name] = ui.credential[agent.name] === id ? undefined : id;
         render();
       }));
-      if (key.stored) add(button("Remove", "danger", () => removeKey(agent, key)));
-      if (key.stored || key.from_env) add(button("Check", "", () => checkKey(agent, key)));
+      if (key.stored) add(button(loreText("Remove"), "danger", () => removeKey(agent, key)));
+      if (key.stored || key.from_env) add(button(loreText("Check"), "", () => checkKey(agent, key)));
       row.append(actions);
       box.append(row);
     }
@@ -325,24 +325,24 @@
   }
 
   function removeKey(agent, key) {
-    if (!window.confirm(`Remove the ${key.label} API key from ${agent.name}?\n\nThis disconnects the selection. The shared API Keys record is kept.`)) return;
+    if (!window.confirm(loreText("Remove the {0} API key from {1}?\n\nThis disconnects the selection. The shared API Keys record is kept.", key.label, agent.name))) return;
     return withBusy(agent, async () => {
       const result = await post(url(agent.name, "/key/remove"), { provider: key.provider }).catch(() => null);
       if (!result || !result.ok) {
-        status((result && result.body.error) || "The key could not be removed.", "bad");
+        status((result && result.body.error) || loreText("The key could not be removed."), "bad");
         return;
       }
       replaceAgent(result.body.agent);
-      status(`The ${key.label} key selection is disconnected from ${agent.name}.`, "ok");
+      status(loreText("The {0} key selection is disconnected from {1}.", key.label, agent.name), "ok");
     });
   }
 
   function checkKey(agent, key) {
     return withBusy(agent, async () => {
-      status(`Asking ${key.label} whether it takes ${agent.name}'s key…`);
+      status(loreText("Asking {0} whether it takes {1}'s key…", key.label, agent.name));
       const result = await post(url(agent.name, "/key/check"), { provider: key.provider }).catch(() => null);
       if (!result || !result.ok) {
-        status((result && result.body.error) || `${key.label} could not be asked.`, "bad");
+        status((result && result.body.error) || loreText("{0} could not be asked.", key.label), "bad");
         return;
       }
       status(`${key.label}: ${result.body.message}`, result.body.ok ? "ok" : "bad");
@@ -360,14 +360,14 @@
   function loginBox(agent) {
     const login = agent.login;
     const box = el("div", "builtin-login " + login.state);
-    if (login.state === "starting") box.append(el("p", "", "Starting the sign-in…"));
+    if (login.state === "starting") box.append(el("p", "", loreText("Starting the sign-in…")));
     if (login.state === "waiting") {
       if (login.url && login.url_host) {
         /* The host on its own line, so a link to an unexpected place
            stands out before anyone opens it (lore only passes links to the
            CLI's own sign-in hosts). */
         const step = el("p", "");
-        step.append(document.createTextNode("1. Sign in with your own account at "));
+        step.append(document.createTextNode(loreText("1. Sign in with your own account at ")));
         step.append(el("strong", "builtin-host", login.url_host));
         step.append(document.createTextNode(":"));
         box.append(step);
@@ -380,9 +380,9 @@
         box.append(linkLine);
       }
       if (login.code) {
-        box.append(el("p", "", "2. Enter this one-time code there:"));
+        box.append(el("p", "", loreText("2. Enter this one-time code there:")));
         box.append(el("p", "builtin-code", login.code));
-        box.append(el("p", "muted small-text", "Device code sign-in must be allowed in your ChatGPT security settings. This page notices when it is done."));
+        box.append(el("p", "muted small-text", loreText("Device code sign-in must be allowed in your ChatGPT security settings. This page notices when it is done.")));
       }
       if (login.needs_code) {
         const form = el("form", "board-form builtin-inline");
@@ -391,9 +391,9 @@
         field.type = "password";
         field.autocomplete = "off";
         field.spellcheck = false;
-        field.placeholder = "2. Paste the code the page shows";
-        field.setAttribute("aria-label", "Sign-in code");
-        const send = el("button", "ghost small", "Send code");
+        field.placeholder = loreText("2. Paste the code the page shows");
+        field.setAttribute("aria-label", loreText("Sign-in code"));
+        const send = el("button", "ghost small", loreText("Send code"));
         send.type = "submit";
         form.append(field, send);
         form.addEventListener("submit", async (event) => {
@@ -405,10 +405,10 @@
           const result = await post(url(agent.name, "/login/code"), { code }).catch(() => null);
           send.disabled = false;
           if (!result || !result.ok) {
-            status((result && result.body.error) || "The code could not be passed on.", "bad");
+            status((result && result.body.error) || loreText("The code could not be passed on."), "bad");
             return;
           }
-          status("Code sent; waiting for the sign-in to finish…", "ok");
+          status(loreText("Code sent; waiting for the sign-in to finish…"), "ok");
           replaceAgent(result.body.agent);
           render();
           schedule();
@@ -417,14 +417,14 @@
       }
       if (!login.url && login.message) box.append(el("pre", "builtin-detail", login.message));
     }
-    if (login.state === "done") box.append(el("p", "ok", "Signed in."));
+    if (login.state === "done") box.append(el("p", "ok", loreText("Signed in.")));
     if (login.state === "failed") {
       box.append(el("p", "bad", "The sign-in did not finish."));
       if (login.message) box.append(el("pre", "builtin-detail", login.message));
     }
     const actions = el("div", "board-actions");
     const open = ["starting", "waiting"].includes(login.state);
-    actions.append(button(open ? "Cancel sign-in" : "Dismiss", "", async () => {
+    actions.append(button(open ? loreText("Cancel sign-in") : loreText("Dismiss"), "", async () => {
       const result = await post(url(agent.name, "/login/cancel")).catch(() => null);
       if (result && result.ok) replaceAgent(result.body.agent);
       await load();
@@ -438,20 +438,20 @@
     const busy = ui.busy.has(agent.name);
     const add = (node) => { node.disabled = busy || !agent.connected; actions.append(node); };
     for (const method of agent.methods || []) {
-      const label = (KIND_METHOD_LABEL[agent.kind] || {})[method] || METHOD_LABEL[method] || "Sign in";
+      const label = (KIND_METHOD_LABEL[agent.kind] || {})[method] || METHOD_LABEL[method] || loreText("Sign in");
       add(button(label, "", () => startLogin(agent, method)));
     }
     /* An opencode agent's keys are per provider (providerBox), once the
        runner has said which it offers. */
     const perProvider = agent.kind === "opencode" && (agent.keys || []).length > 0;
     for (const credential of perProvider ? [] : agent.credentials || []) {
-      add(button(`Paste ${credential.label}`, "", () => {
+      add(button(loreText("Paste {0}", credential.label), "", () => {
         ui.credential[agent.name] = ui.credential[agent.name] === credential.id ? undefined : credential.id;
         render();
       }));
     }
-    add(button("Check", "", () => refreshAgent(agent)));
-    if (agent.signed_in) add(button("Sign out", "danger", () => signOut(agent)));
+    add(button(loreText("Check"), "", () => refreshAgent(agent)));
+    if (agent.signed_in) add(button(loreText("Sign out"), "danger", () => signOut(agent)));
     if (!perProvider) return actions;
     const wrap = el("div", "");
     wrap.append(providerBox(agent), actions);
@@ -472,7 +472,7 @@
 
   function startLogin(agent, method) {
     return withBusy(agent, async () => {
-      status(`Starting the sign-in of ${agent.name}…`);
+      status(loreText("Starting the sign-in of {0}…", agent.name));
       const result = await post(url(agent.name, "/login"), { method }).catch(() => null);
       if (!result || !result.ok) {
         status((result && result.body.error) || "The sign-in could not be started.", "bad");
@@ -486,27 +486,27 @@
 
   function refreshAgent(agent) {
     return withBusy(agent, async () => {
-      status(`Asking ${agent.name}…`);
+      status(loreText("Asking {0}…", agent.name));
       const result = await post(url(agent.name, "/refresh")).catch(() => null);
       if (!result || !result.ok) {
-        status((result && result.body.error) || `${agent.name} did not answer.`, "bad");
+        status((result && result.body.error) || loreText("{0} did not answer.", agent.name), "bad");
         return;
       }
       replaceAgent(result.body.agent);
-      status(`${agent.name} is ${result.body.agent.signed_in ? "signed in" : "not signed in"}.`, "ok");
+      status(loreText("{0} is {1}.", agent.name, result.body.agent.signed_in ? loreText("signed in") : loreText("not signed in")), "ok");
     });
   }
 
   function signOut(agent) {
-    if (!window.confirm(`Sign ${agent.name} out?\n\nIts stored sign-in is removed from its container's volume.`)) return;
+    if (!window.confirm(loreText("Sign {0} out?\n\nIts stored sign-in is removed from its container's volume.", agent.name))) return;
     return withBusy(agent, async () => {
       const result = await post(url(agent.name, "/logout")).catch(() => null);
       if (!result || !result.ok) {
-        status((result && result.body.error) || "Signing out failed.", "bad");
+        status((result && result.body.error) || loreText("Signing out failed."), "bad");
         return;
       }
       replaceAgent(result.body.agent);
-      status(`${agent.name} is signed out.`, "ok");
+      status(loreText("{0} is signed out.", agent.name), "ok");
     });
   }
 
@@ -530,13 +530,13 @@
     }
     field.autocomplete = "off";
     field.spellcheck = false;
-    const what = key ? `${key.label} API key` : credential ? credential.label : kind;
+    const what = key ? loreText("{0} API key", key.label) : credential ? credential.label : kind;
     label.append(el("span", "", what + " for " + agent.name), field);
     const help = (provider && PROVIDER_HELP[provider]) || (KIND_CREDENTIAL_HELP[agent.kind] || {})[kind] || CREDENTIAL_HELP[kind];
-    form.append(label, el("p", "muted small-text", help + (kind === "api_key" ? " It is encrypted in API Keys and selected for this agent." : " The subscription sign-in stays in the agent's own volume.")));
+    form.append(label, el("p", "muted small-text", help + (kind === "api_key" ? loreText(" It is encrypted in API Keys and selected for this agent.") : loreText(" The subscription sign-in stays in the agent's own volume."))));
     const actions = el("div", "board-actions");
-    actions.append(button("Cancel", "", () => { ui.credential[agent.name] = undefined; render(); }));
-    const save = el("button", "ghost small", "Store");
+    actions.append(button(loreText("Cancel"), "", () => { ui.credential[agent.name] = undefined; render(); }));
+    const save = el("button", "ghost small", loreText("Store"));
     save.type = "submit";
     actions.append(save);
     form.append(actions);
@@ -551,12 +551,12 @@
       const result = await post(url(agent.name, "/credential"), payload).catch(() => null);
       save.disabled = false;
       if (!result || !result.ok) {
-        status((result && result.body.error) || "The credential could not be stored.", "bad");
+        status((result && result.body.error) || loreText("The credential could not be stored."), "bad");
         return;
       }
       ui.credential[agent.name] = undefined;
       replaceAgent(result.body.agent);
-      status(kind === "api_key" ? "Saved in API Keys. The selected key applies when the runner is idle." : `Stored in ${agent.name}'s volume; it is ${result.body.agent.signed_in ? "signed in" : "not signed in yet"}.`, "ok");
+      status(kind === "api_key" ? loreText("Saved in API Keys. The selected key applies when the runner is idle.") : loreText("Stored in {0}'s volume; it is {1}.", agent.name, result.body.agent.signed_in ? loreText("signed in") : loreText("not signed in yet")), "ok");
       document.activeElement && document.activeElement.blur();
       render();
     });
@@ -577,7 +577,7 @@
     model.maxLength = 100;
     model.spellcheck = false;
     model.value = value("model");
-    model.placeholder = "the CLI's default";
+    model.placeholder = loreText("the CLI's default");
     const listId = "builtin-models-" + agent.name.replace(/[^a-z0-9_-]/gi, "");
     model.setAttribute("list", listId);
     const options = el("datalist");
@@ -589,14 +589,14 @@
     }
     model.addEventListener("input", remember("model", (node) => node.value));
     const modelField = el("label", "board-field");
-    const source = agent.models && agent.models.source === "cli" ? "listed by the CLI" : "pick one or type a name";
+    const source = agent.models && agent.models.source === "cli" ? loreText("listed by the CLI") : loreText("pick one or type a name");
     if (agent.kind === "opencode") {
       /* opencode: only the models of providers with a key, grouped by
          provider; empty starts with the agent's default. */
-      model.placeholder = agent.default_model ? `default: ${agent.default_model}` : "no API key stored";
+      model.placeholder = agent.default_model ? loreText("default: {0}", agent.default_model) : loreText("no API key stored");
       const pick = el("select", "builtin-model-pick");
-      pick.setAttribute("aria-label", "Pick a model");
-      const first = el("option", "", agent.default_model ? `the default (${agent.default_model})` : "pick a model");
+      pick.setAttribute("aria-label", loreText("Pick a model"));
+      const first = el("option", "", agent.default_model ? loreText("the default ({0})", agent.default_model) : loreText("pick a model"));
       first.value = "";
       pick.append(first);
       const groups = new Map();
@@ -619,10 +619,10 @@
         model.value = pick.value;
         ui.drafts[agent.name] = { ...(ui.drafts[agent.name] || {}), model: pick.value };
       });
-      const title = groups.size ? "models of the providers with a key, or type one" : "no API key stored";
-      modelField.append(el("span", "", `Default model (${title})`), pick, model, options);
+      const title = groups.size ? loreText("models of the providers with a key, or type one") : loreText("no API key stored");
+      modelField.append(el("span", "", loreText("Default model ({0})", title)), pick, model, options);
     } else {
-      modelField.append(el("span", "", `Default model (${source})`), model, options);
+      modelField.append(el("span", "", loreText("Default model ({0})", source)), model, options);
     }
 
     const check = (key, text) => {
@@ -642,29 +642,29 @@
     cap.value = String(value("daily_cap"));
     cap.addEventListener("input", remember("daily_cap", (node) => node.value));
     const capField = el("label", "board-field");
-    capField.append(el("span", "", "Board tasks a day"), cap);
+    capField.append(el("span", "", loreText("Board tasks a day")), cap);
 
     const hours = el("input");
     hours.type = "text";
     hours.maxLength = 11;
-    hours.placeholder = "always, or 08:00-20:00";
+    hours.placeholder = loreText("always, or 08:00-20:00");
     hours.value = value("active_hours");
     hours.addEventListener("input", remember("active_hours", (node) => node.value));
     const hoursField = el("label", "board-field");
-    hoursField.append(el("span", "", "Active hours (UTC)"), hours);
+    hoursField.append(el("span", "", loreText("Active hours (UTC)")), hours);
 
     const row = el("div", "builtin-row");
     row.append(capField, hoursField);
     const checks = el("div", "builtin-row");
-    const enabledBox = check("enabled", "Works on idle board tasks");
-    const availableBox = check("available", "Available to help other agents");
+    const enabledBox = check("enabled", loreText("Works on idle board tasks"));
+    const availableBox = check("available", loreText("Available to help other agents"));
     checks.append(enabledBox, availableBox);
     /* Shown once the server knows the switch. */
     const readsBox = "read_other_services" in agent
-      ? check("read_other_services", "May read other services during runs")
+      ? check("read_other_services", loreText("May read other services during runs"))
       : null;
     const readsNote = readsBox && el("p", "muted small-text builtin-help-note",
-      "Off: a run reads only the services its task names. On: it may also read what the task's author may read (mail, other repositories, Dokploy, Cloudflare), and could copy it into its commit.");
+      loreText("Off: a run reads only the services its task names. On: it may also read what the task's author may read (mail, other repositories, Dokploy, Cloudflare), and could copy it into its commit."));
 
     // What the CLI in a terminal may do with the services (the agent's own
     // levels still apply on top).
@@ -680,18 +680,18 @@
       return node;
     };
     const terminalServices = select("terminal_services",
-      [["same", "same as the agent"], ["read", "read only"], ["off", "off"]], value("terminal_services") || "same");
+      [["same", loreText("same as the agent")], ["read", loreText("read only")], ["off", loreText("Off")]], value("terminal_services") || "same");
     const terminalField = el("label", "board-field");
-    terminalField.append(el("span", "", "Services in the terminal"), terminalServices);
+    terminalField.append(el("span", "", loreText("Services in the terminal")), terminalServices);
     const terminalNote = el("p", "muted small-text builtin-help-note",
-      "Caps what the CLI in this agent's terminals may do through lore (GitHub, GitLab, Dokploy, Cloudflare, mail, the repository tools). Runs are not affected.");
+      loreText("Caps what the CLI in this agent's terminals may do through lore (GitHub, GitLab, Dokploy, Cloudflare, mail, the repository tools). Runs are not affected."));
 
     const actions = el("div", "board-actions");
-    const save = el("button", "ghost small", "Save settings");
+    const save = el("button", "ghost small", loreText("Save settings"));
     save.type = "submit";
     actions.append(save);
     const helpNote = el("p", "muted small-text builtin-help-note",
-      "Available to help: while it is idle, your other agents may hand it a task (delegate) or ask it a question (ask, read-only) through lore. Off: it only works on board tasks.");
+      loreText("Available to help: while it is idle, your other agents may hand it a task (delegate) or ask it a question (ask, read-only) through lore. Off: it only works on board tasks."));
     form.append(modelField, checks, helpNote);
     if (readsBox) form.append(readsBox, readsNote);
     form.append(row, terminalField, terminalNote, actions);
@@ -714,12 +714,12 @@
       }).catch(() => null);
       save.disabled = false;
       if (!result || !result.ok) {
-        status((result && result.body.error) || "The settings could not be saved.", "bad");
+        status((result && result.body.error) || loreText("The settings could not be saved."), "bad");
         return;
       }
       delete ui.drafts[agent.name];
       replaceAgent(result.body.agent);
-      status(`Saved ${agent.name}.`, "ok");
+      status(loreText("Saved {0}.", agent.name), "ok");
       document.activeElement && document.activeElement.blur();
       render();
     });
@@ -732,14 +732,14 @@
      session is offered only by ending the running one (in its window). */
   function terminalActions(agent) {
     const row = el("div", "board-actions builtin-actions builtin-terminal");
-    row.append(button(sessionOf(agent, "cli") ? "Resume terminal" : "Open terminal", "",
+    row.append(button(sessionOf(agent, "cli") ? loreText("Resume terminal") : loreText("Open terminal"), "",
       () => openTerminal(agent, "cli")));
     const more = el("details", "builtin-more");
-    more.append(el("summary", "", "More"));
+    more.append(el("summary", "", loreText("More")));
     const inside = el("div", "builtin-more-body");
     inside.append(
-      button(sessionOf(agent, "shell") ? "Resume shell" : "Shell", "", () => openTerminal(agent, "shell")),
-      el("span", "muted small-text", "bash as the agent user, with its sign-in"),
+      button(sessionOf(agent, "shell") ? loreText("Resume shell") : loreText("Shell"), "", () => openTerminal(agent, "shell")),
+      el("span", "muted small-text", loreText("bash as the agent user, with its sign-in")),
     );
     if (sessionOf(agent, "shell")) more.open = true;
     more.append(inside);
@@ -819,13 +819,13 @@
     if (!term.win || term.confirm) return;
     const strip = el("div", "term-confirm");
     strip.setAttribute("role", "alertdialog");
-    strip.setAttribute("aria-label", "End the session?");
-    const yes = button("End session", "danger", () => {
+    strip.setAttribute("aria-label", loreText("End the session?"));
+    const yes = button(loreText("End session"), "danger", () => {
       closeConfirm(term);
       tellFrame(term, { type: "lore-terminal-command", command: "end" });
     });
-    const no = button("Keep it running", "", () => { closeConfirm(term); focusTerminal(term); });
-    strip.append(el("span", "", "End this session? The program and everything started in it stop."), yes, no);
+    const no = button(loreText("Keep it running"), "", () => { closeConfirm(term); focusTerminal(term); });
+    strip.append(el("span", "", loreText("End this session? The program and everything started in it stop.")), yes, no);
     strip.addEventListener("keydown", (event) => {
       if (event.key === "Escape") { event.preventDefault(); closeConfirm(term); focusTerminal(term); }
     });
@@ -860,7 +860,7 @@
       key, win: null, frame: null, bar: null, state: null, expand: null, action: null, end: null,
       confirm: null, closing: null, float: null,
     };
-    const label = `${mode === "shell" ? "Shell" : "Terminal"} of ${shown(agent)}`;
+    const label = loreText("{0} of {1}", mode === "shell" ? loreText("Shell") : loreText("Terminal"), shown(agent));
     const win = el("section", "term-win");
     win.setAttribute("role", "dialog");
     win.setAttribute("aria-label", label);
@@ -868,7 +868,7 @@
     win.dataset.mode = mode;
 
     const bar = el("div", "term-bar");
-    bar.title = "Drag to move · double-click to reset its size and place";
+    bar.title = loreText("Drag to move · double-click to reset its size and place");
     if (agent.avatar) {
       const image = el("img", "term-avatar");
       image.src = `/admin/avatars/${encodeURIComponent(agent.avatar)}.svg`;
@@ -876,23 +876,23 @@
       bar.append(image);
     }
     const title = el("div", "term-title");
-    const what = mode === "shell" ? "Shell as the agent user" : "The CLI's own interface";
+    const what = mode === "shell" ? loreText("Shell as the agent user") : loreText("The CLI's own interface");
     title.append(el("strong", "", shown(agent)),
       el("span", "muted", agent.display_name ? `${agent.name} · ${what}` : what));
-    const stateNode = el("span", "term-state connecting", "Connecting…");
+    const stateNode = el("span", "term-state connecting", loreText("Connecting…"));
     stateNode.setAttribute("role", "status");
     stateNode.setAttribute("aria-live", "polite");
     const buttons = el("div", "term-buttons");
-    const action = button("Reconnect", "", () => tellFrame(term, { type: "lore-terminal-command", command: "action" }));
+    const action = button(loreText("Reconnect"), "", () => tellFrame(term, { type: "lore-terminal-command", command: "action" }));
     action.hidden = true;
-    const expand = button("Expand", "", () => {
+    const expand = button(loreText("Expand"), "", () => {
       if (term.float) term.float.toggleExpand();
       focusTerminal(term);
     });
-    const hide = button("Hide", "", () => closeTerminal(term));
-    hide.title = "Close the window; the session goes on and Resume brings it back";
-    const end = button("End session", "danger", () => askEnd(term));
-    end.title = "Stop the program and everything started in it";
+    const hide = button(loreText("Hide"), "", () => closeTerminal(term));
+    hide.title = loreText("Close the window; the session goes on and Resume brings it back");
+    const end = button(loreText("End session"), "danger", () => askEnd(term));
+    end.title = loreText("Stop the program and everything started in it");
     end.hidden = true;
     buttons.append(action, expand, hide, end);
     bar.append(title, stateNode, buttons);
@@ -918,8 +918,8 @@
         focusTerminal(term);
       },
       onApply: (max) => {
-        expand.textContent = max ? "Restore" : "Expand";
-        expand.title = max ? "Back to the window's own size and place" : "Fill the page with the terminal";
+        expand.textContent = max ? loreText("Restore") : loreText("Expand");
+        expand.title = max ? loreText("Back to the window's own size and place") : loreText("Fill the page with the terminal");
         expand.setAttribute("aria-pressed", String(max));
       },
     });
@@ -1041,8 +1041,8 @@
     closeMenu(false);
     const menu = el("div", "term-menu");
     menu.setAttribute("role", "menu");
-    menu.setAttribute("aria-label", "Open the terminal of");
-    menu.append(el("div", "term-menu-head", "Open a terminal"));
+    menu.setAttribute("aria-label", loreText("Open the terminal of"));
+    menu.append(el("div", "term-menu-head", loreText("Open a terminal")));
     const last = lastAgent();
     const agents = launch.agents.filter((agent) => agent.connected)
       .sort((a, b) => (b.name === last) - (a.name === last));
@@ -1056,16 +1056,16 @@
       image.alt = "";
       const text = el("span", "term-menu-text");
       text.append(el("strong", "", shown(agent)),
-        el("span", agent.signed_in ? "ok" : "warn", agent.signed_in ? "signed in" : "not signed in"));
+        el("span", agent.signed_in ? "ok" : "warn", agent.signed_in ? loreText("signed in") : loreText("not signed in")));
       const running = sessionOf(agent, "cli");
       if (running) {
-        text.append(el("span", "muted", `session running since ${clock(running.started_at)}, last output ${agoUnix(running.last_output_at)}`));
+        text.append(el("span", "muted", loreText("session running since {0}, last output {1}", clock(running.started_at), agoUnix(running.last_output_at))));
       }
       item.append(image, text);
       if (agent.display_name) item.title = agent.name;
-      if (terms.has(termKey(agent.name, "cli"))) item.append(el("span", "term-menu-resume", "Shown"));
-      else if (running) item.append(el("span", "term-menu-resume", "Resume"));
-      else if (agent.name === last) item.append(el("span", "muted small-text", "last"));
+      if (terms.has(termKey(agent.name, "cli"))) item.append(el("span", "term-menu-resume", loreText("Shown")));
+      else if (running) item.append(el("span", "term-menu-resume", loreText("Resume")));
+      else if (agent.name === last) item.append(el("span", "muted small-text", loreText("last")));
       item.addEventListener("click", () => pickAgent(agent));
       menu.append(item);
     }
@@ -1158,8 +1158,8 @@
   const OUTPUT_KEEP = 400;
   const STATUS_LABEL = {
     starting: "starting", running: "running", pushed: "pushed", done: "done", failed: "failed",
-    stopped: "stopped", timeout: "timed out", interrupted: "interrupted", answered: "answered",
-    busy: "container busy, retried later",
+    stopped: "stopped", timeout: loreText("timed out"), interrupted: "interrupted", answered: "answered",
+    busy: loreText("container busy, retried later"),
   };
 
   async function loadRunner() {
@@ -1198,13 +1198,13 @@
 
   function outputBox(id) {
     if (runner.denied || (runner.data && !runner.data.manage)) {
-      return el("p", "muted small-text runner-denied", "The output of runs is shown only with the agents permission.");
+      return el("p", "muted small-text runner-denied", loreText("The output of runs is shown only with the agents permission."));
     }
     const pre = el("pre", "runner-output");
     pre.dataset.run = id;
-    pre.setAttribute("aria-label", "Output of run " + id);
+    pre.setAttribute("aria-label", loreText("Output of run ") + id);
     for (const item of runner.lines.get(id) || []) pre.append(outputLine(item));
-    if (!pre.childNodes.length) pre.append(el("span", "muted", "No output yet."));
+    if (!pre.childNodes.length) pre.append(el("span", "muted", loreText("No output yet.")));
     requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; });
     return pre;
   }
@@ -1217,16 +1217,16 @@
     const start = Date.parse(from), end = to ? Date.parse(to) : Date.now();
     if (isNaN(start) || isNaN(end)) return "";
     const m = Math.max(0, Math.round((end - start) / 60000));
-    return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+    return m < 60 ? loreText("{0} min", m) : loreText("{0} h {1} min", Math.floor(m / 60), m % 60);
   }
 
   /* What a run is, in a few words: a board task, a task another agent
      handed over, or a question another agent asked. */
   function runWhat(run) {
-    const by = run.requested_by ? ` · asked by ${run.requested_by}` : "";
-    if (run.kind === "chat") return `question${run.requested_by ? ` from ${run.requested_by}` : ""}`;
-    if (run.kind === "help") return `task #${run.task_id} (help)${by}`;
-    return `task #${run.task_id}`;
+    const by = run.requested_by ? loreText(" · asked by {0}", run.requested_by) : "";
+    if (run.kind === "chat") return `question${run.requested_by ? loreText(" from {0}", run.requested_by) : ""}`;
+    if (run.kind === "help") return loreText("task #{0} (help){1}", run.task_id, by);
+    return loreText("task #{0}", run.task_id);
   }
 
   function renderRunner() {
@@ -1244,12 +1244,12 @@
         pill(run.stopping ? "stopping" : STATUS_LABEL[run.status] || run.status, "open"));
       item.append(head);
       item.append(el("div", "board-meta",
-        [run.task_title, run.repo || (run.kind === "chat" ? "no checkout, read-only" : ""),
-          run.model || "default model", minutes(run.started_at)].filter(Boolean).join(" · ")));
+        [run.task_title, run.repo || (run.kind === "chat" ? loreText("no checkout, read-only") : ""),
+          run.model || loreText("default model"), minutes(run.started_at)].filter(Boolean).join(" · ")));
       item.append(outputBox(run.id));
       if (data.manage && !run.stopping) {
         const row = el("div", "board-actions");
-        row.append(button("Stop", "danger", () => stopRun(run)));
+        row.append(button(loreText("Stop"), "danger", () => stopRun(run)));
         item.append(row);
       }
       active.append(item);
@@ -1257,15 +1257,15 @@
     const waiting = data.agents.filter((agent) => !agent.ready).map((agent) => `${agent.agent}: ${agent.why}`);
     const ready = data.agents.filter((agent) => agent.ready).map((agent) => agent.agent);
     $("runner-summary").textContent = data.active.length
-      ? `${data.active.length} running`
-      : ready.length ? `ready: ${ready.join(", ")}` : "no agent is ready";
+      ? loreText("{0} running", data.active.length)
+      : ready.length ? loreText("ready: {0}", ready.join(", ")) : loreText("no agent is ready");
     $("runner-summary").title = waiting.join("\n");
 
     const queue = $("runner-queue");
     queue.replaceChildren();
     const eligible = data.queue.filter((task) => task.state === "eligible").length;
-    $("runner-queue-count").textContent = `(${data.queue.length} open, ${eligible} eligible · idle after ${data.settings.idle_minutes} min)`;
-    if (!data.queue.length) queue.append(el("li", "runner-why", "No open, unclaimed tasks."));
+    $("runner-queue-count").textContent = loreText("({0} open, {1} eligible · idle after {2} min)", data.queue.length, eligible, data.settings.idle_minutes);
+    if (!data.queue.length) queue.append(el("li", "runner-why", loreText("No open, unclaimed tasks.")));
     for (const task of data.queue) {
       const item = el("li");
       item.append(el("span", "runner-line", `#${task.id} ${task.title} · ${task.project}`),
@@ -1277,14 +1277,14 @@
     history.replaceChildren();
     const ended = data.history.filter((run) => !["starting", "running"].includes(run.status));
     $("runner-history-count").textContent = `(${ended.length})`;
-    if (!ended.length) history.append(el("li", "runner-why", "No runs yet."));
+    if (!ended.length) history.append(el("li", "runner-why", loreText("No runs yet.")));
     for (const run of ended) {
       const item = el("li");
       const line = `${run.agent} · ${runWhat(run)} · ${STATUS_LABEL[run.status] || run.status}`
         + ` · ${minutes(run.started_at, run.ended_at)}` + (run.commit ? ` · ${run.commit.slice(0, 10)}` : "");
       item.append(el("span", "runner-line", line), el("span", "runner-why", run.summary ? `${day(run.created_at)} · ${run.summary}` : day(run.created_at)));
       if (data.manage && !runner.denied) {
-        const show = button(runner.open.has(run.id) ? "Hide output" : "Show output", "", async () => {
+        const show = button(runner.open.has(run.id) ? loreText("Hide output") : loreText("Show output"), "", async () => {
           if (runner.open.has(run.id)) runner.open.delete(run.id);
           else { runner.open.add(run.id); await loadOutput(run.id); }
           renderRunner();
@@ -1298,15 +1298,15 @@
 
   async function stopRun(run) {
     const after = run.kind === "chat"
-      ? "the agent that asked is told there is no answer"
-      : "the task is released with a note";
-    if (!window.confirm(`Stop ${run.agent}'s run (${runWhat(run)})?\n\nIts token stops working at once; ${after}.`)) return;
+      ? loreText("the agent that asked is told there is no answer")
+      : loreText("the task is released with a note");
+    if (!window.confirm(loreText("Stop {0}'s run ({1})?\n\nIts token stops working at once; {2}.", run.agent, runWhat(run), after))) return;
     const result = await post(url(run.agent, "/stop")).catch(() => null);
     if (!result || !result.ok) {
-      status((result && result.body.error) || "The run could not be stopped.", "bad");
+      status((result && result.body.error) || loreText("The run could not be stopped."), "bad");
       return;
     }
-    status(`Stopping ${run.agent}'s run…`, "ok");
+    status(loreText("Stopping {0}'s run…", run.agent), "ok");
     await loadRunner();
   }
 

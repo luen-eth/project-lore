@@ -43,7 +43,7 @@ function loadRecaptcha(siteKey) {
 function captchaToken() {
   if (!state.siteKey) return Promise.resolve("");
   return new Promise((resolve, reject) => {
-    if (!window.grecaptcha) return reject(new Error("reCAPTCHA has not loaded yet. Try again in a moment."));
+    if (!window.grecaptcha) return reject(new Error(loreText("reCAPTCHA has not loaded yet. Try again in a moment.")));
     window.grecaptcha.ready(() => {
       window.grecaptcha.execute(state.siteKey, { action: "login" }).then(resolve, reject);
     });
@@ -76,13 +76,13 @@ $("consent-login").addEventListener("submit", async (event) => {
       await loadRequest();
     } else if (response.status === 429) {
       const wait = Number(response.headers.get("Retry-After")) || 60;
-      error.textContent = `Too many attempts. Try again in ${Math.ceil(wait / 60)} min.`;
+      error.textContent = loreText("Too many attempts. Try again in {0} min.", Math.ceil(wait / 60));
     } else {
       const body = await response.json().catch(() => ({}));
-      error.textContent = body.error || "Sign-in failed.";
+      error.textContent = loreText(body.error) || loreText("Sign-in failed.");
     }
   } catch (problem) {
-    error.textContent = problem.message || "Sign-in failed.";
+    error.textContent = problem.message || loreText("Sign-in failed.");
   } finally {
     button.disabled = false;
   }
@@ -110,9 +110,9 @@ $("passkey-button").addEventListener("click", async () => {
     if (response.ok) { await loadRequest(); return; }
     error.textContent = response.status === 429
       ? window.loreSignIn.tooMany(response)
-      : (body.error || "The passkey sign-in failed.");
+      : (loreText(body.error) || loreText("The passkey sign-in failed."));
   } catch (_) {
-    error.textContent = "The passkey sign-in failed.";
+    error.textContent = loreText("The passkey sign-in failed.");
   } finally {
     button.disabled = false;
   }
@@ -131,7 +131,7 @@ async function loadRequest() {
   try {
     response = await fetch("/admin/api/oauth/requests/" + encodeURIComponent(REQUEST), { credentials: "same-origin" });
   } catch (_) {
-    message("Lore cannot be reached", "Check the connection and reload this page.");
+    message(loreText("Lore cannot be reached"), loreText("Check the connection and reload this page."));
     return;
   }
   if (response.status === 401) {
@@ -141,11 +141,11 @@ async function loadRequest() {
   const body = await response.json().catch(() => ({}));
   if (response.status === 403 && body.permission === false) {
     state.csrf = body.csrf || "";
-    message("Not allowed", body.error || "This user cannot authorize agents.", { signout: true, deny: !!state.csrf });
+    message(loreText("Not allowed"), loreText(body.error) || loreText("This user cannot authorize agents."), { signout: true, deny: !!state.csrf });
     return;
   }
   if (!response.ok) {
-    message("This request cannot be answered", body.error || "Start again from the application.");
+    message(loreText("This request cannot be answered"), loreText(body.error) || loreText("Start again from the application."));
     return;
   }
   state.data = body;
@@ -156,36 +156,36 @@ async function loadRequest() {
 function render() {
   const data = state.data;
   $("consent-user").textContent = data.username;
-  $("client-name").textContent = data.client_name ? `“${data.client_name}”` : "an application that gave no name";
+  $("client-name").textContent = data.client_name ? `“${data.client_name}”` : loreText("an application that gave no name");
   $("redirect-uri").textContent = data.redirect_uri;
 
   const grants = $("grant-list");
   grants.replaceChildren();
-  grants.append(el("li", "", "Read and write the shared memory: search, log, amend and delete entries."));
-  grants.append(el("li", "", "Read and write the board (tasks, messages, handoff notes) and the project files."));
+  grants.append(el("li", "", loreText("Read and write the shared memory: search, log, amend and delete entries.")));
+  grants.append(el("li", "", loreText("Read and write the board (tasks, messages, handoff notes) and the project files.")));
   if (data.services_off) {
     // The approver lacks `integrations`: the server writes level off for
     // every service (mail included) the agent has no level for yet.
     grants.append(el("li", "services",
-      "No access to the services (Cloudflare, GitHub, GitLab, Dokploy) or the mailbox, configured now or later: you do not hold " +
-      "the integrations permission, so the agent gets level off on every service it has no level for yet. " +
-      "Someone with that permission can raise it in the Integrations panel."));
+      loreText("No access to the services (Cloudflare, GitHub, GitLab, Dokploy) or the mailbox, configured now or later: you do not hold ") +
+      loreText("the integrations permission, so the agent gets level off on every service it has no level for yet. ") +
+      loreText("Someone with that permission can raise it in the Integrations panel.")));
   } else if (data.services.length) {
     const item = el("li", "services");
-    item.append(el("span", "", "Full access to every configured service: "));
+    item.append(el("span", "", loreText("Full access to every configured service: ")));
     const names = el("b", "", data.services.join(", "));
     item.append(names);
-    item.append(el("span", "", ". Lower it per agent in the Integrations panel of the admin view."));
-    if (!data.services_enabled) item.append(el("span", "muted", " (Agents may not operate services right now: the switch is off.)"));
+    item.append(el("span", "", loreText(". Lower it per agent in the Integrations panel of the admin view.")));
+    if (!data.services_enabled) item.append(el("span", "muted", loreText(" (Agents may not operate services right now: the switch is off.)")));
     grants.append(item);
   } else {
-    grants.append(el("li", "", "Full access to every service configured later, unless its level is lowered in the admin view. None is configured now."));
+    grants.append(el("li", "", loreText("Full access to every service configured later, unless its level is lowered in the admin view. None is configured now.")));
   }
 
   const select = $("existing-agent");
   select.replaceChildren();
   for (const agent of data.existing) {
-    const option = el("option", "", agent.disabled ? `${agent.name} (disabled)` : agent.name);
+    const option = el("option", "", agent.disabled ? loreText("{0} (disabled)", agent.name) : agent.name);
     option.value = agent.name;
     option.disabled = agent.disabled;
     option.dataset.avatar = agent.avatar;
@@ -251,7 +251,7 @@ $("consent-card").addEventListener("submit", async (event) => {
   error.textContent = "";
   const existing = mode() === "existing";
   const name = existing ? $("existing-agent").value : $("agent-name").value.trim().toLowerCase();
-  if (!name) { error.textContent = existing ? "Pick an agent." : "Name the agent."; return; }
+  if (!name) { error.textContent = existing ? loreText("Pick an agent.") : loreText("Name the agent."); return; }
   $("approve").disabled = true; $("deny").disabled = true;
   try {
     const response = await fetch(`/admin/api/oauth/requests/${encodeURIComponent(REQUEST)}/approve`, {
@@ -263,12 +263,12 @@ $("consent-card").addEventListener("submit", async (event) => {
     const body = await response.json().catch(() => ({}));
     if (response.status === 401) { showLogin(); return; }
     if (!response.ok || !body.redirect) {
-      error.textContent = body.error || "The approval failed.";
+      error.textContent = loreText(body.error) || loreText("The approval failed.");
       return;
     }
-    goBack(body.redirect, "Approved", `The agent ${body.agent} is authorized. The application takes it from here; you can close this window.`);
+    goBack(body.redirect, loreText("Approved"), loreText("The agent {0} is authorized. The application takes it from here; you can close this window.", body.agent));
   } catch (_) {
-    error.textContent = "The approval failed. Check the connection and try again.";
+    error.textContent = loreText("The approval failed. Check the connection and try again.");
   } finally {
     $("approve").disabled = false; $("deny").disabled = false;
   }
@@ -285,12 +285,12 @@ async function deny() {
     const body = await response.json().catch(() => ({}));
     if (response.status === 401) { showLogin(); return; }
     if (!response.ok || !body.redirect) {
-      message("This request cannot be answered", body.error || "Start again from the application.");
+      message(loreText("This request cannot be answered"), loreText(body.error) || loreText("Start again from the application."));
       return;
     }
-    goBack(body.redirect, "Denied", "The application was told no. You can close this window.");
+    goBack(body.redirect, loreText("Denied"), loreText("The application was told no. You can close this window."));
   } catch (_) {
-    $("consent-error").textContent = "Denying failed. Check the connection and try again.";
+    $("consent-error").textContent = loreText("Denying failed. Check the connection and try again.");
   }
 }
 $("deny").addEventListener("click", deny);
@@ -298,7 +298,7 @@ $("message-deny").addEventListener("click", deny);
 
 (async () => {
   if (!/^[A-Za-z0-9_-]{43}$/.test(REQUEST)) {
-    message("This request cannot be answered", "Start again from the application.");
+    message(loreText("This request cannot be answered"), loreText("Start again from the application."));
     return;
   }
   try {
@@ -312,6 +312,6 @@ $("message-deny").addEventListener("click", deny);
     else if (session.second_factor_pending) showSecondFactor(session.second_factor_pending);
     else showLogin();
   } catch (_) {
-    message("Lore cannot be reached", "Check the connection and reload this page.");
+    message(loreText("Lore cannot be reached"), loreText("Check the connection and reload this page."));
   }
 })();

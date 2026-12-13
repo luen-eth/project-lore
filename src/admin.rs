@@ -111,6 +111,8 @@ const SCRIPT: &str = include_str!("../assets/admin.js");
 const GRAPH_WORKER: &str = include_str!("../assets/graph-worker.js");
 const STYLE: &str = include_str!("../assets/admin.css");
 const CONSENT_SCRIPT: &str = include_str!("../assets/consent.js");
+const LOCALES_SCRIPT: &str = include_str!("../assets/locales.js");
+const I18N_SCRIPT: &str = include_str!("../assets/i18n.js");
 /// Passkeys and the second step of a sign-in, shared by the admin and the
 /// consent page.
 const SIGNIN_SCRIPT: &str = include_str!("../assets/signin.js");
@@ -255,6 +257,8 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/admin/icon.svg", Access::Public),
     ("GET", "/admin/backdrop.jpg", Access::Public),
     ("GET", "/admin/consent.js", Access::Public),
+    ("GET", "/admin/locales.js", Access::Public),
+    ("GET", "/admin/i18n.js", Access::Public),
     ("GET", "/admin/signin.js", Access::Public),
     ("GET", "/admin/consent.css", Access::Public),
     ("GET", "/admin/avatars/{file}", Access::Public),
@@ -1056,6 +1060,14 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
         .route(
             "/admin/consent.js",
             get(|| async { asset("text/javascript; charset=utf-8", CONSENT_SCRIPT) }),
+        )
+        .route(
+            "/admin/locales.js",
+            get(|| async { asset("text/javascript; charset=utf-8", LOCALES_SCRIPT) }),
+        )
+        .route(
+            "/admin/i18n.js",
+            get(|| async { asset("text/javascript; charset=utf-8", I18N_SCRIPT) }),
         )
         .route(
             "/admin/signin.js",
@@ -7679,6 +7691,8 @@ mod tests {
             "/admin",
             "/admin/app.js",
             "/admin/graph-worker.js",
+            "/admin/locales.js",
+            "/admin/i18n.js",
             "/admin/signin.js",
             "/admin/app.css",
             "/admin/builtin.js",

@@ -8,16 +8,17 @@
    Built with plain DOM (`textContent` only) so it satisfies the page CSP. */
 (() => {
   "use strict";
+  const { loreText } = typeof module === "undefined" ? window : require("./i18n.js");
 
   function modelChoices(body, provider) {
     if (!body || body.provider !== provider || !Array.isArray(body.models)) {
-      throw new Error("The model list could not be read. Please try again.");
+      throw new Error(loreText("The model list could not be read. Please try again."));
     }
     const seen = new Set();
     return body.models.map((model) => {
       if (!model || typeof model.id !== "string" || !model.id.trim() ||
           model.id.length > 200 || /[\u0000-\u001f\u007f]/.test(model.id)) {
-        throw new Error("The provider returned an invalid model list.");
+        throw new Error(loreText("The provider returned an invalid model list."));
       }
       return { id: model.id, name: typeof model.name === "string" && model.name.trim() ? model.name : model.id,
         lifecycle: model.lifecycle || "" };
@@ -45,7 +46,7 @@
           if (own !== revision) return;
           apply(modelChoices(body, provider));
         } catch (error) {
-          if (own === revision) fail(error.message || "Could not load models. Please try again.");
+          if (own === revision) fail(error.message || loreText("Could not load models. Please try again."));
         } finally {
           if (own === revision) pending(false);
         }
@@ -295,7 +296,7 @@
       }
       if (currentLoad(revision)) render();
     } catch (err) {
-      if (currentLoad(revision)) say(err.message || "Could not load WhatsApp status.", "bad");
+      if (currentLoad(revision)) say(err.message || loreText("Could not load WhatsApp status."), "bad");
     }
   }
 
@@ -357,11 +358,11 @@
     }
     const b = ui.data.bridge || {};
     if (b.connected && b.logged_in) {
-      badge.textContent = `Connected${b.phone ? " · " + b.phone : ""}${b.push_name ? " (" + b.push_name + ")" : ""}`;
+      badge.textContent = loreText("Connected{0}{1}", b.phone ? " · " + b.phone : "", b.push_name ? " (" + b.push_name + ")" : "");
     } else if (b.state === "qr") {
-      badge.textContent = "Waiting for QR scan / pairing code…";
+      badge.textContent = loreText("Waiting for QR scan / pairing code…");
     } else {
-      badge.textContent = b.state || "Disconnected";
+      badge.textContent = loreText(b.state || "Disconnected");
     }
   }
 
@@ -372,15 +373,15 @@
     scroll.replaceChildren();
     updateBadge();
     if (!ui.data) {
-      scroll.append(el("p", "muted small-text", "Loading…"));
+      scroll.append(el("p", "muted small-text", loreText("Loading…")));
       return;
     }
 
     const tabs = el("div", "board-filters");
     for (const [id, label] of [
-      ["messages", `Messages (${(ui.data.messages || []).length})`],
-      ["contacts", `Contacts / Rehber (${(ui.data.contacts || []).length})`],
-      ["connection", "Login & Assistant"],
+      ["messages", loreText("Messages ({0})", (ui.data.messages || []).length)],
+      ["contacts", loreText("Contacts / Rehber ({0})", (ui.data.contacts || []).length)],
+      ["connection", loreText("Login & Assistant")],
     ]) {
       const btn = button(label, ui.tab === id ? "active" : "", () => {
         ui.tab = id;
@@ -389,7 +390,7 @@
       if (ui.tab === id) btn.setAttribute("aria-pressed", "true");
       tabs.append(btn);
     }
-    tabs.append(button("Refresh", "", () => load()));
+    tabs.append(button(loreText("Refresh"), "", () => load()));
     scroll.append(tabs);
 
     if (ui.tab === "connection") {
@@ -406,8 +407,8 @@
     const card = el("section", "board-item wa-connection");
     const headRow = el("div", "board-item-head");
     headRow.append(
-      el("span", "board-title", "1. WhatsApp Login (QR Code or Phone Pairing Code)"),
-      el("span", "pill " + (b.connected ? "ok" : "muted"), b.connected ? "connected" : b.state || "disconnected")
+      el("span", "board-title", loreText("1. WhatsApp Login (QR Code or Phone Pairing Code)")),
+      el("span", "pill " + (b.connected ? "ok" : "muted"), b.connected ? loreText("connected") : loreText(b.state || "disconnected"))
     );
     card.append(headRow);
 
@@ -416,7 +417,7 @@
         el(
           "p",
           "small-text",
-          `Linked account: ${b.phone || b.jid || "paired"}${b.push_name ? " · " + b.push_name : ""}`
+          loreText("Linked account: {0}{1}", b.phone || b.jid || loreText("paired"), b.push_name ? " · " + b.push_name : "")
         )
       );
     } else {
@@ -424,7 +425,7 @@
         el(
           "p",
           "muted small-text",
-          "Link WhatsApp either by scanning a QR code (WhatsApp → Linked Devices → Link a Device) or by entering your phone number to get an 8-character pairing code."
+          loreText("Link WhatsApp either by scanning a QR code (WhatsApp → Linked Devices → Link a Device) or by entering your phone number to get an 8-character pairing code.")
         )
       );
     }
@@ -437,19 +438,19 @@
       const qrWrap = el("div", "wa-qr-box");
       const img = document.createElement("img");
       img.src = b.qr_svg;
-      img.alt = "WhatsApp Login QR Code";
+      img.alt = loreText("WhatsApp Login QR Code");
       img.width = 220;
       img.height = 220;
-      qrWrap.append(img, el("p", "muted small-text", "Open WhatsApp on your phone → Linked Devices → scan this QR code."));
+      qrWrap.append(img, el("p", "muted small-text", loreText("Open WhatsApp on your phone → Linked Devices → scan this QR code.")));
       card.append(qrWrap);
     }
 
     if (b.pairing_code && !b.logged_in) {
       const codeBox = el("div", "board-item");
       codeBox.append(
-        el("span", "muted small-text", `Pairing code for ${b.pairing_phone || "your phone"}:`),
+        el("span", "muted small-text", loreText("Pairing code for {0}:", b.pairing_phone || loreText("your phone"))),
         el("h3", "", b.pairing_code),
-        el("p", "muted small-text", "On your phone: WhatsApp → Linked Devices → Link with phone number instead → enter this code.")
+        el("p", "muted small-text", loreText("On your phone: WhatsApp → Linked Devices → Link with phone number instead → enter this code."))
       );
       card.append(codeBox);
     }
@@ -457,11 +458,11 @@
     if (mayIntegrations()) {
       const btnRow = el("div", "board-actions");
       btnRow.append(
-        button(b.logged_in ? "Reconnect" : "Show QR Code", "", async () => {
-          say("Starting WhatsApp QR login…");
+        button(b.logged_in ? loreText("Reconnect") : loreText("Show QR Code"), "", async () => {
+          say(loreText("Starting WhatsApp QR login…"));
           try {
             await requestJson("/admin/api/whatsapp/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-            say("Waiting for QR code…", "ok");
+            say(loreText("Waiting for QR code…"), "ok");
             setTimeout(load, 600);
           } catch (err) {
             say(err.message, "bad");
@@ -470,10 +471,10 @@
       );
       if (b.running || b.connected) {
         btnRow.append(
-          button("Disconnect", "", async () => {
+          button(loreText("Disconnect"), "", async () => {
             try {
               await requestJson("/admin/api/whatsapp/disconnect", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-              say("Disconnected.", "ok");
+              say(loreText("Disconnected."), "ok");
               load();
             } catch (err) {
               say(err.message, "bad");
@@ -483,11 +484,11 @@
       }
       if (b.logged_in) {
         btnRow.append(
-          button("Log out", "danger", async () => {
-            if (!confirm("Unlink this WhatsApp device session?")) return;
+          button(loreText("Log out"), "danger", async () => {
+            if (!confirm(loreText("Unlink this WhatsApp device session?"))) return;
             try {
               await requestJson("/admin/api/whatsapp/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-              say("Logged out of WhatsApp.", "ok");
+              say(loreText("Logged out of WhatsApp."), "ok");
               load();
             } catch (err) {
               say(err.message, "bad");
@@ -503,10 +504,10 @@
         phoneField.addEventListener("input", () => {
           ui.pairPhoneInput = phoneField.value;
         });
-        const pairBtn = button("Get Pairing Code", "", async () => {
+        const pairBtn = button(loreText("Get Pairing Code"), "", async () => {
           const phone = phoneField.value.trim();
           if (!phone) {
-            say("Enter the phone number with `+` country code first.", "bad");
+            say(loreText("Enter the phone number with `+` country code first."), "bad");
             return;
           }
           say("Requesting 8-character pairing code from WhatsApp…");
@@ -517,13 +518,13 @@
               body: JSON.stringify({ phone }),
             });
             ui.data.bridge = res.bridge;
-            say("Pairing code ready — enter it in WhatsApp on your phone.", "ok");
+            say(loreText("Pairing code ready — enter it in WhatsApp on your phone."), "ok");
             render();
           } catch (err) {
             say(err.message, "bad");
           }
         });
-        pairWrap.append(field("Or pair with phone number (+country)", phoneField), pairBtn);
+        pairWrap.append(field(loreText("Or pair with phone number (+country)"), phoneField), pairBtn);
         card.append(pairWrap);
       }
     }
@@ -542,13 +543,13 @@
     };
     const card = el("section", "board-item");
     card.append(
-      el("div", "board-item-head", "2. Personal Number & Lore Assistant")
+      el("div", "board-item-head", loreText("2. Personal Number & Lore Assistant"))
     );
     card.append(
       el(
         "p",
         "muted small-text",
-        "When a direct WhatsApp message arrives from your personal phone number, your selected model answers using your API key and works with Lore. Your existing permissions and confirmation password still apply."
+        loreText("When a direct WhatsApp message arrives from your personal phone number, your selected model answers using your API key and works with Lore. Your existing permissions and confirmation password still apply.")
       )
     );
 
@@ -557,7 +558,7 @@
         el(
           "p",
           "small-text",
-          `Owner phone: ${s.owner_phone || "not set"} · Provider: ${providerInfo(activeProvider).name} · Model: ${activeModel || "not selected"} · API key: ${providerInfo(activeProvider).has_key ? "set" : "not set"}`
+          loreText("Owner phone: {0} · Provider: {1} · Model: {2} · API key: {3}", s.owner_phone || loreText("not set"), providerInfo(activeProvider).name, activeModel || loreText("not selected"), providerInfo(activeProvider).has_key ? loreText("set") : loreText("not set"))
         )
       );
       return card;
@@ -566,7 +567,7 @@
     const enabledBox = input("checkbox", "", "");
     enabledBox.checked = !!s.assistant_enabled;
     const enabledLabel = el("label", "small-text");
-    enabledLabel.append(enabledBox, el("span", "", " Auto-reply & execute Lore commands for messages from my personal number"));
+    enabledLabel.append(enabledBox, el("span", "", loreText(" Auto-reply & execute Lore commands for messages from my personal number")));
 
     const ownerInput = input("text", "+900001234567", s.owner_phone || "");
     const providerSelect = document.createElement("select");
@@ -579,7 +580,7 @@
     providerSelect.value = activeProvider;
 
     const savedKeySelect = document.createElement("select");
-    const savedNone = el("option", "", "Current key / enter a new key below"); savedNone.value = "";
+    const savedNone = el("option", "", loreText("Current key / enter a new key below")); savedNone.value = "";
     savedKeySelect.append(savedNone);
     let vaultData = null;
     function populateSavedKeys() {
@@ -587,7 +588,7 @@
       const wanted = savedKeySelect.value || info.key_id || "";
       savedKeySelect.replaceChildren(savedNone.cloneNode(true));
       const keys = vaultData ? window.loreModelKeys.choices(vaultData.keys, providerSelect.value) :
-        info.key_id ? [{ id: info.key_id, name: info.key_name || "Saved key", hint: info.key_hint }] : [];
+        info.key_id ? [{ id: info.key_id, name: info.key_name || loreText("Saved key"), hint: info.key_hint }] : [];
       for (const key of keys) { const opt = el("option", "", `${key.name} · ••••${key.hint || ""}`); opt.value = key.id; savedKeySelect.append(opt); }
       savedKeySelect.value = keys.some(key => key.id === wanted) ? wanted : "";
     }
@@ -603,7 +604,7 @@
     modelStatus.setAttribute("aria-live", "polite");
     const promptInput = document.createElement("textarea");
     promptInput.rows = 3;
-    promptInput.placeholder = "Optional extra instructions for your WhatsApp assistant…";
+    promptInput.placeholder = loreText("Optional extra instructions for your WhatsApp assistant…");
     promptInput.value = s.system_prompt || "";
 
     let loading = false, saving = false, closed = false;
@@ -626,24 +627,24 @@
       loadButton.disabled = saving || loading || (!keyInput.value.trim() && !savedKeySelect.value && !providerInfo(providerSelect.value).has_key);
       saveButton.disabled = saving || loading;
       removeButton.disabled = saving || loading;
-      loadButton.textContent = loading ? "Loading models…" : "Load available models";
+      loadButton.textContent = loading ? loreText("Loading models…") : loreText("Load available models");
     }
     function seedSelection(changedKey) {
       available = new Set();
       modelSelect.replaceChildren();
       const info = providerInfo(providerSelect.value);
-      if (!changedKey && info.model) option(info.model, `${info.model} · saved selection`, true);
-      else option("", "Load models, then choose a model", true);
+      if (!changedKey && info.model) option(info.model, loreText("{0} · saved selection", info.model), true);
+      else option("", loreText("Load models, then choose a model"), true);
       modelSelect.value = !changedKey ? info.model || "" : "";
       keyInput.placeholder = info.has_key
-        ? `${info.key_source === "environment" ? "Configured on server" : "Saved"}${info.key_hint ? " (••••" + info.key_hint + ")" : ""} — leave empty to keep`
-        : "Enter your API key";
+        ? loreText("{0}{1} — leave empty to keep", info.key_source === "environment" ? loreText("Configured on server") : loreText("Saved"), info.key_hint ? " (••••" + info.key_hint + ")" : "")
+        : loreText("Enter your API key");
       removeButton.hidden = !info.has_stored_key;
-      report(changedKey ? "Load models with this key before saving." :
-        info.has_key ? "Load the provider's available models to change your selection." : "Enter an API key, then load its available models.");
+      report(changedKey ? loreText("Load models with this key before saving.") :
+        info.has_key ? loreText("Load the provider's available models to change your selection.") : loreText("Enter an API key, then load its available models."));
       busy();
     }
-    const loadButton = button("Load available models", "", () => loadModels());
+    const loadButton = button(loreText("Load available models"), "", () => loadModels());
     loadButton.dataset.waLoadModels = "";
     const discovery = createModelDiscovery({
       request: (payload) => requestJson("/admin/api/whatsapp/models", {
@@ -657,32 +658,32 @@
         const info = providerInfo(providerSelect.value);
         if (!available.has(selected)) {
           if (!keyInput.value.trim() && selected && selected === info.model) {
-            option(selected, `${selected} · saved model is not in this list`, true);
-          } else option("", "Choose a model", true);
+            option(selected, loreText("{0} · saved model is not in this list", selected), true);
+          } else option("", loreText("Choose a model"), true);
         }
         for (const model of models) {
           option(model.id, (model.name === model.id ? model.id : `${model.name} · ${model.id}`) +
-            (model.lifecycle === "deprecated" ? " · deprecated" : ""));
+            (model.lifecycle === "deprecated" ? loreText(" · deprecated") : ""));
         }
         modelSelect.value = available.has(selected) || (!keyInput.value.trim() && selected === info.model) ? selected : "";
-        report(models.length ? `${models.length} model${models.length === 1 ? "" : "s"} returned for this API key.` : "The provider returned no available models for this key.");
+        report(models.length ? loreText("{0} returned for this API key.", loreCount(models.length, "model")) : loreText("The provider returned no available models for this key."));
       },
       fail: (message) => report(message, true),
     });
     function loadModels() {
       if (closed || saving || !currentLoad(ui.loadRevision)) return;
       if (!keyInput.value.trim() && !savedKeySelect.value && !providerInfo(providerSelect.value).has_key) {
-        report("Enter an API key first.", true);
+        report(loreText("Enter an API key first."), true);
         keyInput.focus();
         return;
       }
       return discovery.load(providerSelect.value, keyInput.value, savedKeySelect.value);
     }
-    const saveButton = button("Save Config", "", async () => {
+    const saveButton = button(loreText("Save Config"), "", async () => {
       const provider = providerSelect.value, model = modelSelect.value, key = keyInput.value.trim();
       const changed = provider !== activeProvider || model !== activeModel || !!key || !!savedKeySelect.value && savedKeySelect.value !== providerInfo(provider).key_id;
       if (changed && (!model || !available.has(model))) {
-        report("Load models with this API key and choose a model before saving.", true);
+        report(loreText("Load models with this API key and choose a model before saving."), true);
         return;
       }
       saving = true;
@@ -703,7 +704,7 @@
         });
         keyInput.value = "";
         if (closed) return;
-        say("Saved WhatsApp assistant configuration.", "ok");
+        say(loreText("Saved WhatsApp assistant configuration."), "ok");
         await load();
       } catch (err) {
         if (!closed) say(err.message, "bad");
@@ -713,7 +714,7 @@
       }
     });
     saveButton.dataset.waSave = "";
-    const removeButton = button("Disconnect saved API key", "danger", async () => {
+    const removeButton = button(loreText("Disconnect saved API key"), "danger", async () => {
       saving = true;
       busy();
       try {
@@ -724,7 +725,7 @@
         });
         keyInput.value = "";
         if (closed) return;
-        say("Disconnected the provider key. The shared API Keys record is kept.", "ok");
+        say(loreText("Disconnected the provider key. The shared API Keys record is kept."), "ok");
         await load();
       } catch (err) {
         if (!closed) say(err.message, "bad");
@@ -754,11 +755,11 @@
     const actionsRow = el("div", "board-actions");
     actionsRow.append(saveButton, removeButton);
     const keyRow = el("div", "wa-key-controls");
-    keyRow.append(field("New API key (saved in API Keys)", keyInput), loadButton);
+    keyRow.append(field(loreText("New API key (saved in API Keys)"), keyInput), loadButton);
     const savedRow = el("div", "wa-key-controls");
-    savedRow.append(field("Saved API key", savedKeySelect));
+    savedRow.append(field(loreText("Saved API key"), savedKeySelect));
     if (window.loreModelKeys) {
-      savedRow.append(button("Manage API Keys", "", () => { closePanel(); window.loreModelKeys.open(); }));
+      savedRow.append(button(loreText("Manage API Keys"), "", () => { closePanel(); window.loreModelKeys.open(); }));
       window.loreModelKeys.metadata(true).then(data => {
         if (closed) return;
         vaultData = data; populateSavedKeys(); busy();
@@ -773,13 +774,13 @@
 
     card.append(
       enabledLabel,
-      field("My personal phone number (+country code)", ownerInput),
-      field("Assistant provider", providerSelect),
+      field(loreText("My personal phone number (+country code)"), ownerInput),
+      field(loreText("Assistant provider"), providerSelect),
       savedRow,
       keyRow,
-      field("Assistant model", modelSelect),
+      field(loreText("Assistant model"), modelSelect),
       modelStatus,
-      field("Extra assistant instructions (optional)", promptInput),
+      field(loreText("Extra assistant instructions (optional)"), promptInput),
       actionsRow,
       renderPasswordBox(s),
       renderReportsBox(s)
@@ -793,16 +794,16 @@
   function renderPasswordBox(s) {
     const box = el("section", "board-item wa-box");
     box.append(
-      el("h4", "", "Confirmation password"),
+      el("h4", "", loreText("Confirmation password")),
       el(
         "p",
         "muted small-text",
         s.has_password
-          ? "Set. Changes, vault and database reads, ssh and mail sending from WhatsApp wait until you send this password as a message on its own; it then stays open for 10 minutes."
-          : "Not set: the assistant can change things without asking. Set one to be asked for it on WhatsApp first."
+          ? loreText("Set. Changes, vault and database reads, ssh and mail sending from WhatsApp wait until you send this password as a message on its own; it then stays open for 10 minutes.")
+          : loreText("Not set: the assistant can change things without asking. Set one to be asked for it on WhatsApp first.")
       )
     );
-    const passInput = input("password", s.has_password ? "New password (one word, 6+ characters)" : "One word, 6+ characters", "");
+    const passInput = input("password", s.has_password ? loreText("New password (one word, 6+ characters)") : loreText("One word, 6+ characters"), "");
     passInput.autocomplete = "new-password";
     const row = el("div", "board-actions");
     const save = async (password, done) => {
@@ -820,18 +821,18 @@
       }
     };
     row.append(
-      button(s.has_password ? "Change password" : "Set password", "", () => {
+      button(s.has_password ? loreText("Change password") : loreText("Set password"), "", () => {
         if (!passInput.value.trim()) {
-          say("Type the password first.", "bad");
+          say(loreText("Type the password first."), "bad");
           return;
         }
-        save(passInput.value.trim(), "Saved the WhatsApp confirmation password.");
+        save(passInput.value.trim(), loreText("Saved the WhatsApp confirmation password."));
       })
     );
     if (s.has_password) {
-      row.append(button("Remove password", "danger", () => save("", "Removed the WhatsApp confirmation password.")));
+      row.append(button(loreText("Remove password"), "danger", () => save("", loreText("Removed the WhatsApp confirmation password."))));
     }
-    box.append(field("Password", passInput), row);
+    box.append(field(loreText("Password"), passInput), row);
     return box;
   }
 
@@ -839,8 +840,8 @@
   function renderReportsBox(s) {
     const box = el("section", "board-item wa-box");
     box.append(
-      el("h4", "", "Reports on WhatsApp"),
-      el("p", "muted small-text", "lore sends you a WhatsApp message when one of these happens (at most 20 every 10 minutes).")
+      el("h4", "", loreText("Reports on WhatsApp")),
+      el("p", "muted small-text", loreText("lore sends you a WhatsApp message when one of these happens (at most 20 every 10 minutes)."))
     );
     const chosen = new Set(s.notify || []);
     const boxes = [];
@@ -855,14 +856,14 @@
     }
     const row = el("div", "board-actions");
     row.append(
-      button("Save reports", "", async () => {
+      button(loreText("Save reports"), "", async () => {
         try {
           await requestJson("/admin/api/whatsapp/settings", {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ notify: boxes.filter((b) => b.checked).map((b) => b.dataset.kind) }),
           });
-          say("Saved which reports go to WhatsApp.", "ok");
+          say(loreText("Saved which reports go to WhatsApp."), "ok");
           load();
         } catch (err) {
           say(err.message, "bad");
@@ -879,15 +880,15 @@
       const formCard = el("section", "board-item");
       const editing = ui.editingContact;
       formCard.append(
-        el("div", "board-item-head", editing ? `Edit Contact (${editing.phone})` : "Add or Name a Phone Number")
+        el("div", "board-item-head", editing ? loreText("Edit Contact ({0})", editing.phone) : loreText("Add or Name a Phone Number"))
       );
       const phoneIn = input("text", "+900001234567", editing ? editing.phone : "");
       const nameIn = input("text", "Ahmet Yılmaz", editing ? editing.name : "");
-      const tagsIn = input("text", "family, work…", editing ? editing.tags : "");
-      const notesIn = input("text", "Notes…", editing ? editing.notes : "");
+      const tagsIn = input("text", loreText("family, work…"), editing ? editing.tags : "");
+      const notesIn = input("text", loreText("Notes…"), editing ? editing.notes : "");
       const btnRow = el("div", "board-actions");
       btnRow.append(
-        button(editing ? "Update Contact" : "Save Contact", "", async () => {
+        button(editing ? loreText("Update Contact") : loreText("Save Contact"), "", async () => {
           try {
             await requestJson("/admin/api/whatsapp/contacts", {
               method: "POST",
@@ -900,7 +901,7 @@
               }),
             });
             ui.editingContact = null;
-            say("Saved contact to Rehber.", "ok");
+            say(loreText("Saved contact to Rehber."), "ok");
             load();
           } catch (err) {
             say(err.message, "bad");
@@ -909,17 +910,17 @@
       );
       if (editing) {
         btnRow.append(
-          button("Cancel", "", () => {
+          button(loreText("Cancel"), "", () => {
             ui.editingContact = null;
             render();
           })
         );
       }
       formCard.append(
-        field("Phone (+country)", phoneIn),
-        field("Name", nameIn),
-        field("Tags (optional)", tagsIn),
-        field("Notes (optional)", notesIn),
+        field(loreText("Phone (+country)"), phoneIn),
+        field(loreText("Name"), nameIn),
+        field(loreText("Tags (optional)"), tagsIn),
+        field(loreText("Notes (optional)"), notesIn),
         btnRow
       );
       wrap.append(formCard);
@@ -928,27 +929,27 @@
     const list = el("ul", "board-list");
     const contacts = ui.data.contacts || [];
     if (!contacts.length) {
-      list.append(el("li", "none", "No numbers in the address book yet."));
+      list.append(el("li", "none", loreText("No numbers in the address book yet.")));
     }
     for (const c of contacts) {
       const item = el("li", "board-item");
       const top = el("div", "board-item-head");
       const title = c.name
         ? `${visible(c.name)} (${c.phone})`
-        : `${c.phone}${c.push_name ? " · WhatsApp name: " + visible(c.push_name) : " · unnamed"}`;
+        : `${c.phone}${c.push_name ? loreText(" · WhatsApp name: ") + visible(c.push_name) : loreText(" · unnamed")}`;
       top.append(el("span", "board-title", title));
       if (c.tags) top.append(el("span", "pill muted", visible(c.tags)));
       item.append(top);
       if (c.notes) item.append(el("p", "small-text", visible(c.notes)));
       const meta = [];
-      if (c.updated_by) meta.push(`named by ${visible(c.updated_by)}`);
-      if (c.last_message_at) meta.push(`last msg ${c.last_message_at}`);
+      if (c.updated_by) meta.push(loreText("named by {0}", visible(c.updated_by)));
+      if (c.last_message_at) meta.push(loreText("last msg {0}", c.last_message_at));
       if (meta.length) item.append(el("p", "muted small-text", meta.join(" · ")));
 
       if (mayWrite()) {
         const rowBtns = el("div", "board-actions");
         rowBtns.append(
-          button(c.name ? "Rename / Edit" : "Name this number", "", () => {
+          button(c.name ? loreText("Rename / Edit") : loreText("Name this number"), "", () => {
             ui.editingContact = {
               phone: c.phone,
               name: c.name || c.push_name || "",
@@ -957,15 +958,15 @@
             };
             render();
           }),
-          button("Delete", "danger", async () => {
-            if (!confirm(`Remove ${c.phone} from contacts?`)) return;
+          button(loreText("Delete"), "danger", async () => {
+            if (!confirm(loreText("Remove {0} from contacts?", c.phone))) return;
             try {
               await requestJson("/admin/api/whatsapp/contacts/delete", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ phone: c.phone }),
               });
-              say(`Removed ${c.phone}.`, "ok");
+              say(loreText("Removed {0}.", c.phone), "ok");
               load();
             } catch (err) {
               say(err.message, "bad");
@@ -983,15 +984,15 @@
   function renderMessagesSection() {
     const wrap = el("div", "wa-messages");
     const note = ui.data && ui.data.bridge && ui.data.bridge.assistant_note;
-    if (note) wrap.append(el("p", "muted small-text wa-note", `Assistant: ${note}`));
+    if (note) wrap.append(el("p", "muted small-text wa-note", loreText("Assistant: {0}", note)));
     if (mayIntegrations() && ui.data.bridge && ui.data.bridge.connected) {
       const sendBox = el("section", "board-item");
-      sendBox.append(el("div", "board-item-head", "Send WhatsApp Message"));
-      const toIn = input("text", "Contact name or +900001234567", "");
-      const bodyIn = input("text", "Message text…", "");
-      const sendBtn = button("Send", "", async () => {
+      sendBox.append(el("div", "board-item-head", loreText("Send WhatsApp Message")));
+      const toIn = input("text", loreText("Contact name or {0}", "+900001234567"), "");
+      const bodyIn = input("text", loreText("Message text…"), "");
+      const sendBtn = button(loreText("Send"), "", async () => {
         if (!toIn.value.trim() || !bodyIn.value.trim()) {
-          say("Enter recipient and message text.", "bad");
+          say(loreText("Enter recipient and message text."), "bad");
           return;
         }
         try {
@@ -1001,30 +1002,30 @@
             body: JSON.stringify({ to: toIn.value.trim(), body: bodyIn.value }),
           });
           bodyIn.value = "";
-          say(`Sent to ${res.recipient}.`, "ok");
+          say(loreText("Sent to {0}.", res.recipient), "ok");
           load();
         } catch (err) {
           say(err.message, "bad");
         }
       });
-      sendBox.append(field("To (+phone or Rehber name)", toIn), field("Message", bodyIn), sendBtn);
+      sendBox.append(field(loreText("To (+phone or Rehber name)"), toIn), field(loreText("Message"), bodyIn), sendBtn);
       wrap.append(sendBox);
     }
 
     const filters = el("div", "board-filters wa-filters");
-    const contactFilter = input("text", "Filter by contact or +phone", ui.filter.contact);
+    const contactFilter = input("text", loreText("Filter by contact or +phone"), ui.filter.contact);
     const dirSelect = document.createElement("select");
     for (const [val, label] of [
-      ["", "Incoming & Outgoing"],
-      ["in", "Incoming only (←)"],
-      ["out", "Outgoing only (→)"],
+      ["", loreText("Incoming & Outgoing")],
+      ["in", loreText("Incoming only (←)")],
+      ["out", loreText("Outgoing only (→)")],
     ]) {
       const o = el("option", "", label);
       o.value = val;
       dirSelect.append(o);
     }
     dirSelect.value = ui.filter.direction;
-    const searchFilter = input("text", "Search text…", ui.filter.search);
+    const searchFilter = input("text", loreText("Search text…"), ui.filter.search);
     const apply = async () => {
       const revision = ++ui.loadRevision;
       ui.filter = {
@@ -1038,19 +1039,19 @@
     dirSelect.addEventListener("change", apply);
     contactFilter.addEventListener("change", apply);
     searchFilter.addEventListener("change", apply);
-    filters.append(contactFilter, dirSelect, searchFilter, button("Filter", "", apply));
+    filters.append(contactFilter, dirSelect, searchFilter, button(loreText("Filter"), "", apply));
     wrap.append(filters);
 
     const list = el("ul", "board-list");
     const messages = ui.data.messages || [];
     if (!messages.length) {
-      list.append(el("li", "none", "No WhatsApp messages recorded yet."));
+      list.append(el("li", "none", loreText("No WhatsApp messages recorded yet.")));
     }
     for (const m of messages) {
       const item = el("li", "board-item");
       const headRow = el("div", "board-item-head");
-      const dirLabel = m.direction === "in" ? "← Incoming" : "→ Outgoing";
-      const number = m.phone || "number hidden by WhatsApp";
+      const dirLabel = m.direction === "in" ? loreText("← Incoming") : loreText("→ Outgoing");
+      const number = m.phone || loreText("number hidden by WhatsApp");
       const who = m.contact_name
         ? `${visible(m.contact_name)} (${number})`
         : m.push_name
@@ -1063,7 +1064,7 @@
         ((settings.owner_lid && m.sender_lid === settings.owner_lid) ||
           (settings.owner_phone && m.sender_phone === settings.owner_phone));
       headRow.append(
-        el("span", "board-title", `${dirLabel} · ${who}${fromOwner ? " · you" : ""}`),
+        el("span", "board-title", `${dirLabel} · ${who}${fromOwner ? loreText(" · you") : ""}`),
         el("span", "muted small-text", `${m.timestamp}${m.source && m.source !== "whatsapp" ? " · " + visible(m.source) : ""}`)
       );
       item.append(headRow, el("p", "small-text", visible(m.body)));
@@ -1077,14 +1078,14 @@
         // Names this sender as the owner by WhatsApp's fixed id for them, not
         // by their display name, which anyone can copy.
         item.append(
-          button("This is me", "", async () => {
+          button(loreText("This is me"), "", async () => {
             try {
               await requestJson("/admin/api/whatsapp/owner", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ id: m.id }),
               });
-              say("Saved: the assistant now answers this sender's messages.", "ok");
+              say(loreText("Saved: the assistant now answers this sender's messages."), "ok");
               load();
             } catch (err) {
               say(err.message, "bad");
@@ -1094,7 +1095,7 @@
       }
       if (!m.contact_name && m.phone && mayWrite()) {
         item.append(
-          button("Save number to Rehber", "", () => {
+          button(loreText("Save number to Rehber"), "", () => {
             ui.editingContact = {
               phone: m.phone,
               name: m.push_name || "",

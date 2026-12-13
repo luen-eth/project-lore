@@ -85,11 +85,11 @@
   /* What a browser error from a passkey prompt means, in words. */
   function errorText(problem, creating) {
     const name = problem && problem.name;
-    if (name === "NotAllowedError") return "The passkey prompt was closed or timed out.";
-    if (name === "InvalidStateError" && creating) return "This authenticator already holds a passkey for you here.";
-    if (name === "SecurityError") return "Passkeys do not work on this address.";
-    if (name === "NotSupportedError") return "This browser or authenticator does not support what lore asks for.";
-    return (problem && problem.message) || "The passkey did not work.";
+    if (name === "NotAllowedError") return loreText("The passkey prompt was closed or timed out.");
+    if (name === "InvalidStateError" && creating) return loreText("This authenticator already holds a passkey for you here.");
+    if (name === "SecurityError") return loreText("Passkeys do not work on this address.");
+    if (name === "NotSupportedError") return loreText("This browser or authenticator does not support what lore asks for.");
+    return (problem && problem.message) || loreText("The passkey did not work.");
   }
 
   /* POSTs JSON; returns { response, body }. */
@@ -174,7 +174,7 @@
 
   function tooMany(response) {
     const wait = Number(response.headers.get("Retry-After")) || 60;
-    return `Too many attempts. Try again in ${Math.ceil(wait / 60)} min.`;
+    return loreText("Too many attempts. Try again in {0} min.", Math.ceil(wait / 60));
   }
 
   /* Wires the second-step card (same ids on both pages). `onDone(body)`
@@ -194,7 +194,7 @@
       $("sf-submit").hidden = !(on || methods.includes("totp"));
       $("sf-use-recovery").hidden = on || !methods.includes("recovery");
       $("sf-use-recovery").textContent = methods.includes("totp")
-        ? "Use a recovery code instead" : "Use a recovery code";
+        ? loreText("Use a recovery code instead") : loreText("Use a recovery code");
       const focus = on ? $("sf-recovery") : $("sf-code");
       if (!focus.closest("[hidden]")) focus.focus();
     }
@@ -209,7 +209,7 @@
       card.hidden = false;
       useRecovery(!methods.includes("totp") && methods.includes("recovery") && !methods.includes("passkey"));
       if (!methods.length) {
-        error.textContent = "None of your second steps can be checked here. Ask an administrator to reset your second steps.";
+        error.textContent = loreText("None of your second steps can be checked here. Ask an administrator to reset your second steps.");
       } else if (methods.includes("passkey") && !methods.includes("totp")) {
         $("sf-passkey").focus();
       }
@@ -231,10 +231,10 @@
       }
       if (body.restart) {
         hide();
-        handlers.onRestart(body.error || "Enter the password again.");
+        handlers.onRestart(loreText(body.error) || loreText("Enter the password again."));
         return;
       }
-      error.textContent = response.status === 429 ? tooMany(response) : (body.error || "That did not work.");
+      error.textContent = response.status === 429 ? tooMany(response) : (loreText(body.error) || loreText("That did not work."));
     }
 
     async function run(task) {
@@ -244,7 +244,7 @@
       try {
         await finish(await task());
       } catch (_) {
-        error.textContent = "Lore cannot be reached. Check the connection and try again.";
+        error.textContent = loreText("Lore cannot be reached. Check the connection and try again.");
       } finally {
         busy = false;
       }
@@ -254,7 +254,7 @@
       event.preventDefault();
       const recovery = !$("sf-recovery-field").hidden;
       const code = recovery ? $("sf-recovery").value : $("sf-code").value;
-      if (!code.trim()) { error.textContent = "Enter the code."; return; }
+      if (!code.trim()) { error.textContent = loreText("Enter the code."); return; }
       run(() => secondFactorCode(recovery ? "recovery" : "totp", code));
     });
     $("sf-passkey").addEventListener("click", () => run(secondFactorPasskey));

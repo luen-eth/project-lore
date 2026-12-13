@@ -49,7 +49,7 @@
 
   /* ---------- The panel ---------- */
 
-  const toggle = el("button", "ghost", "Browser");
+  const toggle = el("button", "ghost", loreText("Browser"));
   toggle.id = "browser-toggle";
   toggle.type = "button";
   toggle.hidden = true;
@@ -60,18 +60,18 @@
 
   /* The chip: brings the hidden window back while someone holds the
      browser. */
-  const chip = el("button", "ghost small browser-chip", "Browser");
+  const chip = el("button", "ghost small browser-chip", loreText("Browser"));
   chip.id = "browser-chip";
   chip.type = "button";
   chip.hidden = true;
-  chip.title = "Show the agent browser";
+  chip.title = loreText("Show the agent browser");
   actions.insertBefore(chip, actions.firstChild);
 
   const panel = el("div", "board browser-panel");
   panel.id = "browser-panel";
   panel.hidden = true;
   const head = el("div", "board-head");
-  head.append(el("h2", "", "Browser"));
+  head.append(el("h2", "", loreText("Browser")));
   const status = el("p", "small-text");
   status.setAttribute("role", "status");
   const scroll = el("div", "board-scroll");
@@ -135,27 +135,27 @@
     const manage = mayManage();
     scroll.replaceChildren();
     const s = data.state;
-    const intro = el("p", "muted small-text", "One headless Chrome tab the agents share, one at a time, for previews. Its only way out is lore's proxy: the hosts below and nothing else. It holds no credentials; its profile is deleted when it is released.");
+    const intro = el("p", "muted small-text", loreText("One headless Chrome tab the agents share, one at a time, for previews. Its only way out is lore's proxy: the hosts below and nothing else. It holds no credentials; its profile is deleted when it is released."));
     scroll.append(intro);
-    if (data.open_internet) scroll.append(el("p", "integrations-banner browser-open-warning", "Open internet is ON: agents can open any public website, and pages can try to mislead them. Lore, the panels, private networks and the never-allowed list stay blocked."));
-    if (!s.configured) scroll.append(el("p", "integrations-banner", "Not set up: set LORE_BROWSER_TOKEN on lore and on the browser service (docker-compose.agents.yml)."));
-    if (!data.ops_enabled) scroll.append(el("p", "integrations-banner", "\"Agents may operate services\" is off (Integrations): agents cannot use the browser."));
+    if (data.open_internet) scroll.append(el("p", "integrations-banner browser-open-warning", loreText("Open internet is ON: agents can open any public website, and pages can try to mislead them. Lore, the panels, private networks and the never-allowed list stay blocked.")));
+    if (!s.configured) scroll.append(el("p", "integrations-banner", loreText("Not set up: set LORE_BROWSER_TOKEN on lore and on the browser service (docker-compose.agents.yml).")));
+    if (!data.ops_enabled) scroll.append(el("p", "integrations-banner", loreText("\"Agents may operate services\" is off (Integrations): agents cannot use the browser.")));
 
     const state = el("div", "board-item");
-    state.append(el("p", "board-title", s.running ? `In use by ${s.holder}` : s.starting ? "Starting…" : "Idle (Chrome is not running)"));
+    state.append(el("p", "board-title", s.running ? loreText("In use by {0}", s.holder) : s.starting ? loreText("Starting…") : loreText("Idle (Chrome is not running)")));
     if (s.running) {
       state.append(el("p", "board-meta mono", s.url || ""));
-      const mem = s.memory ? ` · memory ${Math.round(s.memory.current / 1048576)} MiB${s.memory.max ? " of " + Math.round(s.memory.max / 1048576) : ""}` : "";
-      state.append(el("p", "board-meta", `idle ${s.idle_seconds || 0} s · controlled by ${s.controller}${mem}`));
+      const mem = s.memory ? loreText(" · memory {0} MiB{1}", Math.round(s.memory.current / 1048576), s.memory.max ? " of " + Math.round(s.memory.max / 1048576) : "") : "";
+      state.append(el("p", "board-meta", loreText("idle {0} s · controlled by {1}{2}", s.idle_seconds || 0, s.controller, mem)));
     }
     const row = el("div", "board-actions");
     if (manage && s.configured) {
       if (s.running) {
-        row.append(button("Show", "", () => showWindow(true)));
-        row.append(button("Release", "", () => owner("release")));
-        row.append(button("Stop", "danger", () => owner("stop")));
+        row.append(button(loreText("Show"), "", () => showWindow(true)));
+        row.append(button(loreText("Release"), "", () => owner("release")));
+        row.append(button(loreText("Stop"), "danger", () => owner("stop")));
       } else {
-        row.append(button("Open the browser", "", () => owner("open")));
+        row.append(button(loreText("Open the browser"), "", () => owner("open")));
       }
     }
     state.append(row);
@@ -167,31 +167,31 @@
       enabled.checked = data.enabled;
       enabled.addEventListener("change", async () => {
         const result = await send("/admin/api/browser/settings", { enabled: enabled.checked }, "PUT");
-        say(result.response.ok ? (enabled.checked ? "The browser is on." : "The browser is off.") : (result.body.error || "Not saved."), result.response.ok ? "ok" : "bad");
+        say(result.response.ok ? (enabled.checked ? loreText("The browser is on.") : loreText("The browser is off.")) : (loreText(result.body.error) || loreText("Not saved.")), result.response.ok ? "ok" : "bad");
         load();
       });
       const label = el("label", "switch-line");
-      label.append(enabled, el("span", "", " Enabled: agents may use the browser"));
+      label.append(enabled, el("span", "", loreText(" Enabled: agents may use the browser")));
       const auto = document.createElement("input");
       auto.type = "checkbox";
       auto.checked = autoOpen();
       auto.addEventListener("change", () => { try { localStorage.setItem(AUTO_KEY, auto.checked ? "1" : "0"); } catch { /* private */ } });
       const autoLabel = el("label", "switch-line");
-      autoLabel.append(auto, el("span", "", " Open automatically when an agent uses the browser (this browser)"));
+      autoLabel.append(auto, el("span", "", loreText(" Open automatically when an agent uses the browser (this browser)")));
       scroll.append(label, autoLabel, openInternetSwitch(data));
     }
 
-    scroll.append(el("h3", "", "Allowlist"));
-    if (data.open_internet) scroll.append(el("p", "muted small-text", "Bypassed while open internet is on: every public host opens on ports 80 and 443. The entries below still add what they add (other ports, a private range)."));
+    scroll.append(el("h3", "", loreText("Allowlist")));
+    if (data.open_internet) scroll.append(el("p", "muted small-text", loreText("Bypassed while open internet is on: every public host opens on ports 80 and 443. The entries below still add what they add (other ports, a private range).")));
     const list = el("ul", "board-list");
-    if (!data.allow.length) list.append(el("li", "none", data.open_internet ? "No entries." : "Nothing is allowed yet: the browser opens no page."));
+    if (!data.allow.length) list.append(el("li", "none", data.open_internet ? loreText("No entries.") : loreText("Nothing is allowed yet: the browser opens no page.")));
     for (const entry of data.allow) {
       const item = el("li", "board-item");
-      const extra = [entry.ports && `ports ${entry.ports}`, entry.resolve_cidr && `resolves in ${entry.resolve_cidr}`, entry.private_cidr && `private ${entry.private_cidr}`].filter(Boolean).join(" · ");
-      item.append(el("span", "board-title mono", entry.pattern), el("p", "board-meta", `${extra}${entry.note ? " · " + entry.note : ""} · added by ${entry.added_by}`));
-      if (manage) item.append(button("Remove", "danger", async () => {
+      const extra = [entry.ports && loreText("ports {0}", entry.ports), entry.resolve_cidr && loreText("resolves in {0}", entry.resolve_cidr), entry.private_cidr && loreText("private {0}", entry.private_cidr)].filter(Boolean).join(" · ");
+      item.append(el("span", "board-title mono", entry.pattern), el("p", "board-meta", loreText("{0}{1} · added by {2}", extra, entry.note ? " · " + entry.note : "", entry.added_by)));
+      if (manage) item.append(button(loreText("Remove"), "danger", async () => {
         const result = await send(`/admin/api/browser/allow/${entry.id}`, undefined, "DELETE");
-        say(result.response.ok ? `Removed ${entry.pattern}.` : "Not removed.", result.response.ok ? "ok" : "bad");
+        say(result.response.ok ? loreText("Removed {0}.", entry.pattern) : loreText("Not removed."), result.response.ok ? "ok" : "bad");
         load();
       }));
       list.append(item);
@@ -199,26 +199,26 @@
     scroll.append(list);
     if (manage) scroll.append(allowForm(data));
 
-    scroll.append(el("h3", "", "Never allowed"));
+    scroll.append(el("h3", "", loreText("Never allowed")));
     const never = el("ul", "board-list");
     for (const entry of data.deny) never.append(el("li", "board-meta", `${entry.pattern}: ${entry.why}`));
     scroll.append(never);
 
     if (manage) scroll.append(limitsForm(data));
 
-    scroll.append(el("h3", "", "Recent sessions"));
+    scroll.append(el("h3", "", loreText("Recent sessions")));
     const sessions = el("ul", "board-list");
-    if (!data.sessions.length) sessions.append(el("li", "none", "None yet."));
+    if (!data.sessions.length) sessions.append(el("li", "none", loreText("None yet.")));
     for (const row of data.sessions) {
-      sessions.append(el("li", "board-meta", `${row.started_at} ${row.holder} · ${row.ended_at ? "ended " + row.ended_at + " (" + row.end_reason + ")" : "running"} · ${row.pages} pages, ${row.actions} actions`));
+      sessions.append(el("li", "board-meta", loreText("{0} {1} · {2} · {3} pages, {4} actions", row.started_at, row.holder, row.ended_at ? "ended " + row.ended_at + " (" + row.end_reason + ")" : loreText("running"), row.pages, row.actions)));
     }
     scroll.append(sessions);
   }
 
-  const OPEN_WARNING = "Allow any public website?\n\n" +
-    "This turns the allowlist off. Agents using the browser can then open any public site, read it and be influenced by what it says (prompt injection), and a page can send anything an agent types into it to anywhere on the internet.\n\n" +
-    "Lore itself, the control panels, private networks and the never-allowed list stay blocked.\n\n" +
-    "You will be asked to confirm your sign-in.";
+  const OPEN_WARNING = loreText("Allow any public website?\n\n") +
+    loreText("This turns the allowlist off. Agents using the browser can then open any public site, read it and be influenced by what it says (prompt injection), and a page can send anything an agent types into it to anywhere on the internet.\n\n") +
+    loreText("Lore itself, the control panels, private networks and the never-allowed list stay blocked.\n\n") +
+    loreText("You will be asked to confirm your sign-in.");
 
   /* The open-internet switch: on asks for a warning and a fresh sign-in,
      off is one click. Disabled with the reason when the server forbids it. */
@@ -233,15 +233,15 @@
       const sender = typeof sendFresh === "function" ? sendFresh : send;
       const result = await sender("/admin/api/browser/open-internet", { on }, "PUT");
       const ok = result.response.ok;
-      say(ok ? (on ? "Open internet is on: any public website opens." : "Open internet is off: only the allowlist opens.") : (result.body.error || "Not saved."), ok && !on ? "ok" : "bad");
+      say(ok ? (on ? loreText("Open internet is on: any public website opens.") : loreText("Open internet is off: only the allowlist opens.")) : (loreText(result.body.error) || loreText("Not saved.")), ok && !on ? "ok" : "bad");
       load();
     });
     const label = el("label", "switch-line");
-    label.append(box, el("span", "", " Allow any public website (turn off the allowlist)"));
-    if (data.open_internet) label.append(el("span", "browser-open-badge", "OPEN INTERNET"));
+    label.append(box, el("span", "", loreText(" Allow any public website (turn off the allowlist)")));
+    if (data.open_internet) label.append(el("span", "browser-open-badge", loreText("OPEN INTERNET")));
     if (data.open_internet_forbidden) {
       const wrap = el("div", "");
-      wrap.append(label, el("p", "muted small-text", `Unavailable: ${data.open_internet_forbidden}.`));
+      wrap.append(label, el("p", "muted small-text", loreText("Unavailable: {0}.", data.open_internet_forbidden)));
       return wrap;
     }
     return label;
@@ -249,25 +249,25 @@
 
   function allowForm(data) {
     const box = el("div", "board-item");
-    const pattern = input("example.com, .example.com or *-1-2-3-4.sslip.io");
-    const ports = input("ports (80,443)");
-    const resolve = input("resolve range, e.g. 203.0.113.7/32");
-    const priv = input("private range (LAN preview host)");
+    const pattern = input(loreText("example.com, .example.com or *-1-2-3-4.sslip.io"));
+    const ports = input(loreText("ports (80,443)"));
+    const resolve = input(loreText("resolve range, e.g. {0}", "203.0.113.7/32"));
+    const priv = input(loreText("private range (LAN preview host)"));
     const note = input("note");
     const add = async (payload) => {
       const result = await send("/admin/api/browser/allow", payload);
-      if (!result.response.ok) { say(result.body.error || "Not added.", "bad"); return; }
+      if (!result.response.ok) { say(loreText(result.body.error) || loreText("Not added."), "bad"); return; }
       const warnings = result.body.warnings || [];
-      say(`Added ${result.body.entry.pattern}.${warnings.length ? " Warning: " + warnings.join("; ") : ""}`, warnings.length ? "bad" : "ok");
+      say(loreText("Added {0}.{1}", result.body.entry.pattern, warnings.length ? loreText(" Warning: ") + warnings.join("; ") : ""), warnings.length ? "bad" : "ok");
       load();
     };
-    box.append(el("p", "board-title", "Allow a host"), pattern, ports, resolve, priv, note,
-      button("Add", "", () => add({ pattern: pattern.value, ports: ports.value, resolve_cidr: resolve.value, private_cidr: priv.value, note: note.value })));
+    box.append(el("p", "board-title", loreText("Allow a host")), pattern, ports, resolve, priv, note,
+      button(loreText("Add"), "", () => add({ pattern: pattern.value, ports: ports.value, resolve_cidr: resolve.value, private_cidr: priv.value, note: note.value })));
     const known = new Set(data.allow.map((entry) => entry.pattern));
     const suggestions = (data.suggestions || []).filter((s) => !known.has(s.pattern));
     if (suggestions.length) {
       const row = el("div", "board-actions");
-      row.append(el("span", "muted small-text", "Suggestions:"));
+      row.append(el("span", "muted small-text", loreText("Suggestions:")));
       for (const s of suggestions) row.append(button(s.pattern, "", () => add(s)));
       box.append(row);
     }
@@ -276,13 +276,13 @@
 
   function limitsForm(data) {
     const box = el("div", "board-item");
-    const idle = input("idle seconds", String(data.idle_seconds));
-    const max = input("maximum minutes", String(data.max_minutes));
-    box.append(el("p", "board-title", "Time limits"), el("span", "muted small-text", "Released after this long without a call:"), idle,
-      el("span", "muted small-text", "and after this many minutes in all:"), max,
-      button("Save", "", async () => {
+    const idle = input(loreText("idle seconds"), String(data.idle_seconds));
+    const max = input(loreText("maximum minutes"), String(data.max_minutes));
+    box.append(el("p", "board-title", loreText("Time limits")), el("span", "muted small-text", loreText("Released after this long without a call:")), idle,
+      el("span", "muted small-text", loreText("and after this many minutes in all:")), max,
+      button(loreText("Save"), "", async () => {
         const result = await send("/admin/api/browser/settings", { idle_seconds: Number(idle.value) || null, max_minutes: Number(max.value) || null }, "PUT");
-        say(result.response.ok ? "Saved." : (result.body.error || "Not saved."), result.response.ok ? "ok" : "bad");
+        say(result.response.ok ? loreText("Saved.") : (loreText(result.body.error) || loreText("Not saved.")), result.response.ok ? "ok" : "bad");
         load();
       }));
     return box;
@@ -290,7 +290,7 @@
 
   async function owner(what) {
     const result = await send(`/admin/api/browser/${what}`);
-    if (!result.response.ok) { say(result.body.error || "That did not work.", "bad"); return; }
+    if (!result.response.ok) { say(loreText(result.body.error) || loreText("That did not work."), "bad"); return; }
     if (what === "open") showWindow(true);
     load();
   }
@@ -299,13 +299,13 @@
 
   const win = el("section", "term-win browser-win");
   win.setAttribute("role", "dialog");
-  win.setAttribute("aria-label", "Agent browser");
+  win.setAttribute("aria-label", loreText("Agent browser"));
   const bar = el("div", "term-bar");
-  bar.title = "Drag to move · double-click to reset its size and place";
+  bar.title = loreText("Drag to move · double-click to reset its size and place");
   const title = el("div", "term-title");
   // The holder as a chip with its avatar (like the other agent chips), and the
   // page size beside it; the address itself lives in the address bar below.
-  const who = el("strong", "", "Agent browser");
+  const who = el("strong", "", loreText("Agent browser"));
   const chipBox = el("span", "bw-agent", "");
   const where = el("span", "muted bw-size", "");
   title.append(chipBox, where);
@@ -315,19 +315,19 @@
     chipFor = name;
     chipBox.textContent = "";
     if (name && typeof avatarNode === "function") chipBox.append(avatarNode(name, "small"));
-    who.textContent = name || "Agent browser";
+    who.textContent = name || loreText("Agent browser");
     chipBox.append(who);
   }
   setChip("");
   const badge = el("span", "term-state", "");
   badge.setAttribute("role", "status");
   const buttons = el("div", "term-buttons");
-  const take = button("Take control", "", () => liveSend({ t: ui.state && controlledByMe(ui.state) ? "give" : "take" }));
-  const releaseButton = button("Release", "", () => owner("release"));
-  const stopButton = button("Stop", "danger", () => owner("stop"));
-  const expand = button("Expand", "", () => float.toggleExpand());
-  const hide = button("Hide", "", () => hideWindow());
-  hide.title = "Close the window; the browser goes on and the Browser chip brings it back";
+  const take = button(loreText("Take control"), "", () => liveSend({ t: ui.state && controlledByMe(ui.state) ? "give" : "take" }));
+  const releaseButton = button(loreText("Release"), "", () => owner("release"));
+  const stopButton = button(loreText("Stop"), "danger", () => owner("stop"));
+  const expand = button(loreText("Expand"), "", () => float.toggleExpand());
+  const hide = button(loreText("Hide"), "", () => hideWindow());
+  hide.title = loreText("Close the window; the browser goes on and the Browser chip brings it back");
   buttons.append(take, releaseButton, stopButton, expand, hide);
   bar.append(title, badge, buttons);
   const nav = el("form", "browser-nav");
@@ -335,7 +335,7 @@
   const navHint = () => { navInput.placeholder = ui.state && ui.state.open_internet ? "https://… (any public website)" : "https://… (an allowed host)"; };
   const lock = el("span", "bw-lock", "");
   lock.setAttribute("aria-hidden", "true");
-  const goButton = button("Go", "", () => submitNav());
+  const goButton = button(loreText("Go"), "", () => submitNav());
   nav.append(lock, navInput, goButton);
   nav.addEventListener("submit", (event) => { event.preventDefault(); submitNav(); });
   const body = el("div", "term-body browser-body");
@@ -351,17 +351,17 @@
   emptyGlyph.setAttribute("aria-hidden", "true");
   const emptyTitle = el("h3", "", "");
   const emptyText = el("p", "muted", "");
-  const emptyAction = button("Open the browser", "", () => owner("open"));
+  const emptyAction = button(loreText("Open the browser"), "", () => owner("open"));
   empty.append(emptyGlyph, emptyTitle, emptyText, emptyAction);
   function showEmpty(kind) {
     const closed = kind === "closed";
     empty.hidden = false;
     empty.classList.toggle("waiting", !closed);
     canvas.style.visibility = "hidden";
-    emptyTitle.textContent = closed ? "The browser is resting" : "Opening the page…";
+    emptyTitle.textContent = closed ? loreText("The browser is resting") : loreText("Opening the page…");
     emptyText.textContent = closed
-      ? "No agent has it right now. When one takes the browser, its page appears here live, and you can take control or release it."
-      : "The first picture arrives in a moment.";
+      ? loreText("No agent has it right now. When one takes the browser, its page appears here live, and you can take control or release it.")
+      : loreText("The first picture arrives in a moment.");
     emptyAction.hidden = !(closed && mayManage() && ui.state && ui.state.configured !== false);
   }
   showEmpty("waiting");
@@ -382,7 +382,7 @@
   const float = new window.FloatWindow(win, "lore.browser.window", {
     bar,
     defaultSize: { w: 820, h: 560 },
-    onApply: (max) => { expand.textContent = max ? "Restore" : "Expand"; },
+    onApply: (max) => { expand.textContent = max ? loreText("Restore") : loreText("Expand"); },
   });
   const context = canvas.getContext("2d");
 
@@ -408,7 +408,7 @@
   function syncChip(state) {
     const held = Boolean(state && state.holder);
     chip.hidden = !mayManage() || !held || float.shown;
-    chip.textContent = held ? `Browser · ${state.holder}` : "Browser";
+    chip.textContent = held ? loreText("Browser · {0}", state.holder) : loreText("Browser");
   }
   chip.addEventListener("click", () => showWindow(true));
 
@@ -418,7 +418,7 @@
     if (!mayManage()) { openPanel(); return; }
     if (ui.data && ui.data.state && ui.data.state.running) { showWindow(true); return; }
     const result = await send("/admin/api/browser/open");
-    if (!result.response.ok) { openPanel(); say(result.body.error || "The browser did not open.", "bad"); return; }
+    if (!result.response.ok) { openPanel(); say(loreText(result.body.error) || loreText("The browser did not open."), "bad"); return; }
     showWindow(true);
     load();
   };
@@ -438,10 +438,10 @@
     navInput.readOnly = !mine;
     goButton.hidden = !mine;
     lock.className = "bw-lock" + (/^https:/i.test(state.url || "") ? " secure" : "");
-    badge.textContent = mine ? "You're driving" : state.controller && state.controller !== "agent" ? `controlled by ${state.controller.replace("owner:", "")}` : held ? "Browsing" : "Closed";
-    badge.title = mine ? "You control the page: the agent's actions wait" : held ? "The agent is browsing" : "No one holds the browser";
+    badge.textContent = mine ? loreText("You're driving") : state.controller && state.controller !== "agent" ? loreText("controlled by {0}", state.controller.replace("owner:", "")) : held ? loreText("Browsing") : loreText("Closed");
+    badge.title = mine ? loreText("You control the page: the agent's actions wait") : held ? loreText("The agent is browsing") : loreText("No one holds the browser");
     badge.className = "term-state bw-status " + (mine ? "open" : held ? "connecting" : "ended");
-    take.textContent = mine ? "Give back" : "Take control";
+    take.textContent = mine ? loreText("Give back") : loreText("Take control");
     take.hidden = !held;
     releaseButton.hidden = !held;
     stopButton.hidden = !held;

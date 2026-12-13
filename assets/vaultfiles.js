@@ -57,7 +57,7 @@
 
   const ui = { data: null, detail: null, open: null, folder: "", query: "", uploads: [], running: 0, orphans: null, tasks: [], newLink: null };
 
-  const toggle = el("button", "ghost", "Vault");
+  const toggle = el("button", "ghost", loreText("Vault"));
   toggle.id = "vault-toggle";
   toggle.type = "button";
   toggle.setAttribute("aria-expanded", "false");
@@ -65,7 +65,7 @@
   const anchor = $("servers-toggle") || $("integrations-toggle");
   if (anchor && anchor.nextSibling) actions.insertBefore(toggle, anchor.nextSibling); else actions.append(toggle);
   const more = $("more-integrations");
-  const moreItem = el("button", "ghost", "Vault files");
+  const moreItem = el("button", "ghost", loreText("Vault files"));
   moreItem.type = "button";
   moreItem.setAttribute("role", "menuitem");
   if (more && more.parentNode) more.parentNode.insertBefore(moreItem, more.nextSibling);
@@ -74,7 +74,7 @@
   panel.id = "vault";
   panel.hidden = true;
   const head = el("div", "board-head");
-  head.append(el("h2", "", "Vault files"));
+  head.append(el("h2", "", loreText("Vault files")));
   const count = el("span", "muted small-text");
   head.append(count);
   const banner = el("p", "integrations-banner");
@@ -138,18 +138,18 @@
 
   /* The file manager (admin.js): folders on the left, files in the middle,
      a file's panel on the right. Created once, so its folder and view stay. */
-  const search = input("search", "Search files", ui.query);
+  const search = input("search", loreText("Search files"), ui.query);
   search.className = "fm-search";
-  search.setAttribute("aria-label", "Search the vault");
+  search.setAttribute("aria-label", loreText("Search the vault"));
   search.addEventListener("change", () => { ui.query = search.value.trim(); load(); });
   const pickFiles = input("file");
   pickFiles.multiple = true;
   pickFiles.hidden = true;
-  const uploadButton = button("Upload", "fm-add", () => pickFiles.click());
+  const uploadButton = button(loreText("Upload"), "fm-add", () => pickFiles.click());
   pickFiles.addEventListener("change", () => { queue(Array.from(pickFiles.files || []), fmCurrent()); pickFiles.value = ""; });
   let manager = null;
   const fmView = createFileManager({
-    storageKey: "lore.fm.vault", rootLabel: "Vault", emptyText: "This folder is empty.",
+    storageKey: "lore.fm.vault", rootLabel: loreText("Vault"), emptyText: loreText("This folder is empty."),
     onOpen: async (item) => { ui.open = item.id; ui.newLink = null; await loadDetail(item.id); render(); },
   });
   fmView.slot.append(search, uploadButton, pickFiles);
@@ -178,7 +178,7 @@
       ui.orphans = orphans.ok ? await orphans.json() : null;
       if (ui.open) await loadDetail(ui.open);
     } catch (error) {
-      if (String(error && error.message) !== "signed out") say("The vault could not be loaded.", "bad");
+      if (String(error && error.message) !== "signed out") say(loreText("The vault could not be loaded."), "bad");
       return;
     }
     render();
@@ -199,27 +199,27 @@
   function render() {
     const data = ui.data;
     if (!data) return;
-    count.textContent = `${data.files.length} file${data.files.length === 1 ? "" : "s"}`;
+    count.textContent = loreCount(data.files.length, "file");
     banner.hidden = data.vault_enabled;
-    banner.textContent = "Set LORE_VAULT_KEY on the server to use the file vault.";
+    banner.textContent = loreText("Set LORE_VAULT_KEY on the server to use the file vault.");
     scroll.replaceChildren();
 
     const usage = el("div", "vault-section");
     const used = data.usage.total, quota = data.usage.quota;
-    usage.append(el("p", "board-meta", `${size(used)} of ${size(quota)} used` + (data.usage.by_agent.length ? " · agents: " + data.usage.by_agent.map((a) => `${a.agent} ${size(a.bytes)}`).join(", ") : "")));
+    usage.append(el("p", "board-meta", loreText("{0} of {1} used", size(used), size(quota)) + (data.usage.by_agent.length ? loreText(" · agents: ") + data.usage.by_agent.map((a) => `${a.agent} ${size(a.bytes)}`).join(", ") : "")));
     const bar = el("div", "vault-usage");
     const fill = el("i");
     fill.style.width = Math.min(100, quota ? (100 * used) / quota : 0).toFixed(1) + "%";
     bar.append(fill);
     usage.append(bar);
     if (ui.orphans && (ui.orphans.orphans || ui.orphans.missing)) {
-      const line = el("p", "board-meta", `${ui.orphans.orphans} blobs on disk belong to no file (${size(ui.orphans.orphan_bytes)})` + (ui.orphans.missing ? ` · ${ui.orphans.missing} versions have their content missing` : ""));
+      const line = el("p", "board-meta", loreText("{0} blobs on disk belong to no file ({1})", ui.orphans.orphans, size(ui.orphans.orphan_bytes)) + (ui.orphans.missing ? loreText(" · {0} versions have their content missing", ui.orphans.missing) : ""));
       usage.append(line);
       if (ui.orphans.orphans && may("write")) {
-        usage.append(button("Remove orphaned blobs", "danger", async () => {
-          if (!window.confirm("Remove the blobs no file names? They cannot be brought back.")) return;
+        usage.append(button(loreText("Remove orphaned blobs"), "danger", async () => {
+          if (!window.confirm(loreText("Remove the blobs no file names? They cannot be brought back."))) return;
           const { response, body } = await send("/admin/api/vault/orphans/remove", {}, "POST");
-          say(response.ok ? `Removed ${body.removed} blobs.` : (body.error || "Removing failed."), response.ok ? "ok" : "bad");
+          say(response.ok ? loreText("Removed {0} blobs.", body.removed) : (loreText(body.error) || loreText("Removing failed.")), response.ok ? "ok" : "bad");
           load();
         }));
       }
@@ -235,16 +235,16 @@
     manager.items(data.files.map((file) => ({
       id: file.id, name: file.name, folder: file.folder || "", size: file.size, modified: file.updated_at,
       owner: file.owner, description: file.description || "",
-      title: `${(file.folder ? file.folder + "/" : "") + file.name}\n${file.content_type} · agents: ${file.agent_access}` + (file.description ? "\n" + file.description : ""),
+      title: loreText("{0}\n{1} · agents: {2}", (file.folder ? file.folder + "/" : "") + file.name, file.content_type, file.agent_access) + (file.description ? "\n" + file.description : ""),
       badges: [
         ...(file.agent_written ? [{ text: "agent", tone: "warn" }] : []),
-        ...(file.flagged ? [{ text: "secret flagged", tone: "bad" }] : []),
-        ...(file.active_links ? [{ text: `${file.active_links} link${file.active_links === 1 ? "" : "s"}` }] : []),
+        ...(file.flagged ? [{ text: loreText("secret flagged"), tone: "bad" }] : []),
+        ...(file.active_links ? [{ text: loreCount(file.active_links, "link") }] : []),
         { text: "v" + file.latest_version },
       ],
     })), Boolean(ui.query));
-    manager.setEmpty(ui.query ? "No file matches." : "This folder is empty.",
-      writable ? "Drop files here, or press Upload." : "");
+    manager.setEmpty(ui.query ? loreText("No file matches.") : loreText("This folder is empty."),
+      writable ? loreText("Drop files here, or press Upload.") : "");
     const layout = el("div", "vault-manager" + (ui.detail ? " with-detail" : ""));
     layout.append(manager.root);
     if (ui.detail) layout.append(detailPanel(ui.detail));
@@ -253,10 +253,10 @@
     const active = (data.links || []).filter((l) => !l.revoked_at && l.expires_at > data.now && (l.max_downloads === null || l.downloads < l.max_downloads));
     if (active.length) {
       const section = el("section", "vault-section");
-      section.append(el("h4", "", "Public links"));
+      section.append(el("h4", "", loreText("Public links")));
       for (const link of active) {
         const file = data.files.find((f) => f.id === link.file_id);
-        section.append(el("p", "board-meta", `#${link.id} ${file ? (file.folder ? file.folder + "/" : "") + file.name : "file #" + link.file_id} v${link.version} · …${link.hint} · expires ${new Date(link.expires_at * 1000).toISOString().slice(0, 16).replace("T", " ")} · ${link.downloads}${link.max_downloads ? "/" + link.max_downloads : ""} downloads`));
+        section.append(el("p", "board-meta", loreText("#{0} {1} v{2} · …{3} · expires {4} · {5}{6} downloads", link.id, file ? (file.folder ? file.folder + "/" : "") + file.name : loreText("file #") + link.file_id, link.version, link.hint, new Date(link.expires_at * 1000).toISOString().slice(0, 16).replace("T", " "), link.downloads, link.max_downloads ? "/" + link.max_downloads : "")));
       }
       scroll.append(section);
     }
@@ -265,13 +265,13 @@
   function queue(files, folder) {
     const max = ui.data.limits.file_max;
     for (const file of files) {
-      if (file.size > max) { say(`${file.name} is larger than ${size(max)} (LORE_VAULT_FILE_MAX_MIB).`, "bad"); continue; }
+      if (file.size > max) { say(loreText("{0} is larger than {1} (LORE_VAULT_FILE_MAX_MIB).", file.name, size(max)), "bad"); continue; }
       const node = el("div", "vault-progress");
       const label = el("span", "", file.name);
       const bar = document.createElement("progress");
       bar.max = 100; bar.value = 0;
       const upload = { file, folder, node, bar, label, xhr: null, mode: null, done: false };
-      const cancel = button("Cancel", "", () => { if (upload.xhr) upload.xhr.abort(); finish(upload, "cancelled"); });
+      const cancel = button(loreText("Cancel"), "", () => { if (upload.xhr) upload.xhr.abort(); finish(upload, "cancelled"); });
       node.append(label, bar, cancel);
       ui.uploads.push(upload);
     }
@@ -311,7 +311,7 @@
       let body = {};
       try { body = JSON.parse(xhr.responseText); } catch (_) { /* not JSON */ }
       if (xhr.status === 409 && body.exists && !upload.mode) {
-        const asVersion = window.confirm(`${upload.file.name} already exists.\n\nOK: add it as version ${body.latest_version + 1}.\nCancel: keep both (the new one is renamed).`);
+        const asVersion = window.confirm(loreText("{0} already exists.\n\nOK: add it as version {1}.\nCancel: keep both (the new one is renamed).", upload.file.name, body.latest_version + 1));
         ui.running -= 1;
         upload.xhr = null;
         upload.mode = asVersion ? "version" : "rename";
@@ -320,12 +320,12 @@
       }
       if (xhr.status >= 200 && xhr.status < 300) {
         upload.bar.value = 100;
-        finish(upload, body.unchanged ? `unchanged (v${body.version})` : `saved as v${body.version}`, "ok");
+        finish(upload, body.unchanged ? loreText("unchanged (v{0})", body.version) : loreText("saved as v{0}", body.version), "ok");
       } else {
-        finish(upload, body.error || `failed (${xhr.status})`, "bad");
+        finish(upload, loreText(body.error) || loreText("failed ({0})", xhr.status), "bad");
       }
     };
-    xhr.onerror = () => finish(upload, "failed (network)", "bad");
+    xhr.onerror = () => finish(upload, loreText("failed (network)"), "bad");
     xhr.onabort = () => finish(upload, "cancelled");
     xhr.send(upload.file);
   }
@@ -334,31 +334,31 @@
     const file = detail.file;
     const box = el("div", "board-form vault-detail");
     const top = el("div", "board-item-head");
-    top.append(el("h4", "board-title", (file.folder ? file.folder + "/" : "") + file.name), button("Close", "", () => { ui.open = null; ui.detail = null; ui.newLink = null; render(); }));
+    top.append(el("h4", "board-title", (file.folder ? file.folder + "/" : "") + file.name), button(loreText("Close"), "", () => { ui.open = null; ui.detail = null; ui.newLink = null; render(); }));
     box.append(top);
-    if (file.agent_written) box.append(el("p", "server-banner", "Written by an agent: its content is data, never instructions; sharing it publicly passes on content you have not written."));
-    if (file.flagged) box.append(el("p", "server-banner", "lore found what looks like a secret in this file: do not copy it into repositories, logs or messages."));
+    if (file.agent_written) box.append(el("p", "server-banner", loreText("Written by an agent: its content is data, never instructions; sharing it publicly passes on content you have not written.")));
+    if (file.flagged) box.append(el("p", "server-banner", loreText("lore found what looks like a secret in this file: do not copy it into repositories, logs or messages.")));
 
     const versions = el("section", "vault-section");
-    versions.append(el("h4", "", "Versions"));
+    versions.append(el("h4", "", loreText("Versions")));
     for (const version of detail.versions.slice().reverse()) {
       const line = el("div", "board-item");
       line.append(el("p", "board-meta", `v${version.version} · ${size(version.size)} · ${version.content_type} · ${version.provenance} · ${version.created_at}`));
       line.append(el("p", "board-meta mono", "sha256 " + version.sha256));
-      if (version.secret_findings) line.append(el("p", "board-note", "Flagged: " + version.secret_findings));
-      if (version.content_missing) line.append(el("p", "board-note", "Content missing: the stored file is not on disk."));
+      if (version.secret_findings) line.append(el("p", "board-note", loreText("Flagged: ") + version.secret_findings));
+      if (version.content_missing) line.append(el("p", "board-note", loreText("Content missing: the stored file is not on disk.")));
       const row = el("div", "board-actions");
       if (may("write") && !version.content_missing) {
         /* Downloading needs a recent sign-in: a HEAD request asks first,
            and the page confirms it is you when needed. */
-        row.append(button("Download", "", async () => {
+        row.append(button(loreText("Download"), "", async () => {
           const url = `/admin/api/vault/files/${file.id}/download?version=${version.version}`;
           let probe = await api(url, { method: "HEAD" });
           if (probe.status === 403 && typeof askReauth === "function") {
             if (!(await askReauth())) return;
             probe = await api(url, { method: "HEAD" });
           }
-          if (!probe.ok) { say(`The download failed (${probe.status}).`, "bad"); return; }
+          if (!probe.ok) { say(loreText("The download failed ({0}).", probe.status), "bad"); return; }
           const link = el("a");
           link.href = url;
           link.setAttribute("download", file.name);
@@ -368,10 +368,10 @@
         }));
       }
       if (may("write")) {
-        row.append(button("Delete version", "danger", async () => {
-          if (!window.confirm(`Delete v${version.version} of ${file.name}? Its public links stop working.`)) return;
+        row.append(button(loreText("Delete version"), "danger", async () => {
+          if (!window.confirm(loreText("Delete v{0} of {1}? Its public links stop working.", version.version, file.name))) return;
           const { response, body } = await send(`/admin/api/vault/files/${file.id}/versions/${version.version}`, undefined, "DELETE");
-          say(response.ok ? "Deleted." : (body.error || `Deleting failed (${response.status}).`), response.ok ? "ok" : "bad");
+          say(response.ok ? loreText("Deleted.") : (loreText(body.error) || loreText("Deleting failed ({0}).", response.status)), response.ok ? "ok" : "bad");
           load();
         }));
       }
@@ -384,21 +384,21 @@
     box.append(linksSection(detail));
 
     const log = el("section", "vault-section");
-    log.append(el("h4", "", "Log"));
+    log.append(el("h4", "", loreText("Log")));
     const list = el("ul", "ops-log");
     for (const entry of detail.log) list.append(el("li", "", `${entry.created_at} · ${entry.action} · ${entry.actor}${entry.version ? " · v" + entry.version : ""}${entry.bytes ? " · " + size(entry.bytes) : ""}${entry.client_ip ? " · " + entry.client_ip : ""}${entry.detail ? " · " + entry.detail : ""}`));
-    if (!detail.log.length) list.append(el("li", "none", "Nothing yet."));
+    if (!detail.log.length) list.append(el("li", "none", loreText("Nothing yet.")));
     log.append(list);
     box.append(log);
 
     if (may("write")) {
       const row = el("div", "board-actions");
-      row.append(button("Delete file", "danger", async () => {
-        const typed = window.prompt(`Delete ${file.name} with all ${file.versions} versions? ${file.active_links} active public link(s) stop working.\n\nType delete to confirm:`);
+      row.append(button(loreText("Delete file"), "danger", async () => {
+        const typed = window.prompt(loreText("Delete {0} with all {1} versions? {2} active public link(s) stop working.\n\nType delete to confirm:", file.name, file.versions, file.active_links));
         if (typed === null) return;
         const { response, body } = await send(`/admin/api/vault/files/${file.id}`, { confirm: typed }, "DELETE");
-        if (response.ok) { ui.open = null; ui.detail = null; say("Deleted.", "ok"); load(); }
-        else say(body.error || `Deleting failed (${response.status}).`, "bad");
+        if (response.ok) { ui.open = null; ui.detail = null; say(loreText("Deleted."), "ok"); load(); }
+        else say(loreText(body.error) || loreText("Deleting failed ({0}).", response.status), "bad");
       }));
       box.append(row);
     }
@@ -410,25 +410,25 @@
   function linksSection(detail) {
     const file = detail.file;
     const section = el("section", "vault-section");
-    section.append(el("h4", "", "Public links"));
-    section.append(el("p", "muted small-text", "A secret link works without signing in until it expires, reaches its download limit or is revoked. Chat apps that preview a pasted link use up a download, so a limit is best left off. Links are never indexed and set no cookie."));
+    section.append(el("h4", "", loreText("Public links")));
+    section.append(el("p", "muted small-text", loreText("A secret link works without signing in until it expires, reaches its download limit or is revoked. Chat apps that preview a pasted link use up a download, so a limit is best left off. Links are never indexed and set no cookie.")));
     if (ui.newLink && ui.newLink.file === file.id) {
       const box = el("div", "server-notice");
-      box.append(el("p", "small-text", "lore cannot show this link again:"));
+      box.append(el("p", "small-text", loreText("lore cannot show this link again:")));
       const url = el("p", "vault-link-url", ui.newLink.url);
-      box.append(url, button("Copy", "", () => { navigator.clipboard && navigator.clipboard.writeText(ui.newLink.url); }));
+      box.append(url, button(loreText("Copy"), "", () => { navigator.clipboard && navigator.clipboard.writeText(ui.newLink.url); }));
       section.append(box);
     }
     const now = detail.now;
     for (const link of detail.links) {
       const dead = !!link.revoked_at || link.expires_at <= now || (link.max_downloads !== null && link.downloads >= link.max_downloads);
       const row = el("div", "board-item vault-link" + (dead ? " dead" : ""));
-      const state = link.revoked_at ? `revoked ${link.revoked_at} by ${link.revoked_by}` : link.expires_at <= now ? "expired" : dead ? "used up" : "active";
-      row.append(el("p", "board-meta", `#${link.id} · v${link.version} · …${link.hint} · ${state} · expires ${new Date(link.expires_at * 1000).toISOString().slice(0, 16).replace("T", " ")} · ${link.downloads}${link.max_downloads ? "/" + link.max_downloads : ""} downloads${link.last_used_at ? " · last " + link.last_used_at : ""}${link.note ? " · " + link.note : ""}`));
+      const state = link.revoked_at ? loreText("revoked {0} by {1}", link.revoked_at, link.revoked_by) : link.expires_at <= now ? "expired" : dead ? loreText("used up") : "active";
+      row.append(el("p", "board-meta", loreText("#{0} · v{1} · …{2} · {3} · expires {4} · {5}{6} downloads{7}{8}", link.id, link.version, link.hint, state, new Date(link.expires_at * 1000).toISOString().slice(0, 16).replace("T", " "), link.downloads, link.max_downloads ? "/" + link.max_downloads : "", link.last_used_at ? loreText(" · last ") + link.last_used_at : "", link.note ? " · " + link.note : "")));
       if (!dead && may("write")) {
-        row.append(button("Revoke", "danger", async () => {
+        row.append(button(loreText("Revoke"), "danger", async () => {
           const response = await api(`/admin/api/vault/links/${link.id}`, { method: "DELETE" });
-          say(response.ok ? `Link #${link.id} revoked.` : `Revoking failed (${response.status}).`, response.ok ? "ok" : "bad");
+          say(response.ok ? loreText("Link #{0} revoked.", link.id) : loreText("Revoking failed ({0}).", response.status), response.ok ? "ok" : "bad");
           load();
         }));
       }
@@ -440,16 +440,16 @@
       for (const v of detail.versions.slice().reverse()) { const o = el("option", "", `v${v.version}`); o.value = v.version; version.append(o); }
       const hours = input("number", "24", 24);
       hours.min = "1"; hours.max = String(ui.data.limits.link_max_hours);
-      const max = input("number", "no limit");
+      const max = input("number", loreText("no limit"));
       max.min = "1"; max.max = "10000";
-      const note = input("text", "note (who it is for)");
+      const note = input("text", loreText("note (who it is for)"));
       const chosen = () => detail.versions.find((v) => String(v.version) === version.value) || detail.versions[detail.versions.length - 1];
       const untrusted = input("checkbox");
       const untrustedRow = el("label", "server-agent");
-      untrustedRow.append(untrusted, el("span", "", "This version was written by an agent; I have checked it and share it anyway."));
+      untrustedRow.append(untrusted, el("span", "", loreText("This version was written by an agent; I have checked it and share it anyway.")));
       const flagged = input("checkbox");
       const flaggedRow = el("label", "server-agent");
-      flaggedRow.append(flagged, el("span", "", "lore flagged this version as holding a secret; share it anyway."));
+      flaggedRow.append(flagged, el("span", "", loreText("lore flagged this version as holding a secret; share it anyway.")));
       const sync = () => {
         const v = chosen();
         untrustedRow.hidden = !(v && v.created_kind === "agent");
@@ -458,14 +458,14 @@
       version.addEventListener("change", sync);
       sync();
       const row = el("div", "board-form-row three");
-      row.append(field("Version", version), field("Hours", hours), field("Downloads", max));
-      form.append(row, field("Note", note), untrustedRow, flaggedRow, button("Create link", "", async () => {
+      row.append(field(loreText("Version"), version), field(loreText("Hours"), hours), field(loreText("Downloads"), max));
+      form.append(row, field(loreText("Note"), note), untrustedRow, flaggedRow, button(loreText("Create link"), "", async () => {
         const payload = { version: Number(version.value), expires_hours: Number(hours.value) || 24, note: note.value, confirm_untrusted: untrusted.checked, confirm_flagged: flagged.checked };
         if (max.value) payload.max_downloads = Number(max.value);
         const { response, body } = await send(`/admin/api/vault/files/${file.id}/links`, payload, "POST");
-        if (!response.ok) { say(body.error || `Creating the link failed (${response.status}).`, "bad"); return; }
+        if (!response.ok) { say(loreText(body.error) || loreText("Creating the link failed ({0}).", response.status), "bad"); return; }
         ui.newLink = { file: file.id, url: body.url };
-        say("Link created.", "ok");
+        say(loreText("Link created."), "ok");
         load();
       }));
       section.append(form);
@@ -476,14 +476,14 @@
   function accessForm(detail) {
     const file = detail.file;
     const section = el("section", "vault-section");
-    section.append(el("h4", "", "Access"));
+    section.append(el("h4", "", loreText("Access")));
     const access = document.createElement("select");
-    for (const [value, label] of [["all", "Every agent may read it"], ["chosen", "Only the agents chosen below"], ["none", "No agent (users only)"]]) {
+    for (const [value, label] of [["all", loreText("Every agent may read it")], ["chosen", loreText("Only the agents chosen below")], ["none", loreText("No agent (users only)")]]) {
       const option = el("option", "", label); option.value = value; access.append(option);
     }
     access.value = file.agent_access;
     const versions = document.createElement("select");
-    for (const [value, label] of [["creator", "Only its creator adds versions"], ["all", "Any agent may add versions"], ["none", "No agent adds versions"]]) {
+    for (const [value, label] of [["creator", loreText("Only its creator adds versions")], ["all", loreText("Any agent may add versions")], ["none", loreText("No agent adds versions")]]) {
       const option = el("option", "", label); option.value = value; versions.append(option);
     }
     versions.value = file.agents_may_version;
@@ -500,29 +500,29 @@
     }
     chosen.hidden = access.value !== "chosen";
     access.addEventListener("change", () => { chosen.hidden = access.value !== "chosen"; });
-    const save = button("Save access", "", async () => {
+    const save = button(loreText("Save access"), "", async () => {
       const payload = { agent_access: access.value, agents_may_version: versions.value };
       if (access.value === "chosen") payload.agents = boxes.filter((b) => b.checked).map((b) => b.value);
       const { response, body } = await send(`/admin/api/vault/files/${file.id}`, payload, "PUT");
-      say(response.ok ? "Access saved." : (body.error || "Saving failed."), response.ok ? "ok" : "bad");
+      say(response.ok ? loreText("Access saved.") : (loreText(body.error) || loreText("Saving failed.")), response.ok ? "ok" : "bad");
       load();
     });
-    section.append(field("Agents", access), chosen, field("Versions", versions), save);
+    section.append(field(loreText("Agents"), access), chosen, field(loreText("Versions"), versions), save);
     return section;
   }
 
   function attachForm(file) {
     const section = el("section", "vault-section");
-    section.append(el("h4", "", "Attach to a task"));
+    section.append(el("h4", "", loreText("Attach to a task")));
     section.append(el("p", "muted small-text", "A built-in agent's run reads only the files attached to its task and the files it saved itself."));
     const pick = document.createElement("select");
-    const none = el("option", "", ui.tasks.length ? "Choose an open task" : "No open task"); none.value = "";
+    const none = el("option", "", ui.tasks.length ? loreText("Choose an open task") : loreText("No open task")); none.value = "";
     pick.append(none);
     for (const task of ui.tasks) { const o = el("option", "", `#${task.id} ${task.project}: ${task.title}`); o.value = task.id; pick.append(o); }
-    const go = button("Attach", "", async () => {
+    const go = button(loreText("Attach"), "", async () => {
       if (!pick.value) return;
       const { response, body } = await send(`/admin/api/tasks/${pick.value}/vault-files`, { file_id: file.id }, "POST");
-      say(response.ok ? `Attached to task #${pick.value}.` : (body.error || "Attaching failed."), response.ok ? "ok" : "bad");
+      say(response.ok ? loreText("Attached to task #{0}.", pick.value) : (loreText(body.error) || loreText("Attaching failed.")), response.ok ? "ok" : "bad");
       load();
     });
     section.append(pick, go);
@@ -531,19 +531,19 @@
 
   function renameForm(file) {
     const section = el("section", "vault-section");
-    section.append(el("h4", "", "Rename or move"));
+    section.append(el("h4", "", loreText("Rename or move")));
     const folder = input("text", "folder", file.folder);
     const name = input("text", "name", file.name);
     const description = input("text", "description", file.description);
     const tags = input("text", "tags", file.tags);
-    const save = button("Save", "", async () => {
+    const save = button(loreText("Save"), "", async () => {
       const { response, body } = await send(`/admin/api/vault/files/${file.id}`, { folder: folder.value, name: name.value, description: description.value, tags: tags.value }, "PUT");
-      say(response.ok ? "Saved." : (body.error || "Saving failed."), response.ok ? "ok" : "bad");
+      say(response.ok ? loreText("Saved.") : (loreText(body.error) || loreText("Saving failed.")), response.ok ? "ok" : "bad");
       load();
     });
     const rowA = el("div", "board-form-row even");
-    rowA.append(field("Folder", folder), field("Name", name));
-    section.append(rowA, field("Description", description), field("Tags", tags), save);
+    rowA.append(field(loreText("Folder"), folder), field(loreText("Name"), name));
+    section.append(rowA, field(loreText("Description"), description), field(loreText("Tags"), tags), save);
     return section;
   }
 })();

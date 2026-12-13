@@ -9,7 +9,7 @@ const PROJECT_COLORS = [
 ];
 const AGENT_COLORS = ["#ffd479", "#8be9fd", "#ff9ecd", "#b4f8c8", "#d0b3ff", "#ffab70"];
 const KINDS = ["update", "decision", "bug", "note", "todo"];
-const KIND_LABEL = { update: "Update", decision: "Decision", bug: "Bug", note: "Note", todo: "Todo" };
+const KIND_LABEL = { update: loreText("Update"), decision: loreText("Decision"), bug: loreText("Bug"), note: loreText("Note"), todo: loreText("Todo") };
 const KIND_RADIUS = { update: 3.4, decision: 4.6, bug: 3.9, note: 3.1, todo: 3.4 };
 /* How clearly the memory graph's links show, in the engine's 3D (WebGL)
    and 2D (canvas) views alike: one alpha per kind of link, drawn with
@@ -30,59 +30,100 @@ const LINK_VISIBILITY = {
   over2d: false, // the 2D view draws links under the nodes' glow
   lengthFade: false,
 };
-/* The default framing of the network graph (2D and 3D), and what the fit
-   button returns to: closer than the whole cloud. It was 1.9; the owner
-   asked for two presses of − further out (× 0.8 twice), so 1.9 × 0.64. */
+// Base distance for the widest 3D framing.
 const FIT_CLOSER = 1.9 * 0.8 * 0.8;
 const TOOLS = {
-  hello: { verb: "opened a session", tone: "write" },
-  checkin: { verb: "checked in", tone: "write" },
-  bye: { verb: "closed the session", tone: "remove" },
-  log: { verb: "logged", tone: "write" },
-  amend: { verb: "amended", tone: "write" },
-  forget: { verb: "deleted", tone: "remove" },
-  recall: { verb: "searched", tone: "read" },
-  recent: { verb: "checked recent work", tone: "read" },
-  projects: { verb: "listed projects", tone: "read" },
-  get: { verb: "read", tone: "read" },
-  profile: { verb: "updated the profile", tone: "write" },
-  rules: { verb: "edited the rules", tone: "write" },
-  import: { verb: "imported a backup", tone: "write" },
-  restore: { verb: "restored a backup", tone: "remove" },
-  reindex: { verb: "re-indexed memories", tone: "write" },
-  task_add: { verb: "added a task", tone: "write" },
-  task_update: { verb: "updated a task", tone: "write" },
-  tasks: { verb: "looked at the tasks", tone: "read" },
-  send: { verb: "sent a message", tone: "write" },
-  handoff: { verb: "left a handoff note", tone: "write" },
-  inbox: { verb: "read the inbox", tone: "read" },
-  file_save: { verb: "saved a file", tone: "write" },
-  file_get: { verb: "read a file", tone: "read" },
-  files: { verb: "looked at the files", tone: "read" },
-  file_delete: { verb: "deleted a file", tone: "remove" },
-  integrations: { verb: "looked at the integrations", tone: "read" },
-  cloudflare: { verb: "called Cloudflare", tone: "write" },
-  github: { verb: "called GitHub (personal)", tone: "write" },
-  github_org: { verb: "called GitHub (organization)", tone: "write" },
-  git_server: { verb: "called the git server", tone: "write" },
-  dokploy: { verb: "called Dokploy", tone: "write" },
-  mail: { verb: "looked at the mailbox", tone: "read" },
-  mail_reply: { verb: "replied to a mail", tone: "write" },
-  mail_send: { verb: "sent a mail", tone: "write" },
-  whatsapp_messages: { verb: "read WhatsApp messages", tone: "read" },
-  whatsapp_contacts: { verb: "updated WhatsApp contacts", tone: "write" },
-  whatsapp_send: { verb: "sent a WhatsApp message", tone: "write" },
-  whatsapp_send_file: { verb: "sent a file on WhatsApp", tone: "write" },
-  whatsapp: { verb: "updated WhatsApp", tone: "write" },
-  whatsapp_assistant: { verb: "replied on WhatsApp", tone: "write" },
-  git_fetch: { verb: "fetched a repository", tone: "read" },
-  git_push: { verb: "pushed to a repository", tone: "write" },
-  users: { verb: "changed the users", tone: "write" },
-  authorize: { verb: "authorized an agent", tone: "write" },
-  revoke: { verb: "revoked an authorization", tone: "remove" },
-  disable: { verb: "disabled an agent", tone: "remove" },
-  enable: { verb: "enabled an agent", tone: "write" },
-  project_rename: { verb: "renamed a project", tone: "write" },
+  hello: { verb: loreText("opened a session"), tone: "write" },
+  checkin: { verb: loreText("checked in"), tone: "write" },
+  bye: { verb: loreText("closed the session"), tone: "remove" },
+  log: { verb: loreText("logged"), tone: "write" },
+  amend: { verb: loreText("amended"), tone: "write" },
+  forget: { verb: loreText("deleted"), tone: "remove" },
+  recall: { verb: loreText("searched"), tone: "read" },
+  recent: { verb: loreText("checked recent work"), tone: "read" },
+  projects: { verb: loreText("listed projects"), tone: "read" },
+  get: { verb: loreText("read"), tone: "read" },
+  profile: { verb: loreText("updated the profile"), tone: "write" },
+  rules: { verb: loreText("edited the rules"), tone: "write" },
+  import: { verb: loreText("imported a backup"), tone: "write" },
+  restore: { verb: loreText("restored a backup"), tone: "remove" },
+  reindex: { verb: loreText("re-indexed memories"), tone: "write" },
+  task_add: { verb: loreText("added a task"), tone: "write" },
+  task_update: { verb: loreText("updated a task"), tone: "write" },
+  tasks: { verb: loreText("looked at the tasks"), tone: "read" },
+  send: { verb: loreText("sent a message"), tone: "write" },
+  handoff: { verb: loreText("left a handoff note"), tone: "write" },
+  inbox: { verb: loreText("read the inbox"), tone: "read" },
+  file_save: { verb: loreText("saved a file"), tone: "write" },
+  file_get: { verb: loreText("read a file"), tone: "read" },
+  files: { verb: loreText("looked at the files"), tone: "read" },
+  file_delete: { verb: loreText("deleted a file"), tone: "remove" },
+  integrations: { verb: loreText("looked at the integrations"), tone: "read" },
+  cloudflare: { verb: loreText("called Cloudflare"), tone: "write" },
+  github: { verb: loreText("called GitHub (personal)"), tone: "write" },
+  github_org: { verb: loreText("called GitHub (organization)"), tone: "write" },
+  git_server: { verb: loreText("called the git server"), tone: "write" },
+  dokploy: { verb: loreText("called Dokploy"), tone: "write" },
+  mail: { verb: loreText("looked at the mailbox"), tone: "read" },
+  mail_reply: { verb: loreText("replied to a mail"), tone: "write" },
+  mail_send: { verb: loreText("sent a mail"), tone: "write" },
+  whatsapp_messages: { verb: loreText("read WhatsApp messages"), tone: "read" },
+  whatsapp_contacts: { verb: loreText("updated WhatsApp contacts"), tone: "write" },
+  whatsapp_send: { verb: loreText("sent a WhatsApp message"), tone: "write" },
+  whatsapp_send_file: { verb: loreText("sent a file on WhatsApp"), tone: "write" },
+  whatsapp: { verb: loreText("updated WhatsApp"), tone: "write" },
+  whatsapp_assistant: { verb: loreText("replied on WhatsApp"), tone: "write" },
+  git_fetch: { verb: loreText("fetched a repository"), tone: "read" },
+  git_push: { verb: loreText("pushed to a repository"), tone: "write" },
+  users: { verb: loreText("changed the users"), tone: "write" },
+  authorize: { verb: loreText("authorized an agent"), tone: "write" },
+  revoke: { verb: loreText("revoked an authorization"), tone: "remove" },
+  disable: { verb: loreText("disabled an agent"), tone: "remove" },
+  enable: { verb: loreText("enabled an agent"), tone: "write" },
+  project_rename: { verb: loreText("renamed a project"), tone: "write" },
+  agent_usage_limits: { verb: loreText("checked usage limits"), tone: "read" },
+  ask: { verb: loreText("asked a question"), tone: "read" },
+  assistants: { verb: loreText("listed assistants"), tone: "read" },
+  browser_click: { verb: loreText("clicked in the browser"), tone: "write" },
+  browser_close: { verb: loreText("closed the browser"), tone: "remove" },
+  browser_logs: { verb: loreText("read browser logs"), tone: "read" },
+  browser_open: { verb: loreText("opened the browser"), tone: "read" },
+  browser_screenshot: { verb: loreText("captured the page"), tone: "read" },
+  browser_scroll: { verb: loreText("scrolled the page"), tone: "read" },
+  browser_text: { verb: loreText("read the page"), tone: "read" },
+  browser_type: { verb: loreText("typed in the browser"), tone: "write" },
+  db_list: { verb: loreText("listed databases"), tone: "read" },
+  db_query: { verb: loreText("queried a database"), tone: "read" },
+  db_schema: { verb: loreText("viewed a database schema"), tone: "read" },
+  delegate: { verb: loreText("delegated a task"), tone: "write" },
+  gateway_operation: { verb: loreText("used Lore Gateway"), tone: "write" },
+  note_add: { verb: loreText("added a note"), tone: "write" },
+  note_delete: { verb: loreText("deleted a note"), tone: "remove" },
+  note_edit: { verb: loreText("edited a note"), tone: "write" },
+  notes: { verb: loreText("read the notes"), tone: "read" },
+  project_aliases: { verb: loreText("checked project aliases"), tone: "read" },
+  repo_commit: { verb: loreText("committed changes"), tone: "write" },
+  repo_read: { verb: loreText("read a repository file"), tone: "read" },
+  repo_search: { verb: loreText("searched a repository"), tone: "read" },
+  repo_tree: { verb: loreText("listed repository files"), tone: "read" },
+  security_update_jobs: { verb: loreText("reviewed update jobs"), tone: "read" },
+  security_update_trigger: { verb: loreText("requested an update job"), tone: "write" },
+  server_download: { verb: loreText("downloaded a file"), tone: "read" },
+  server_upload: { verb: loreText("uploaded a file"), tone: "write" },
+  servers: { verb: loreText("listed servers"), tone: "read" },
+  ssh: { verb: loreText("used SSH"), tone: "write" },
+  task_claim: { verb: loreText("claimed a task"), tone: "write" },
+  todo_add: { verb: loreText("added a to-do"), tone: "write" },
+  todo_done: { verb: loreText("completed a to-do"), tone: "write" },
+  todos: { verb: loreText("checked the to-do list"), tone: "read" },
+  vault_file_get: { verb: loreText("read a vault file"), tone: "read" },
+  vault_file_save: { verb: loreText("saved a vault file"), tone: "write" },
+  vault_file_upload_url: { verb: loreText("requested an upload link"), tone: "write" },
+  vault_files: { verb: loreText("listed vault files"), tone: "read" },
+  wallet_balance: { verb: loreText("checked a balance"), tone: "read" },
+  wallet_nonce: { verb: loreText("checked the wallet nonce"), tone: "read" },
+  wallet_sign: { verb: loreText("requested a signature"), tone: "write" },
+  wallets: { verb: loreText("listed wallets"), tone: "read" },
 };
 const WRITES = new Set([
   "hello", "checkin", "bye", "log", "amend", "forget", "profile", "rules", "import", "restore", "reindex",
@@ -200,30 +241,30 @@ function fmWhen(iso) {
   const now = new Date();
   const sameDay = date.toDateString() === now.toDateString();
   return sameDay
-    ? date.toLocaleTimeString(undefined, { timeStyle: "short" })
-    : date.toLocaleDateString(undefined, { year: date.getFullYear() === now.getFullYear() ? undefined : "numeric", month: "short", day: "numeric" });
+    ? date.toLocaleTimeString(loreLocale, { timeStyle: "short" })
+    : date.toLocaleDateString(loreLocale, { year: date.getFullYear() === now.getFullYear() ? undefined : "numeric", month: "short", day: "numeric" });
 }
 
 function createFileManager(options) {
-  const opts = Object.assign({ storageKey: "lore.fm.view", rootLabel: "All files", emptyText: "Nothing here yet.", formatSize: humanSize }, options);
+  const opts = Object.assign({ storageKey: "lore.fm.view", rootLabel: loreText("All files"), emptyText: loreText("Nothing here yet."), formatSize: humanSize }, options);
   const fm = { folder: "", selected: null, view: "list", sort: { key: "name", dir: 1 }, items: [], extra: [], flat: false, expanded: new Set([""]) };
   try { if (localStorage.getItem(opts.storageKey) === "grid") fm.view = "grid"; } catch (_) { /* default */ }
 
   const root = el("div", "fm");
   const tree = el("nav", "fm-tree");
-  tree.setAttribute("aria-label", "Folders");
+  tree.setAttribute("aria-label", loreText("Folders"));
   const main = el("div", "fm-main");
   const bar = el("div", "fm-bar");
   const crumbs = el("div", "fm-crumbs");
-  crumbs.setAttribute("aria-label", "Current folder");
+  crumbs.setAttribute("aria-label", loreText("Current folder"));
   const picker = el("select", "fm-folder-select");
-  picker.setAttribute("aria-label", "Folder");
+  picker.setAttribute("aria-label", loreText("Folder"));
   const slot = el("div", "fm-slot");
   const switcher = el("div", "fm-switch");
   switcher.setAttribute("role", "group");
-  switcher.setAttribute("aria-label", "View");
-  const listButton = el("button", "ghost small", "List");
-  const gridButton = el("button", "ghost small", "Grid");
+  switcher.setAttribute("aria-label", loreText("View"));
+  const listButton = el("button", "ghost small", loreText("List"));
+  const gridButton = el("button", "ghost small", loreText("Grid"));
   for (const [node, name] of [[listButton, "list"], [gridButton, "grid"]]) {
     node.type = "button";
     node.addEventListener("click", () => setView(name));
@@ -233,7 +274,7 @@ function createFileManager(options) {
   const body = el("div", "fm-body");
   body.tabIndex = 0;
   body.setAttribute("role", "listbox");
-  body.setAttribute("aria-label", "Files");
+  body.setAttribute("aria-label", loreText("Files"));
   main.append(bar, body);
   root.append(tree, main);
 
@@ -291,7 +332,7 @@ function createFileManager(options) {
       const chevron = el("button", "fm-chevron" + (node.children.length ? "" : " empty"), node.children.length ? (open ? "▾" : "▸") : "");
       chevron.type = "button";
       chevron.tabIndex = -1;
-      chevron.setAttribute("aria-label", open ? "Collapse" : "Expand");
+      chevron.setAttribute("aria-label", open ? loreText("Collapse") : loreText("Expand"));
       chevron.addEventListener("click", (event) => {
         event.stopPropagation();
         if (open) fm.expanded.delete(node.path); else fm.expanded.add(node.path);
@@ -382,7 +423,7 @@ function createFileManager(options) {
     }
     if (fm.view === "list") {
       const head = el("div", "fm-row fm-head");
-      for (const [key, label] of [["name", "Name"], ["modified", "Modified"], ["size", "Size"], ["owner", "Owner"]]) {
+      for (const [key, label] of [["name", loreText("Name")], ["modified", loreText("Modified")], ["size", loreText("Size")], ["owner", loreText("Owner")]]) {
         const cell = el("button", "fm-cell fm-" + key, label + (fm.sort.key === key ? (fm.sort.dir > 0 ? " ↑" : " ↓") : ""));
         cell.type = "button";
         cell.addEventListener("click", () => {
@@ -412,14 +453,14 @@ function createFileManager(options) {
     if (item && item.badges) for (const badge of item.badges) name.append(el("span", "fm-badge" + (badge.tone ? " " + badge.tone : ""), badge.text || badge));
     if (fm.view === "list") {
       const modified = el("span", "fm-cell fm-modified", entry.folder ? "" : fmWhen(item.modified));
-      const size = el("span", "fm-cell fm-size", entry.folder ? `${entry.count} file${entry.count === 1 ? "" : "s"}` : opts.formatSize(item.size || 0));
+      const size = el("span", "fm-cell fm-size", entry.folder ? loreCount(entry.count, "file") : opts.formatSize(item.size || 0));
       const owner = el("span", "fm-cell fm-owner");
       if (!entry.folder && item.owner) owner.append(avatarNode(item.owner, "small"), el("span", "", item.owner));
       name.classList.add("fm-cell", "fm-name");
       node.append(name, modified, size, owner);
     } else {
       const sub = entry.folder
-        ? `${entry.count} file${entry.count === 1 ? "" : "s"}`
+        ? loreCount(entry.count, "file")
         : [opts.formatSize(item.size || 0), fmWhen(item.modified)].filter(Boolean).join(" · ");
       node.append(name, el("span", "fm-sub", sub));
       if (!entry.folder && item.owner) {
@@ -478,9 +519,35 @@ function createFileManager(options) {
 
 /* ---------- Graph (flat, 2D canvas) ---------- */
 
-/* How far past the default framing the graph may be zoomed out: not at
-   all (the owner's choice), in 2D and 3D, with the button, wheel and pinch. */
+// Store a scale relative to the fitted graph, independent of canvas size
+// and the 3D layout. Only user zoom gestures change the preference.
+const GRAPH_ZOOM_STEP = 1.25;
 const ZOOM_OUT_SLACK = 1;
+let graphZoomUser = "";
+const graphZoom = { flat: 1, space: 1 };
+
+function loadGraphZoom(username) {
+  if (username === graphZoomUser) return;
+  graphZoomUser = username;
+  for (const mode of ["flat", "space"]) {
+    let scale = 0;
+    try {
+      if (username) scale = Number(localStorage.getItem(`lore.graph.zoom.${username}.${mode}`));
+    } catch { /* Storage may be disabled. */ }
+    graphZoom[mode] = !username ? 1 : Number.isFinite(scale) && scale >= 1 ? scale : GRAPH_ZOOM_STEP;
+  }
+}
+
+function saveGraphZoom(g, reset = false) {
+  if (!graphZoomUser) return;
+  const mode = g.camera ? "space" : "flat";
+  const scale = reset ? 1 : g.camera ? g.fitDist / g.camera.dist : g.view.k;
+  if (!Number.isFinite(scale) || scale < 1) return;
+  graphZoom[mode] = scale;
+  try {
+    localStorage.setItem(`lore.graph.zoom.${graphZoomUser}.${mode}`, String(scale));
+  } catch { /* Keep the in-memory preference for this session. */ }
+}
 
 /* Default canvas view. The 3D view below retains its own WebGL engine
    and layout worker. */
@@ -632,7 +699,8 @@ class FlatGraph {
     cancelAnimationFrame(this.pan);
     this.touched = false;
     this.fitK = 1;
-    this.view = { x: 0, y: 0, k: 1 };
+    const k = Math.min(graphZoom.flat, 6);
+    this.view = { x: (1 - k) * this.width / 2, y: (1 - k) * this.height / 2, k };
   }
 
   sprite(color) {
@@ -991,6 +1059,7 @@ class FlatGraph {
           const k = Math.min(Math.max(pinch.k * distance / pinch.distance, this.fitK ? this.fitK / ZOOM_OUT_SLACK : 0.15), 6);
           // Keep the point that started under the fingers under them.
           this.view.k = k;
+          saveGraphZoom(this);
           this.view.x = mid.x - pinch.world.x * k;
           this.view.y = mid.y - pinch.world.y * k;
           this.touched = true;
@@ -1045,6 +1114,7 @@ class FlatGraph {
       this.view.x = event.clientX - (event.clientX - this.view.x) * scale;
       this.view.y = event.clientY - (event.clientY - this.view.y) * scale;
       this.view.k = k;
+      saveGraphZoom(this);
       this.touched = true;
     }, { passive: false });
   }
@@ -1229,7 +1299,7 @@ class Graph3D {
   constructor(canvas) {
     const options = { alpha: true, premultipliedAlpha: true, antialias: true, depth: false, stencil: false, powerPreference: "high-performance" };
     const gl = canvas.getContext("webgl2", options) || canvas.getContext("webgl", options);
-    if (!gl) throw new Error("WebGL is not available");
+    if (!gl) throw new Error(loreText("WebGL is not available"));
     this.gl = gl;
     this.canvas = canvas;
     this.mode = typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext ? "webgl2" : "webgl";
@@ -1758,13 +1828,13 @@ class Graph3D {
     const area = this.freeArea();
     const t = Math.tan(FOV / 2);
     const tight = Math.min((t * area.h) / this.height, (t * area.w) / this.height);
-    const dist = this.radius / Math.sin(Math.atan(tight)) / FIT_CLOSER;
+    this.fitDist = this.radius / Math.sin(Math.atan(tight)) / FIT_CLOSER;
+    const dist = Math.max(40, this.fitDist / graphZoom.space);
     this.goal = {
       target: [this.center[0], this.center[1], this.center[2]], dist,
       shiftX: (area.x + area.w / 2 - this.width / 2) / (this.width / 2),
       shiftY: -(area.y + area.h / 2 - this.height / 2) / (this.height / 2),
     };
-    this.fitDist = dist;
     if (snap) {
       const c = this.camera;
       c.target.set(this.goal.target); c.dist = dist; c.shiftX = this.goal.shiftX; c.shiftY = this.goal.shiftY;
@@ -2404,6 +2474,7 @@ class Graph3D {
           const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
           const distance = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
           this.camera.dist = Math.min(Math.max((pinch.dist * pinch.distance) / distance, 40), this.fitDist ? this.fitDist * ZOOM_OUT_SLACK : 20000);
+          saveGraphZoom(this);
           pan(mid.x - pinch.mid.x, mid.y - pinch.mid.y);
           pinch.mid = mid;
           this.touched = true;
@@ -2470,8 +2541,9 @@ class Graph3D {
     canvas.addEventListener("wheel", (event) => {
       event.preventDefault();
       const c = this.camera;
-      // At most one − step farther out than the default framing (fitDist).
+      this.tween = null;
       c.dist = Math.min(Math.max(c.dist * Math.exp(event.deltaY * 0.0012), 40), this.fitDist ? this.fitDist * ZOOM_OUT_SLACK : 20000);
+      saveGraphZoom(this);
       this.touched = true;
       this.interact();
     }, { passive: false });
@@ -2499,22 +2571,29 @@ function createGraph(canvas, mode) {
 
 /* ---------- Data shaping ---------- */
 
+// Keep free-form session summaries, paths and message bodies verbatim.
+function activitySummary(activity) {
+  const text = activity?.summary || "";
+  if (activity?.tool !== "github" && activity?.tool !== "github_org") return text;
+  return text.replace(/^GET account owners( → \d+)$/, (_, status) => "GET " + loreText("account owners") + status);
+}
+
 function secondsSince(iso) {
   const then = Date.parse(iso);
   return isNaN(then) ? null : Math.max(0, Math.round((Date.now() - then) / 1000));
 }
 
-function relative(seconds) {
-  if (seconds === null || seconds === undefined) return "never";
-  if (seconds < 45) return "now";
-  if (seconds < 3600) return Math.max(1, Math.floor(seconds / 60)) + "m";
-  if (seconds < 86400) return Math.floor(seconds / 3600) + "h";
-  return Math.floor(seconds / 86400) + "d";
+function relative(seconds, past = false) {
+  if (seconds == null) return loreText("never");
+  if (seconds < 45) return loreText("now");
+  const [n, unit] = seconds < 3600 ? [Math.max(1, Math.floor(seconds / 60)), "minute"]
+    : seconds < 86400 ? [Math.floor(seconds / 3600), "hour"] : [Math.floor(seconds / 86400), "day"];
+  return loreTime(n, unit, past);
 }
 
 function shortDate(iso) {
   const date = new Date(iso);
-  return isNaN(date) ? iso : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return isNaN(date) ? iso : date.toLocaleString(loreLocale, { dateStyle: "medium", timeStyle: "short" });
 }
 
 function projectColors(neurons) {
@@ -2626,11 +2705,11 @@ let graph = galaxyChosen()
 
 function showGraphMode() {
   const flat = graph.mode === "2d";
-  $("graph-hint").textContent = flat ? "scroll to zoom · drag to move" : "drag to turn · shift-drag to move · scroll to zoom";
+  $("graph-hint").textContent = flat ? loreText("scroll to zoom · drag to move") : loreText("drag to turn · shift-drag to move · scroll to zoom");
   const button = $("graph-mode");
-  button.textContent = flat ? "Show 3D" : "Show 2D";
+  button.textContent = flat ? loreText("Show 3D") : loreText("Show 2D");
   button.setAttribute("aria-pressed", String(flat));
-  button.title = flat ? "Show the memory graph in 3D" : "Show the memory graph flat, in 2D";
+  button.title = flat ? loreText("Show the memory graph in 3D") : loreText("Show the memory graph flat, in 2D");
 }
 showGraphMode();
 
@@ -2678,7 +2757,7 @@ const LABELS_KEY = "lore.graph.labels.v3";
 function setLabels(show, remember) {
   graph.showLabels = show;
   const button = $("labels-toggle");
-  button.textContent = show ? "Hide labels" : "Show labels";
+  button.textContent = show ? loreText("Hide labels") : loreText("Show labels");
   button.setAttribute("aria-pressed", String(show));
   if (remember) { try { localStorage.setItem(LABELS_KEY, show ? "1" : "0"); } catch { /* private mode */ } }
 }
@@ -2696,7 +2775,7 @@ function setFeedHidden(hidden, remember) {
   graph.feedHidden = hidden;
   $("app").classList.toggle("feed-hidden", hidden);
   const button = $("feed-hide");
-  button.textContent = hidden ? "Show activity" : "Hide activity";
+  button.textContent = hidden ? loreText("Show activity") : loreText("Hide activity");
   button.setAttribute("aria-pressed", String(!hidden));
   if (remember) { try { localStorage.setItem(FEED_KEY, hidden ? "1" : "0"); } catch { /* private mode */ } }
   graph.resize();
@@ -2784,6 +2863,7 @@ function showLogin() {
   $("feed").classList.remove("open");
   closeMore();
   closeSearch();
+  loadGraphZoom("");
   $("app").hidden = true;
   $("login").hidden = false;
   if (!state.decorative) {
@@ -2810,7 +2890,7 @@ function loadRecaptcha(siteKey) {
 function captchaToken() {
   if (!state.siteKey) return Promise.resolve("");
   return new Promise((resolve, reject) => {
-    if (!window.grecaptcha) return reject(new Error("reCAPTCHA has not loaded yet. Try again in a moment."));
+    if (!window.grecaptcha) return reject(new Error(loreText("reCAPTCHA has not loaded yet. Try again in a moment.")));
     window.grecaptcha.ready(() => {
       window.grecaptcha.execute(state.siteKey, { action: "login" }).then(resolve, reject);
     });
@@ -2836,13 +2916,13 @@ $("login-form").addEventListener("submit", async (event) => {
       await enter(body);
     } else if (response.status === 429) {
       const wait = Number(response.headers.get("Retry-After")) || 60;
-      error.textContent = `Too many attempts. Try again in ${Math.ceil(wait / 60)} min.`;
+      error.textContent = loreText("Too many attempts. Try again in {0} min.", Math.ceil(wait / 60));
     } else {
       const body = await response.json().catch(() => ({}));
-      error.textContent = body.error || "Sign-in failed.";
+      error.textContent = loreText(body.error) || loreText("Sign-in failed.");
     }
   } catch (problem) {
-    error.textContent = problem.message || "Sign-in failed.";
+    error.textContent = problem.message || loreText("Sign-in failed.");
   } finally {
     button.disabled = false;
   }
@@ -2856,8 +2936,8 @@ const secondStep = window.loreSignIn.secondFactorCard({
     enter(body);
     if (typeof body.recovery_left === "number") {
       signinNotice(body.recovery_left <= 3
-        ? `Signed in with a recovery code. Only ${body.recovery_left} left: make new codes under Profile → Security.`
-        : `Signed in with a recovery code; ${body.recovery_left} left.`);
+        ? loreText("Signed in with a recovery code. Only {0} left: make new codes under Profile → Security.", body.recovery_left)
+        : loreText("Signed in with a recovery code; {0} left.", body.recovery_left));
     }
   },
   onRestart: (message) => {
@@ -2895,9 +2975,9 @@ $("passkey-button").addEventListener("click", async () => {
     if (response.ok) { await enter(body); return; }
     error.textContent = response.status === 429
       ? window.loreSignIn.tooMany(response)
-      : (body.error || "The passkey sign-in failed.");
+      : (loreText(body.error) || loreText("The passkey sign-in failed."));
   } catch (_) {
-    error.textContent = "The passkey sign-in failed.";
+    error.textContent = loreText("The passkey sign-in failed.");
   } finally {
     button.disabled = false;
   }
@@ -2924,6 +3004,7 @@ function applySession(session) {
   state.perms = new Set(perms);
   state.role = session.role === "admin" ? "admin" : "viewer";
   state.username = session.username || state.role;
+  loadGraphZoom(state.username);
   state.stored = !!session.stored;
   state.breakGlass = !!session.break_glass;
   const backupMenu = can("backup") || can("restore");
@@ -2936,7 +3017,7 @@ function applySession(session) {
   // The badge next to the brand names who is signed in.
   for (const badge of [$("role"), $("more-role")]) {
     badge.textContent = state.username;
-    badge.title = perms.length ? "Permissions: " + perms.join(", ") : "Read only";
+    badge.title = perms.length ? loreText("Permissions: ") + perms.map(id => loreText(id)).join(", ") : loreText("Read only");
     badge.hidden = false;
   }
   // The board and file forms write; reading needs no permission.
@@ -2954,7 +3035,7 @@ function applySession(session) {
   // Every user changes their own password; the built-in ones need 12
   // characters, like their environment variables.
   state.minPassword = state.stored ? 10 : 12;
-  $("own-new-label").textContent = `New password (at least ${state.minPassword} characters)`;
+  $("own-new-label").textContent = loreText("New password (at least {0} characters)", state.minPassword);
   for (const id of ["own-new", "own-again"]) $(id).minLength = state.minPassword;
   $("own-username").value = state.username;
   $("reauth-username").value = state.username;
@@ -2983,9 +3064,9 @@ function bootStart() {
   node.hidden = false;
   node.classList.remove("done", "failed");
   $("boot-failed").hidden = true;
-  $("boot-text").textContent = "Loading memories…";
+  $("boot-text").textContent = loreText("Loading memories…");
   clearTimeout(boot.timer);
-  boot.timer = setTimeout(() => bootFail("Still loading after 10 seconds. The server may be busy or the connection slow."), BOOT_PATIENCE_MS);
+  boot.timer = setTimeout(() => bootFail(loreText("Still loading after 10 seconds. The server may be busy or the connection slow.")), BOOT_PATIENCE_MS);
 }
 
 function bootFail(message) {
@@ -3026,7 +3107,7 @@ $("load-notice-retry").addEventListener("click", async () => {
   try {
     await refresh(false);
   } catch (_) {
-    loadNotice("It could not be loaded again. Check the connection.");
+    loadNotice(loreText("It could not be loaded again. Check the connection."));
   }
 });
 
@@ -3050,12 +3131,12 @@ async function enter(session) {
   // Signed out meanwhile: the sign-in shows instead.
   if (!$("login").hidden) return;
   if (failed && !boot.loaded) {
-    bootFail("The memories could not be loaded. Check the connection and try again.");
+    bootFail(loreText("The memories could not be loaded. Check the connection and try again."));
     return;
   }
   // Once the first data is drawn the page runs on, whatever failed after
   // it: the stream and the timers start, and the failure shows as a notice.
-  if (failed) loadNotice("Part of the page could not be loaded.");
+  if (failed) loadNotice(loreText("Part of the page could not be loaded."));
   bootDone(true);
   connectStream();
   loadWorking();
@@ -3157,7 +3238,7 @@ async function reloadIfOutdated() {
 
 function setLive(on) {
   $("live").classList.toggle("off", !on);
-  $("live-text").textContent = on ? "Live" : "Reconnecting";
+  $("live-text").textContent = on ? loreText("Live") : loreText("Reconnecting");
 }
 
 async function fallbackPoll(force = false) {
@@ -3293,7 +3374,7 @@ async function load(first) {
         state.feed = []; state.seen = new Set(); state.lastAction = new Map(); state.recentActions = new Map();
         $("feed-list").replaceChildren();
         $("feed-empty").hidden = false;
-        $("feed-count").textContent = "0 shown";
+        $("feed-count").textContent = loreText("0 shown");
       }
       reconcileFeed(payload.activity);
       renderStats();
@@ -3331,10 +3412,10 @@ async function loadSessions() {
     // retries too).
     if (error && error.message === "signed out") return;
     $("load-notice-text").dataset.what = "sessions";
-    loadNotice("The sessions could not be loaded.");
+    loadNotice(loreText("The sessions could not be loaded."));
     const list = $("sessions");
     if (list.querySelector(".skeleton")) {
-      list.replaceChildren(el("li", "none", "Not loaded yet."));
+      list.replaceChildren(el("li", "none", loreText("Not loaded yet.")));
     }
   }
 }
@@ -3343,24 +3424,24 @@ function renderSessions() {
   const list = $("sessions");
   list.replaceChildren();
   if (!state.sessions.length) {
-    list.append(el("li", "none", "No sessions yet. They appear when an agent calls hello."));
+    list.append(el("li", "none", loreText("No sessions yet. They appear when an agent calls hello.")));
     return;
   }
   for (const session of state.sessions) {
     const open = session.status === "open";
     const item = el("li", open ? "session" : "session closed");
     const avatar = avatarNode(session.agent || "unknown", "small");
-    const name = el("span", "name", session.agent ? displayName(session.agent) : "unknown agent");
+    const name = el("span", "name", session.agent ? displayName(session.agent) : loreText("unknown agent"));
     const when = el("span", "count", relative(secondsSince(session.last_seen_at)));
     const sub = el("span", "sub");
     sub.textContent = `${session.project} · ${session.title}`;
-    sub.append(el("span", "pill " + (open ? "open" : "closed"), open ? "open" : "closed"));
+    sub.append(el("span", "pill " + (open ? "open" : "closed"), open ? loreText("open") : loreText("closed")));
     if (session.implicit) {
-      const pill = el("span", "pill implicit", "implicit");
-      pill.title = "Opened by lore for a client with an outdated tool list";
+      const pill = el("span", "pill implicit", loreText("implicit"));
+      pill.title = loreText("Opened by lore for a client with an outdated tool list");
       sub.append(pill);
     }
-    item.title = `${session.title} · started ${shortDate(session.started_at)}`;
+    item.title = loreText("{0} · started {1}", session.title, shortDate(session.started_at));
     item.append(avatar, name, when, sub);
     clickable(item, () => openSessionDetail(session));
     list.append(item);
@@ -3372,7 +3453,7 @@ async function openSessionDetail(session) {
   graph.selected = null;
   $("tooltip").hidden = true;
   const box = $("detail-body");
-  box.replaceChildren(el("p", "muted", "Loading…"));
+  box.replaceChildren(el("p", "muted", loreText("Loading…")));
   $("detail").hidden = false;
   let data;
   try {
@@ -3380,24 +3461,24 @@ async function openSessionDetail(session) {
     if (!response.ok) throw new Error("gone");
     data = await response.json();
   } catch (_) {
-    box.replaceChildren(el("p", "muted", "This session could not be loaded. It may be gone."));
+    box.replaceChildren(el("p", "muted", loreText("This session could not be loaded. It may be gone.")));
     return;
   }
   box.replaceChildren();
   const open = data.status === "open";
-  const badge = el("span", "pill " + (open ? "open" : "closed"), open ? "open" : "closed");
+  const badge = el("span", "pill " + (open ? "open" : "closed"), open ? loreText("open") : loreText("closed"));
   box.append(badge);
-  if (data.implicit) box.append(el("span", "pill implicit", "implicit"));
-  box.append(el("h3", "", data.title || "(untitled chat)"));
+  if (data.implicit) box.append(el("span", "pill implicit", loreText("implicit")));
+  box.append(el("h3", "", data.title || loreText("(untitled chat)")));
   const meta = [
-    `by ${data.agent || "unknown agent"}`,
+    loreText("by {0}", data.agent || loreText("unknown agent")),
     data.project,
-    `started ${shortDate(data.started_at)}`,
-    `last activity ${shortDate(data.last_seen_at)}`,
+    loreText("started {0}", shortDate(data.started_at)),
+    loreText("last activity {0}", shortDate(data.last_seen_at)),
   ];
-  if (data.ended_at) meta.push(`ended ${shortDate(data.ended_at)}`);
+  if (data.ended_at) meta.push(loreText("ended {0}", shortDate(data.ended_at)));
   box.append(el("div", "meta", meta.join(" · ")));
-  if (data.summary) box.append(el("p", "muted", `Summary: ${data.summary}`));
+  if (data.summary) box.append(el("p", "muted", loreText("Summary: {0}", data.summary)));
   if (data.commit || data.repo || data.path) {
     const where = el("div", "chips");
     if (data.commit) {
@@ -3406,9 +3487,9 @@ async function openSessionDetail(session) {
     }
     if (data.repo) where.append(el("span", "chip file", data.repo));
     if (data.path) where.append(el("span", "chip file", data.path));
-    box.append(el("h4", "", "Working at"), where);
+    box.append(el("h4", "", loreText("Working at")), where);
   }
-  box.append(el("h4", "", "Check-ins"));
+  box.append(el("h4", "", loreText("Check-ins")));
   if (!data.updates.length) {
     box.append(el("p", "muted", "No check-ins recorded in this chat."));
     return;
@@ -3421,7 +3502,7 @@ async function openSessionDetail(session) {
     if (update.commit) {
       const label = update.commit.slice(0, 10)
         + (update.branch ? ` · ${update.branch}` : "")
-        + (update.dirty ? " · uncommitted changes" : "");
+        + (update.dirty ? loreText(" · uncommitted changes") : "");
       item.append(el("span", "chip file", label));
     }
     timeline.append(item);
@@ -3502,7 +3583,7 @@ function addToFeed(activity, live) {
   line.append(who, el("span", "verb", tool.verb),
     el("span", "when", relative(secondsSince(activity.at))));
   item.append(avatar, line);
-  if (activity.summary) item.append(el("div", "what", activity.summary));
+  if (activity.summary) item.append(el("div", "what", activitySummary(activity)));
 
   const tags = el("div", "tagline");
   tags.append(el("span", "tag tool " + tool.tone, activity.tool));
@@ -3525,7 +3606,7 @@ function addToFeed(activity, live) {
   list.insertBefore(item, list.children[index] || null);
   while (list.children.length > FEED_MAX) list.lastElementChild.remove();
   $("feed-empty").hidden = true;
-  $("feed-count").textContent = `${list.children.length} shown`;
+  $("feed-count").textContent = loreText("{0} shown", list.children.length);
   notifyPage("feed");
 }
 
@@ -3533,7 +3614,7 @@ function addToFeed(activity, live) {
 
 function setStat(id, value) {
   const node = $(id);
-  const text = value?.toLocaleString() ?? "–";
+  const text = value?.toLocaleString(loreLocale) ?? "–";
   if (node.textContent === text) return;
   node.textContent = text;
   const card = node.parentElement;
@@ -3584,7 +3665,7 @@ function renderAgents(flash) {
   const list = $("agents");
   list.replaceChildren();
   if (!state.agents.length) {
-    list.append(el("li", "none", "No agent has connected yet."));
+    list.append(el("li", "none", loreText("No agent has connected yet.")));
     return;
   }
   const ordered = state.agents.slice().sort((a, b) =>
@@ -3599,15 +3680,15 @@ function renderAgents(flash) {
     let sub;
     if (last) {
       const tool = TOOLS[last.tool] || { verb: last.tool };
-      sub = `${tool.verb}${last.summary ? " · " + last.summary : ""}`;
+      sub = `${tool.verb}${last.summary ? " · " + activitySummary(last) : ""}`;
     } else if (seen === null) {
-      sub = "never connected";
+      sub = loreText("never connected");
     } else {
       sub = agent.client || "connected";
     }
     const item = el("li", isFilter("agent", agent.name) ? "active" : "");
     if (flash === agent.name) item.classList.add("flash");
-    item.title = [agent.client, `${agent.requests} requests`, `${agent.entries} entries written`].filter(Boolean).join(" · ");
+    item.title = [agent.client, loreText("{0} requests", agent.requests), loreText("{0} entries written", agent.entries)].filter(Boolean).join(" · ");
     item.title = (agent.display_name ? agent.name + " · " : "") + item.title;
     item.append(avatar, el("span", "name", displayName(agent.name)),
       el("span", "count", seen === null ? "—" : relative(seen)), el("span", "sub", sub));
@@ -3624,7 +3705,7 @@ function renderProjects() {
   const list = $("projects");
   list.replaceChildren();
   if (!state.counts.length) {
-    list.append(el("li", "none", "Nothing logged yet."));
+    list.append(el("li", "none", loreText("Nothing logged yet.")));
     return;
   }
   const peak = Math.max(...state.counts.map((c) => c[1]));
@@ -3642,9 +3723,9 @@ function renderProjects() {
     if (writer) item.classList.add("with-rename");
     item.append(swatch, el("span", "name", project), el("span", "count", String(count)));
     if (writer) {
-      const rename = el("button", "ghost small rename-button", "Rename");
+      const rename = el("button", "ghost small rename-button", loreText("Rename"));
       rename.type = "button";
-      rename.title = `Rename ${project}: moves every memory, task, note and file to a new name`;
+      rename.title = loreText("Rename {0}: moves every memory, task, note and file to a new name", project);
       rename.addEventListener("click", (event) => { event.stopPropagation(); openRename(project); });
       rename.addEventListener("keydown", (event) => event.stopPropagation());
       item.append(rename);
@@ -3654,19 +3735,19 @@ function renderProjects() {
     if (shadowed) {
       /* Rows under a name that is also an alias: no agent reaches them. */
       const warn = el("span", "sub shadowed",
-        `alias of ${shadowed.project}, yet ${plural(shadowed.rows, "row", "rows")} of its own that agents cannot reach: Rename to move them`);
+        loreText("alias of {0}, yet {1} of its own that agents cannot reach: Rename to move them", shadowed.project, loreCount(shadowed.rows, "row")));
       item.append(warn);
     }
     if (aliases.length) {
-      const sub = el("span", "sub", "also known as: ");
+      const sub = el("span", "sub", loreText("also known as: "));
       aliases.forEach((alias, index) => {
         if (index) sub.append(", ");
         sub.append(alias.old);
         if (writer) {
           const remove = el("button", "ghost small alias-remove", "×");
           remove.type = "button";
-          remove.title = `Remove the alias ${alias.old}: the name becomes free again`;
-          remove.setAttribute("aria-label", `Remove the alias ${alias.old}`);
+          remove.title = loreText("Remove the alias {0}: the name becomes free again", alias.old);
+          remove.setAttribute("aria-label", loreText("Remove the alias {0}", alias.old));
           remove.addEventListener("click", (event) => { event.stopPropagation(); removeAlias(alias); });
           remove.addEventListener("keydown", (event) => event.stopPropagation());
           sub.append(remove);
@@ -3700,21 +3781,17 @@ async function loadAliases() {
   renderProjects();
 }
 
-function plural(count, one, many) {
-  return `${count} ${count === 1 ? one : many}`;
-}
-
 function describeCounts(c) {
   return [
-    plural(c.entries, "memory", "memories"),
-    plural(c.tasks, "task", "tasks"),
-    plural(c.task_notes, "task note", "task notes"),
-    `${plural(c.files, "file version", "file versions")} (${plural(c.file_paths, "path", "paths")})`,
-    plural(c.sessions, "session", "sessions"),
-    plural(c.messages, "message or handoff", "messages and handoffs"),
-    plural(c.activity, "activity line", "activity lines"),
-    plural(c.rules, "project rule", "project rules"),
-    plural(c.agent_runs, "built-in run", "built-in runs"),
+    loreCount(c.entries, "memory"),
+    loreCount(c.tasks, "task"),
+    loreCount(c.task_notes, "task note"),
+    `${loreCount(c.files, "file version")} (${loreCount(c.file_paths, "path")})`,
+    loreCount(c.sessions, "session"),
+    loreCount(c.messages, "message or handoff"),
+    loreCount(c.activity, "activity line"),
+    loreCount(c.rules, "project rule"),
+    loreCount(c.agent_runs, "built-in run"),
   ].join(", ");
 }
 
@@ -3722,9 +3799,9 @@ function openRename(project) {
   renameState.from = project;
   renameState.preview = null;
   renameState.seq += 1;
-  $("rename-title").textContent = `Rename ${project}`;
+  $("rename-title").textContent = loreText("Rename {0}", project);
   $("rename-to").value = "";
-  $("rename-summary").textContent = "Type the new name, then Check to see what moves.";
+  $("rename-summary").textContent = loreText("Type the new name, then Check to see what moves.");
   $("rename-merge").checked = false;
   $("rename-merge-row").hidden = true;
   $("rename-keep-alias").checked = true;
@@ -3746,49 +3823,49 @@ function updateRenameButton() {
     && preview.to === $("rename-to").value.trim().toLowerCase()
     && (!preview.target_exists || $("rename-merge").checked);
   $("rename-confirm").disabled = !ready;
-  if (ready) $("rename-confirm").textContent = preview.target_exists ? `Merge into ${preview.to}` : `Rename to ${preview.to}`;
-  else $("rename-confirm").textContent = "Rename";
+  if (ready) $("rename-confirm").textContent = preview.target_exists ? loreText("Merge into {0}", preview.to) : loreText("Rename to {0}", preview.to);
+  else $("rename-confirm").textContent = loreText("Rename");
 }
 
 async function checkRename() {
   const to = $("rename-to").value.trim().toLowerCase();
   if (!renameState.from) return;
-  if (!to) { $("rename-summary").textContent = "Type the new name first."; return; }
+  if (!to) { $("rename-summary").textContent = loreText("Type the new name first."); return; }
   const seq = ++renameState.seq;
   renameState.preview = null;
   updateRenameButton();
-  $("rename-summary").textContent = "Checking…";
+  $("rename-summary").textContent = loreText("Checking…");
   let response, body;
   try {
     const query = new URLSearchParams({ from: renameState.from, to });
     response = await api("/admin/api/projects/rename?" + query.toString());
     body = await response.json().catch(() => ({}));
   } catch (_) {
-    if (seq === renameState.seq) $("rename-summary").textContent = "The check failed.";
+    if (seq === renameState.seq) $("rename-summary").textContent = loreText("The check failed.");
     return;
   }
   if (seq !== renameState.seq) return;
-  if (!response.ok) { $("rename-summary").textContent = body.error || `The check failed (${response.status}).`; return; }
+  if (!response.ok) { $("rename-summary").textContent = loreText(body.error) || loreText("The check failed ({0}).", response.status); return; }
   renameState.preview = body;
   let text;
   if (body.refusal) {
     text = body.refusal;
   } else {
-    text = `This moves from ${body.from} to ${body.to}: ${describeCounts(body.moving)}.`;
+    text = loreText("This moves from {0} to {1}: {2}.", body.from, body.to, describeCounts(body.moving));
     for (const notice of body.notices || []) text += ` ${notice}.`;
     if (body.target_exists) {
-      text += ` ${body.to} already exists (${describeCounts(body.target)}); tick the box to merge into it. A merge is permanent: it cannot be undone, since nothing records which rows came from where.`;
+      text += loreText(" {0} already exists ({1}); tick the box to merge into it. A merge is permanent: it cannot be undone, since nothing records which rows came from where.", body.to, describeCounts(body.target));
       if (body.conflicting_paths.length) {
-        text += ` Files at the same path in both (${body.conflicting_paths.join(", ")}) keep every version, renumbered in the order they were saved.`;
+        text += loreText(" Files at the same path in both ({0}) keep every version, renumbered in the order they were saved.", body.conflicting_paths.join(", "));
       }
       if ((body.repo_changes || []).length) {
         const tasks = body.repo_changes.map((change) =>
-          `#${change.task_id} ${change.title} (${change.project}: ${change.before || "no repository"} → ${change.after || "no repository"})`);
-        text += ` These open tasks have no repository of their own and the one they resolve to may change; they are set to manual, so no built-in agent takes them until someone sets their repository or clears Manual: ${tasks.join("; ")}.`;
+          `#${change.task_id} ${change.title} (${change.project}: ${change.before || loreText("no repository")} → ${change.after || loreText("no repository")})`);
+        text += loreText(" These open tasks have no repository of their own and the one they resolve to may change; they are set to manual, so no built-in agent takes them until someone sets their repository or clears Manual: {0}.", tasks.join("; "));
       }
     }
     if ((body.busy || []).length) {
-      text += ` Work is going on (${body.busy.join(", ")}): the old name must stay an alias until it is done.`;
+      text += loreText(" Work is going on ({0}): the old name must stay an alias until it is done.", body.busy.join(", "));
     }
   }
   $("rename-summary").textContent = text;
@@ -3802,7 +3879,7 @@ async function submitRename(event) {
   const preview = renameState.preview;
   if (!preview || $("rename-confirm").disabled) return;
   $("rename-confirm").disabled = true;
-  $("rename-summary").textContent = "Renaming…";
+  $("rename-summary").textContent = loreText("Renaming…");
   let response, body;
   try {
     response = await api("/admin/api/projects/rename", {
@@ -3815,12 +3892,12 @@ async function submitRename(event) {
     });
     body = await response.json().catch(() => ({}));
   } catch (_) {
-    $("rename-summary").textContent = "The rename could not be sent. Nothing changed.";
+    $("rename-summary").textContent = loreText("The rename could not be sent. Nothing changed.");
     updateRenameButton();
     return;
   }
   if (!response.ok) {
-    $("rename-summary").textContent = body.error || `The rename failed (${response.status}). Nothing changed.`;
+    $("rename-summary").textContent = loreText(body.error) || loreText("The rename failed ({0}). Nothing changed.", response.status);
     renameState.preview = null;
     updateRenameButton();
     return;
@@ -3830,7 +3907,7 @@ async function submitRename(event) {
     /* Stay open to say which tasks now wait for a person. */
     renameState.preview = null;
     updateRenameButton();
-    $("rename-summary").textContent = `Done. Set to manual because their repository may change: ${body.held_tasks.map((held) => "#" + held.task_id).join(", ")}. Set each one's repository, or clear Manual on the board, to let a built-in agent take it.`;
+    $("rename-summary").textContent = loreText("Done. Set to manual because their repository may change: {0}. Set each one's repository, or clear Manual on the board, to let a built-in agent take it.", body.held_tasks.map((held) => "#" + held.task_id).join(", "));
     return;
   }
   closeRename();
@@ -3854,12 +3931,12 @@ function renamedProject(from, to) {
 }
 
 async function removeAlias(alias) {
-  if (!window.confirm(`Remove the alias ${alias.old} of ${alias.project}?\n\nAgents that still use ${alias.old} will then start a separate project under that name.`)) return;
+  if (!window.confirm(loreText("Remove the alias {0} of {1}?\n\nAgents that still use {2} will then start a separate project under that name.", alias.old, alias.project, alias.old))) return;
   try {
     const response = await api("/admin/api/projects/aliases/" + encodeURIComponent(alias.old), { method: "DELETE" });
     if (!response.ok && response.status !== 404) {
       const body = await response.json().catch(() => ({}));
-      window.alert(body.error || `The alias could not be removed (${response.status}).`);
+      window.alert(loreText(body.error) || loreText("The alias could not be removed ({0}).", response.status));
     }
   } catch (_) { /* the next refresh shows the state */ }
   loadAliases();
@@ -3908,8 +3985,8 @@ function renderBars(activity) {
     bar.title = `${day}: ${count}`;
     box.append(bar);
   }
-  const model = state.model ? `${state.model} embeddings` : "keyword search only";
-  $("activity-note").textContent = `${total} entries logged · ${model}`;
+  const model = state.model ? loreText("{0} embeddings", state.model) : loreText("keyword search only");
+  $("activity-note").textContent = loreText("{0} entries logged · {1}", total, model);
 }
 
 function applyFocus() {
@@ -3989,7 +4066,7 @@ $("backup-export").addEventListener("click", () => {
   document.body.append(link);
   link.click();
   link.remove();
-  backupStatus("Backup download started.", "ok");
+  backupStatus(loreText("Backup download started."), "ok");
 });
 
 $("backup-import").addEventListener("click", () => { backupMode = "merge"; $("backup-file").click(); });
@@ -4000,7 +4077,7 @@ $("backup-file").addEventListener("change", async (event) => {
   event.target.value = "";
   if (!file) return;
   if (file.size > MAX_JSON_BACKUP_BYTES) {
-    backupStatus("JSON backups may be at most 64 MiB. Use a full SQLite backup for a larger store.", "bad");
+    backupStatus(loreText("JSON backups may be at most 64 MiB. Use a full SQLite backup for a larger store."), "bad");
     return;
   }
   const mode = backupMode;
@@ -4008,24 +4085,24 @@ $("backup-file").addEventListener("change", async (event) => {
   try {
     backup = JSON.parse(await file.text());
   } catch (_) {
-    backupStatus("That file is not valid JSON.", "bad");
+    backupStatus(loreText("That file is not valid JSON."), "bad");
     return;
   }
   const count = Array.isArray(backup.entries) ? backup.entries.length : 0;
   if (backup.format !== "project-lore-backup") {
-    backupStatus("That file is not a project-lore backup.", "bad");
+    backupStatus(loreText("That file is not a project-lore backup."), "bad");
     return;
   }
   if (mode === "replace") {
     const current = state.brain ? state.brain.total_entries : 0;
     const sure = window.confirm(
-      `Restore from "${file.name}"?\n\nThis deletes the ${current} memories here now and replaces them ` +
-      `with the ${count} in the backup (exported ${backup.exported_at || "at an unknown time"}).\n\n` +
-      "Export a backup first if you might want the current contents back.");
-    if (!sure) { backupStatus("Restore cancelled. Nothing changed."); return; }
+      loreText("Restore from \"{0}\"?\n\nThis deletes the {1} memories here now and replaces them ", file.name, current) +
+      loreText("with the {0} in the backup (exported {1}).\n\n", count, backup.exported_at || loreText("at an unknown time")) +
+      loreText("Export a backup first if you might want the current contents back."));
+    if (!sure) { backupStatus(loreText("Restore cancelled. Nothing changed.")); return; }
   }
   backup = null;
-  backupStatus(mode === "replace" ? "Restoring…" : "Importing…");
+  backupStatus(mode === "replace" ? loreText("Restoring…") : loreText("Importing…"));
   try {
     const response = await api("/admin/api/import?mode=" + mode, {
       method: "POST",
@@ -4034,15 +4111,15 @@ $("backup-file").addEventListener("change", async (event) => {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      backupStatus(result.error || "The backup could not be loaded. Nothing changed.", "bad");
+      backupStatus(loreText(result.error) || loreText("The backup could not be loaded. Nothing changed."), "bad");
       return;
     }
     backupStatus(result.replaced
-      ? `Restored ${result.added} memories.`
-      : `Added ${result.added}; ${result.present} were already here.`, "ok");
+      ? loreText("Restored {0} memories.", result.added)
+      : loreText("Added {0}; {1} were already here.", result.added, result.present), "ok");
     await refresh(false);
   } catch (_) {
-    backupStatus("The answer did not arrive. The import may have completed; reload the page before trying again.", "bad");
+    backupStatus(loreText("The answer did not arrive. The import may have completed; reload the page before trying again."), "bad");
   }
 });
 
@@ -4054,11 +4131,11 @@ $("full-download").addEventListener("click", async () => {
   try {
     const session = await (await fetch("/admin/api/session", { credentials: "same-origin" })).json();
     if (!(session.fresh_for > 5) && !(await askReauth())) {
-      backupStatus("The download needs you to confirm it is you first.", "bad");
+      backupStatus(loreText("The download needs you to confirm it is you first."), "bad");
       return;
     }
   } catch (_) {
-    backupStatus("Lore cannot be reached.", "bad");
+    backupStatus(loreText("Lore cannot be reached."), "bad");
     return;
   }
   const link = document.createElement("a");
@@ -4067,7 +4144,7 @@ $("full-download").addEventListener("click", async () => {
   document.body.append(link);
   link.click();
   link.remove();
-  backupStatus("Full database download started. Keep the file private: it holds the encrypted credentials and the password hashes.", "ok");
+  backupStatus(loreText("Full database download started. Keep the file private: it holds the encrypted credentials and the password hashes."), "ok");
 });
 
 $("full-confirm").addEventListener("input", () => {
@@ -4085,13 +4162,13 @@ $("full-file").addEventListener("change", async (event) => {
   if (!file) return;
   if ($("full-confirm").value.trim() !== "RESTORE") return;
   const sure = window.confirm(
-    `Replace the whole database with "${file.name}"?\n\n` +
-    "Every memory, session, file, setting, credential and user here is replaced by the file's contents. " +
-    "A safety copy of the current database is kept on the server. You will need to sign in again, and OAuth clients must be authorized again.");
-  if (!sure) { backupStatus("Restore cancelled. Nothing changed."); return; }
+    loreText("Replace the whole database with \"{0}\"?\n\n", file.name) +
+    loreText("Every memory, session, file, setting, credential and user here is replaced by the file's contents. ") +
+    loreText("A safety copy of the current database is kept on the server. You will need to sign in again, and OAuth clients must be authorized again."));
+  if (!sure) { backupStatus(loreText("Restore cancelled. Nothing changed.")); return; }
   $("full-restore").disabled = true;
   $("full-result").hidden = true;
-  backupStatus("Uploading and checking the database…");
+  backupStatus(loreText("Uploading and checking the database…"));
   try {
     const upload = () => api("/admin/api/restore/full", {
       method: "POST",
@@ -4102,14 +4179,14 @@ $("full-file").addEventListener("change", async (event) => {
     let result = await response.json().catch(() => ({}));
     // A full restore replaces every credential: it needs a recent sign-in.
     if (response.status === 403 && result.reauth && await askReauth()) {
-      backupStatus("Uploading and checking the database…");
+      backupStatus(loreText("Uploading and checking the database…"));
       response = await upload();
       result = await response.json().catch(() => ({}));
     }
     if (!response.ok) {
       const reason = response.status === 413
-        ? "The file is larger than 2 GiB."
-        : result.error || "The database could not be restored.";
+        ? loreText("The file is larger than 2 GiB.")
+        : loreText(result.error) || loreText("The database could not be restored.");
       // Both outcomes end the sessions: a verified rollback needs a fresh
       // sign-in, while failed recovery needs the named safety copy first.
       if (result.check === "rolled-back" || result.check === "after-load") {
@@ -4118,18 +4195,18 @@ $("full-file").addEventListener("change", async (event) => {
         return;
       }
       backupStatus(response.status >= 500
-        ? `${reason} The result is not known. Reload the page and check the restore status before trying again.`
-        : `${reason} Nothing changed.`, "bad");
+        ? loreText("{0} The result is not known. Reload the page and check the restore status before trying again.", reason)
+        : loreText("{0} Nothing changed.", reason), "bad");
       $("full-restore").disabled = $("full-confirm").value.trim() !== "RESTORE";
       return;
     }
     $("full-confirm").value = "";
     if (result.sign_in_again) {
       showLogin();
-      signinNotice(`Database restored. Sign in again; OAuth clients must be authorized again. The previous database was kept as ${result.snapshot}.`);
+      signinNotice(loreText("Database restored. Sign in again; OAuth clients must be authorized again. The previous database was kept as {0}.", result.snapshot));
       return;
     }
-    backupStatus(`Restored. The previous database was kept on the server as ${result.snapshot}.`, "ok");
+    backupStatus(loreText("Restored. The previous database was kept on the server as {0}.", result.snapshot), "ok");
     const list = $("full-result");
     list.replaceChildren();
     for (const [table, count] of Object.entries(result.tables || {})) {
@@ -4144,7 +4221,7 @@ $("full-file").addEventListener("change", async (event) => {
     applySession(session);
     await refresh(false);
   } catch (_) {
-    backupStatus("The answer did not arrive, so it is not known whether the database was replaced. Reload the page to see.", "bad");
+    backupStatus(loreText("The answer did not arrive, so it is not known whether the database was replaced. Reload the page to see."), "bad");
     $("full-restore").disabled = $("full-confirm").value.trim() !== "RESTORE";
   }
 });
@@ -4185,7 +4262,7 @@ async function loadProfile() {
     if (!response.ok) throw new Error("gone");
     data = await response.json();
   } catch (_) {
-    profileStatus("The profile could not be loaded.", "bad");
+    profileStatus(loreText("The profile could not be loaded."), "bad");
     return;
   }
   const admin = can("settings");
@@ -4204,14 +4281,14 @@ async function loadProfile() {
   const rows = $("profile-agents");
   rows.replaceChildren();
   if (!names.length) {
-    rows.append(el("p", "muted small-text", "No agents have connected yet."));
+    rows.append(el("p", "muted small-text", loreText("No agents have connected yet.")));
   }
   for (const name of names) {
     const row = el("div", "profile-row");
     const input = el("input");
     input.type = "text";
     input.value = byAgent.get(name) || "";
-    input.placeholder = "uses the default";
+    input.placeholder = loreText("uses the default");
     if (!admin) input.readOnly = true;
     input.dataset.agent = name;
     row.append(el("span", "name", name), input);
@@ -4221,7 +4298,7 @@ async function loadProfile() {
   const rules = $("profile-rules");
   rules.replaceChildren();
   if (!data.rules.length) {
-    rules.append(el("p", "muted small-text", "No rules yet. Every agent gets the briefing without rules."));
+    rules.append(el("p", "muted small-text", loreText("No rules yet. Every agent gets the briefing without rules.")));
   } else {
     for (const rule of data.rules) rules.append(ruleRow(rule, admin));
   }
@@ -4249,22 +4326,22 @@ function ruleRow(rule, admin) {
   enabled.type = "checkbox";
   enabled.checked = rule.enabled !== false && rule.enabled !== 0;
   const toggle = el("label", "rule-toggle");
-  toggle.append(enabled, el("span", "", "enabled"));
+  toggle.append(enabled, el("span", "", loreText("enabled")));
 
   const syncTarget = () => {
     target.hidden = scope.value === "global";
-    target.placeholder = scope.value === "agent" ? "agent name" : "project name";
+    target.placeholder = scope.value === "agent" ? loreText("agent name") : loreText("project name");
   };
   scope.addEventListener("change", syncTarget);
   syncTarget();
 
   const body = el("textarea");
   body.value = rule.body || "";
-  body.placeholder = "What every matching agent must do";
+  body.placeholder = loreText("What every matching agent must do");
 
   top.append(scope, target, toggle);
   if (admin) {
-    const save = el("button", "ghost small", rule.id ? "Save" : "Add");
+    const save = el("button", "ghost small", rule.id ? loreText("Save") : loreText("Add"));
     save.type = "button";
     save.addEventListener("click", async () => {
       const payload = {
@@ -4283,30 +4360,30 @@ function ruleRow(rule, admin) {
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) {
-          profileStatus(result.error || "The rule could not be saved.", "bad");
+          profileStatus(loreText(result.error) || loreText("The rule could not be saved."), "bad");
           return;
         }
-        profileStatus(`Rule #${result.id} saved.`, "ok");
+        profileStatus(loreText("Rule #{0} saved.", result.id), "ok");
         await loadProfile();
       } catch (_) {
-        profileStatus("The rule could not be saved.", "bad");
+        profileStatus(loreText("The rule could not be saved."), "bad");
       }
     });
-    const remove = el("button", "ghost small danger", "Delete");
+    const remove = el("button", "ghost small danger", loreText("Delete"));
     remove.type = "button";
     remove.addEventListener("click", async () => {
       if (!rule.id) { row.remove(); return; }
-      if (!window.confirm(`Delete rule #${rule.id}?`)) return;
+      if (!window.confirm(loreText("Delete rule #{0}?", rule.id))) return;
       try {
         const response = await api("/admin/api/rules/" + rule.id, { method: "DELETE" });
         if (!response.ok) {
-          profileStatus("The rule could not be deleted.", "bad");
+          profileStatus(loreText("The rule could not be deleted."), "bad");
           return;
         }
-        profileStatus(`Rule #${rule.id} deleted.`, "ok");
+        profileStatus(loreText("Rule #{0} deleted.", rule.id), "ok");
         await loadProfile();
       } catch (_) {
-        profileStatus("The rule could not be deleted.", "bad");
+        profileStatus(loreText("The rule could not be deleted."), "bad");
       }
     });
     top.append(save, remove);
@@ -4344,13 +4421,13 @@ $("profile-save").addEventListener("click", async () => {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      profileStatus(result.error || "The profile could not be saved.", "bad");
+      profileStatus(loreText(result.error) || loreText("The profile could not be saved."), "bad");
       return;
     }
-    profileStatus("Profile saved. The next chat gets the new briefing.", "ok");
+    profileStatus(loreText("Profile saved. The next chat gets the new briefing."), "ok");
     await loadProfile();
   } catch (_) {
-    profileStatus("The profile could not be saved.", "bad");
+    profileStatus(loreText("The profile could not be saved."), "bad");
   }
 });
 
@@ -4362,19 +4439,18 @@ const board = {
   tab: "tasks", filter: "open", project: "",
   data: null, loading: null, again: false, timer: null,
 };
-const TASK_FILTERS = [["open", "Open"], ["done", "Done"], ["all", "All"], ["manual", "Manual"]];
+const TASK_FILTERS = [["open", loreText("Open")], ["done", loreText("Done")], ["all", loreText("All")], ["manual", loreText("Manual")]];
 const TASK_ACTIONS = {
   open: ["done", "cancel"],
   claimed: ["done", "release", "cancel"],
   done: ["reopen"],
   cancelled: ["reopen"],
 };
-const ACTION_LABEL = { done: "Done", cancel: "Cancel", release: "Release", reopen: "Reopen" };
-const ACTION_DONE = { done: "marked done", cancel: "cancelled", release: "released", reopen: "reopened" };
+const ACTION_LABEL = { done: loreText("Done"), cancel: loreText("Cancel"), release: loreText("Release"), reopen: loreText("Reopen") };
+const ACTION_DONE = { done: loreText("marked done"), cancel: loreText("cancelled"), release: loreText("released"), reopen: loreText("reopened") };
 
 function ago(iso) {
-  const text = relative(secondsSince(iso));
-  return text === "now" || text === "never" ? text : text + " ago";
+  return relative(secondsSince(iso), true);
 }
 
 function boardStatus(text, tone) {
@@ -4428,7 +4504,7 @@ function loadBoard() {
         if (!$("board").hidden) renderBoard();
       } while (board.again);
     } catch (_) {
-      if (!$("board").hidden) boardStatus("The board could not be loaded.", "bad");
+      if (!$("board").hidden) boardStatus(loreText("The board could not be loaded."), "bad");
     } finally {
       board.loading = null;
     }
@@ -4495,7 +4571,7 @@ function renderBoard() {
 
   const projects = boardProjects();
   if (board.project && !projects.includes(board.project)) projects.push(board.project);
-  fillSelect($("board-project"), [["", "All projects"], ...projects.map((p) => [p, p])]);
+  fillSelect($("board-project"), [["", loreText("All projects")], ...projects.map((p) => [p, p])]);
   board.project = $("board-project").value;
   const datalist = $("board-projects");
   datalist.replaceChildren();
@@ -4509,8 +4585,8 @@ function renderBoard() {
   fillSelect($("message-to"), [["", "everyone"], ...agents.map((a) => [a, a])]);
 
   if (!board.data) {
-    $("task-list").replaceChildren(el("li", "none", "Loading…"));
-    $("message-list").replaceChildren(el("li", "none", "Loading…"));
+    $("task-list").replaceChildren(el("li", "none", loreText("Loading…")));
+    $("message-list").replaceChildren(el("li", "none", loreText("Loading…")));
     $("board-chips").replaceChildren();
     return;
   }
@@ -4541,8 +4617,8 @@ function renderTasks(admin) {
   list.replaceChildren();
   const tasks = inProject.filter(matches[board.filter]);
   if (!tasks.length) {
-    const what = board.filter === "all" ? "No tasks" : `No ${board.filter} tasks`;
-    list.append(el("li", "none", what + (board.project ? ` on ${board.project}.` : " yet.")));
+    const what = board.filter === "all" ? loreText("No tasks") : loreText("No {0} tasks", board.filter);
+    list.append(el("li", "none", what + (board.project ? loreText(" on {0}.", board.project) : " yet.")));
     return;
   }
   for (const task of tasks) list.append(taskItem(task, admin));
@@ -4553,8 +4629,8 @@ function renderTasks(admin) {
    switch and (with `agents`) "Hand to a built-in agent now". */
 function taskExtras(item, task, notes, reload, statusLine) {
   if (task.manual) {
-    const by = task.manual_by ? ` (set by ${task.manual_by.replace(/^user:/, "").replace(/^agent:/, "agent ")})` : "";
-    item.append(el("div", "board-meta task-manual", "manual: lore will not assign this to a built-in agent" + by));
+    const by = task.manual_by ? loreText(" (set by {0})", task.manual_by.replace(/^user:/, "").replace(/^agent:/, "agent ")) : "";
+    item.append(el("div", "board-meta task-manual", loreText("manual: lore will not assign this to a built-in agent") + by));
   }
   if (notes && notes.length) {
     const list = el("ul", "task-owner-notes");
@@ -4567,10 +4643,10 @@ function taskExtras(item, task, notes, reload, statusLine) {
   }
   if (!can("write")) return;
   const row = el("div", "board-actions");
-  const manual = el("button", "ghost small", task.manual ? "Make automatic" : "Make manual");
+  const manual = el("button", "ghost small", task.manual ? loreText("Make automatic") : loreText("Make manual"));
   manual.type = "button";
   manual.setAttribute("aria-pressed", String(task.manual));
-  manual.title = task.manual ? "lore may assign it to a built-in agent again after its idle time" : "lore will not assign it to a built-in agent by itself";
+  manual.title = task.manual ? loreText("lore may assign it to a built-in agent again after its idle time") : loreText("lore will not assign it to a built-in agent by itself");
   manual.addEventListener("click", async () => {
     manual.disabled = true;
     const response = await api("/admin/api/tasks/" + task.id, {
@@ -4579,11 +4655,11 @@ function taskExtras(item, task, notes, reload, statusLine) {
       body: JSON.stringify({ action: "manual", manual: !task.manual }),
     }).catch(() => null);
     manual.disabled = false;
-    if (!response || !response.ok) { statusLine((response && (await response.json().catch(() => ({}))).error) || "It could not be changed.", "bad"); return; }
+    if (!response || !response.ok) { statusLine((response && (await response.json().catch(() => ({}))).error) || loreText("It could not be changed."), "bad"); return; }
     reload();
   });
   row.append(manual);
-  const addNote = el("button", "ghost small", "Add a note");
+  const addNote = el("button", "ghost small", loreText("Add a note"));
   addNote.type = "button";
   addNote.addEventListener("click", () => {
     const open = item.querySelector(".task-note-form");
@@ -4592,8 +4668,8 @@ function taskExtras(item, task, notes, reload, statusLine) {
     const field = el("textarea");
     field.maxLength = 4000;
     field.required = true;
-    field.setAttribute("aria-label", "Note on task #" + task.id);
-    const save = el("button", "ghost small", "Save note");
+    field.setAttribute("aria-label", loreText("Note on task #") + task.id);
+    const save = el("button", "ghost small", loreText("Save note"));
     save.type = "submit";
     const actions = el("div", "board-form-actions");
     actions.append(save);
@@ -4607,8 +4683,8 @@ function taskExtras(item, task, notes, reload, statusLine) {
         body: JSON.stringify({ body: field.value }),
       }).catch(() => null);
       save.disabled = false;
-      if (!response || !response.ok) { statusLine((response && (await response.json().catch(() => ({}))).error) || "The note could not be saved.", "bad"); return; }
-      statusLine(`Note added to task #${task.id}.`, "ok");
+      if (!response || !response.ok) { statusLine((response && (await response.json().catch(() => ({}))).error) || loreText("The note could not be saved."), "bad"); return; }
+      statusLine(loreText("Note added to task #{0}.", task.id), "ok");
       reload();
     });
     item.append(form);
@@ -4616,7 +4692,7 @@ function taskExtras(item, task, notes, reload, statusLine) {
   });
   row.append(addNote);
   if (can("agents") && task.status === "open" && !task.claimed_by) {
-    const hand = el("button", "ghost small", "Hand to a built-in agent now");
+    const hand = el("button", "ghost small", loreText("Hand to a built-in agent now"));
     hand.type = "button";
     hand.addEventListener("click", async () => {
       hand.disabled = true;
@@ -4627,8 +4703,8 @@ function taskExtras(item, task, notes, reload, statusLine) {
       }).catch(() => null);
       hand.disabled = false;
       const answer = response ? await response.json().catch(() => ({})) : {};
-      if (!response || !response.ok) { statusLine(answer.error || "It could not be handed over.", "bad"); return; }
-      statusLine(answer.message || "Started.", "ok");
+      if (!response || !response.ok) { statusLine(loreText(answer.error) || loreText("It could not be handed over."), "bad"); return; }
+      statusLine(answer.message || loreText("Started."), "ok");
       reload();
     });
     row.append(hand);
@@ -4640,25 +4716,25 @@ function taskItem(task, admin) {
   const item = el("li", "board-item " + task.status);
   item.dataset.taskId = task.id;
   const head = el("div", "board-item-head");
-  head.append(el("span", "pill " + task.status, task.status),
+  head.append(el("span", "pill " + task.status, loreText(task.status)),
     el("span", "board-title", task.title), el("span", "board-id", "#" + task.id));
-  const meta = [task.project, `added by ${displayName(task.created_by)}`];
-  if (task.assignee) meta.push(`for ${displayName(task.assignee)}`);
-  if (task.claimed_by && task.status !== "open") meta.push(`claimed by ${displayName(task.claimed_by)}`);
+  const meta = [task.project, loreText("added by {0}", displayName(task.created_by))];
+  if (task.assignee) meta.push(loreText("for {0}", displayName(task.assignee)));
+  if (task.claimed_by && task.status !== "open") meta.push(loreText("claimed by {0}", displayName(task.claimed_by)));
   if (task.done_by) {
-    meta.push(`done by ${displayName(task.done_by)}` + (task.done_commit ? ` at ${task.done_commit.slice(0, 10)}` : ""));
+    meta.push(loreText("done by {0}", displayName(task.done_by)) + (task.done_commit ? loreText(" at {0}", task.done_commit.slice(0, 10)) : ""));
   }
   meta.push(ago(task.updated_at));
   const metaLine = el("div", "board-meta", meta.join(" · "));
-  metaLine.title = `added ${shortDate(task.created_at)} · updated ${shortDate(task.updated_at)}`;
+  metaLine.title = loreText("added {0} · updated {1}", shortDate(task.created_at), shortDate(task.updated_at));
   item.append(head, metaLine);
   if (task.body) item.append(el("p", "board-body", task.body));
   const targets = [];
-  if (task.repo) targets.push(`repo ${task.repo}`);
-  if (task.dokploy_project_id) targets.push(`Dokploy ${task.dokploy_project_id}`);
-  if (task.cloudflare_zone) targets.push(`zone ${task.cloudflare_zone}`);
+  if (task.repo) targets.push(loreText("repo {0}", task.repo));
+  if (task.dokploy_project_id) targets.push(loreText("Dokploy {0}", task.dokploy_project_id));
+  if (task.cloudflare_zone) targets.push(loreText("zone {0}", task.cloudflare_zone));
   if (targets.length) item.append(el("div", "board-meta", targets.join(" · ")));
-  if (task.note) item.append(el("p", "board-note", "Note: " + task.note));
+  if (task.note) item.append(el("p", "board-note", loreText("Note: ") + task.note));
   const vault = ((board.data && board.data.task_vault) || {})[task.id];
   if (vault) {
     const line = el("div", "board-meta");
@@ -4669,13 +4745,13 @@ function taskItem(task, admin) {
       return node;
     };
     if (vault.attached.length) {
-      line.append("Vault files attached: ");
+      line.append(loreText("Vault files attached: "));
       vault.attached.forEach((file, i) => { if (i) line.append(", "); line.append(link(file, file.path)); });
     }
     if (vault.saved.length) {
       if (vault.attached.length) line.append(" · ");
-      line.append("Files its runs saved: ");
-      vault.saved.forEach((file, i) => { if (i) line.append(", "); line.append(link(file, `${file.path} v${file.version} (run ${file.run_id})`)); });
+      line.append(loreText("Files its runs saved: "));
+      vault.saved.forEach((file, i) => { if (i) line.append(", "); line.append(link(file, loreText("{0} v{1} (run {2})", file.path, file.version, file.run_id))); });
     }
     item.append(line);
   }
@@ -4690,7 +4766,7 @@ function taskItem(task, admin) {
       row.append(button);
     }
     if (task.status === "open" || task.status === "claimed") {
-      const edit = el("button", "ghost small", "Where it goes");
+      const edit = el("button", "ghost small", loreText("Where it goes"));
       edit.type = "button";
       edit.addEventListener("click", () => {
         const open = item.querySelector(".task-targets-form");
@@ -4718,11 +4794,11 @@ function targetsForm(task) {
     form.append(wrap);
     return input;
   };
-  const repo = field("Repository", task.repo, "github.com/owner/name; empty for the project's latest");
-  const dokploy = field("Dokploy project id", task.dokploy_project_id, "read-only without it");
-  const zone = field("Cloudflare zone id", task.cloudflare_zone, "read-only without it");
+  const repo = field(loreText("Repository"), task.repo, loreText("github.com/owner/name; empty for the project's latest"));
+  const dokploy = field(loreText("Dokploy project id"), task.dokploy_project_id, loreText("read-only without it"));
+  const zone = field(loreText("Cloudflare zone id"), task.cloudflare_zone, loreText("read-only without it"));
   const actions = el("div", "board-form-actions");
-  const save = el("button", "ghost small", "Save");
+  const save = el("button", "ghost small", loreText("Save"));
   save.type = "submit";
   actions.append(save);
   form.append(actions);
@@ -4736,11 +4812,11 @@ function targetsForm(task) {
         body: JSON.stringify({ action: "targets", repo: repo.value.trim(), dokploy_project_id: dokploy.value.trim(), cloudflare_zone: zone.value.trim() }),
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) { boardStatus(result.error || "That could not be saved.", "bad"); return; }
-      boardStatus(`Task #${task.id}: where the work goes is saved.`, "ok");
+      if (!response.ok) { boardStatus(loreText(result.error) || loreText("That could not be saved."), "bad"); return; }
+      boardStatus(loreText("Task #{0}: where the work goes is saved.", task.id), "ok");
       await loadBoard();
     } catch (_) {
-      boardStatus("That could not be saved.", "bad");
+      boardStatus(loreText("That could not be saved."), "bad");
     } finally {
       save.disabled = false;
     }
@@ -4759,12 +4835,12 @@ async function updateTask(task, action, row) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
       boardStatus(result.error || (response.status === 404
-        ? `Task #${task.id} no longer exists.` : "The task could not be updated."), "bad");
+        ? loreText("Task #{0} no longer exists.", task.id) : loreText("The task could not be updated.")), "bad");
     } else {
-      boardStatus(`Task #${task.id} ${ACTION_DONE[action]}.`, "ok");
+      boardStatus(loreText("Task #{0} {1}.", task.id, ACTION_DONE[action]), "ok");
     }
   } catch (_) {
-    boardStatus("The task could not be updated.", "bad");
+    boardStatus(loreText("The task could not be updated."), "bad");
   }
   await loadBoard();
 }
@@ -4775,8 +4851,8 @@ function renderMessages() {
   const messages = board.data.messages.filter((m) => !board.project || m.project === board.project);
   if (!messages.length) {
     list.append(el("li", "none", board.project
-      ? `No messages or handoff notes about ${board.project}.`
-      : "No messages or handoff notes yet."));
+      ? loreText("No messages or handoff notes about {0}.", board.project)
+      : loreText("No messages or handoff notes yet.")));
     return;
   }
   for (const message of messages) list.append(messageItem(message));
@@ -4786,10 +4862,10 @@ function messageItem(message) {
   const handoff = message.kind === "handoff";
   const item = el("li", "board-item " + message.kind);
   const head = el("div", "board-item-head");
-  const to = handoff ? `next agent on ${message.project}` : message.to_agent || "everyone";
+  const to = handoff ? loreText("next agent on {0}", message.project) : message.to_agent || "everyone";
   const when = el("span", "board-id", ago(message.created_at));
   when.title = shortDate(message.created_at);
-  head.append(el("span", "pill " + message.kind, handoff ? "handoff" : "message"),
+  head.append(el("span", "pill " + message.kind, handoff ? loreText("handoff") : loreText("message")),
     el("span", "board-title", `${message.from_agent} → ${to}`), when);
   item.append(head);
   const meta = [`#${message.id}`];
@@ -4798,12 +4874,12 @@ function messageItem(message) {
   let foot;
   if (handoff) {
     foot = message.delivered_at
-      ? el("div", "board-foot", `delivered to ${message.delivered_to || "an agent"} · ${ago(message.delivered_at)}`)
-      : el("div", "board-foot waiting", "waiting for the next session on " + message.project);
+      ? el("div", "board-foot", loreText("delivered to {0} · {1}", message.delivered_to || loreText("an agent"), ago(message.delivered_at)))
+      : el("div", "board-foot waiting", loreText("waiting for the next session on ") + message.project);
   } else {
     foot = message.read_by.length
-      ? el("div", "board-foot", "read by: " + message.read_by.join(", "))
-      : el("div", "board-foot waiting", "not read yet");
+      ? el("div", "board-foot", loreText("read by: ") + message.read_by.join(", "))
+      : el("div", "board-foot waiting", loreText("not read yet"));
   }
   item.append(foot);
   return item;
@@ -4817,11 +4893,11 @@ function syncMessageKind() {
   const handoff = $("message-kind").value === "handoff";
   $("message-to-field").hidden = handoff;
   $("message-project").required = handoff;
-  $("message-project-label").textContent = handoff ? "Project" : "Project (optional)";
+  $("message-project-label").textContent = handoff ? loreText("Project") : loreText("Project (optional)");
   $("message-body").placeholder = handoff
-    ? "Where the work stands and what is left, for whoever continues"
-    : "What the agents must know";
-  $("message-submit").textContent = handoff ? "Leave note" : "Send";
+    ? loreText("Where the work stands and what is left, for whoever continues")
+    : loreText("What the agents must know");
+  $("message-submit").textContent = handoff ? loreText("Leave note") : loreText("Send");
 }
 $("message-kind").addEventListener("change", syncMessageKind);
 syncMessageKind();
@@ -4836,12 +4912,12 @@ async function postBoard(path, payload, button) {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      boardStatus(result.error || "That could not be saved.", "bad");
+      boardStatus(loreText(result.error) || loreText("That could not be saved."), "bad");
       return null;
     }
     return result;
   } catch (_) {
-    boardStatus("That could not be saved.", "bad");
+    boardStatus(loreText("That could not be saved."), "bad");
     return null;
   } finally {
     button.disabled = false;
@@ -4865,7 +4941,7 @@ $("task-form").addEventListener("submit", async (event) => {
   $("task-title").value = "";
   $("task-body").value = "";
   for (const id of ["task-repo", "task-dokploy", "task-zone"]) $(id).value = "";
-  boardStatus(`Task #${task.id} added to ${task.project}.`, "ok");
+  boardStatus(loreText("Task #{0} added to {1}.", task.id, task.project), "ok");
   await loadBoard();
 });
 
@@ -4881,8 +4957,8 @@ $("message-form").addEventListener("submit", async (event) => {
   if (!message) return;
   $("message-body").value = "";
   boardStatus(handoff
-    ? `Handoff note #${message.id} left for the next session on ${message.project}.`
-    : `Message #${message.id} sent to ${message.to_agent || "everyone"}.`, "ok");
+    ? loreText("Handoff note #{0} left for the next session on {1}.", message.id, message.project)
+    : loreText("Message #{0} sent to {1}.", message.id, message.to_agent || "everyone"), "ok");
   await loadBoard();
 });
 
@@ -4976,7 +5052,7 @@ function loadFiles() {
       } while (filesState.again);
       if (filesState.openId !== null && !$("files").hidden) await showFile(filesState.openId, true);
     } catch (_) {
-      if (!$("files").hidden) filesStatus("The files could not be loaded.", "bad");
+      if (!$("files").hidden) filesStatus(loreText("The files could not be loaded."), "bad");
     } finally {
       filesState.loading = null;
     }
@@ -5017,10 +5093,10 @@ function renderFiles() {
   // The file manager: projects are the top folders, then the folders of the paths.
   if (!filesFM) {
     filesFM = createFileManager({
-      storageKey: "lore.fm.files", rootLabel: "All projects", emptyText: "No files kept yet.",
+      storageKey: "lore.fm.files", rootLabel: loreText("All projects"), emptyText: loreText("No files kept yet."),
       onOpen: (item) => openFile(item.id),
     });
-    const add = el("button", "ghost small fm-add", "Add file");
+    const add = el("button", "ghost small fm-add", loreText("Add file"));
     add.type = "button";
     add.addEventListener("click", () => {
       filesState.formOpen = !filesState.formOpen;
@@ -5037,13 +5113,13 @@ function renderFiles() {
   filesFM.addButton.classList.toggle("on", Boolean(filesState.formOpen));
   if (!data) {
     $("files-count").textContent = "";
-    filesFM.setEmpty("Loading…");
+    filesFM.setEmpty(loreText("Loading…"));
     filesFM.setItems([], projects, false);
     return;
   }
   const { counts } = data;
   $("files-count").textContent =
-    `${counts.files} files · ${counts.versions} versions · ${humanSize(counts.bytes)}`;
+    loreText("{0} files · {1} versions · {2}", counts.files, counts.versions, humanSize(counts.bytes));
   const items = data.files.map((file) => {
     const cut = file.path.lastIndexOf("/");
     const dir = cut < 0 ? "" : file.path.slice(0, cut);
@@ -5054,8 +5130,8 @@ function renderFiles() {
       title: `${file.path}\n${file.description}`, description: file.description,
     };
   });
-  filesFM.setEmpty(filesState.query ? `No files match "${filesState.query}".` : "This folder is empty.",
-    filesState.query ? "" : "Agents keep files here with file_save.");
+  filesFM.setEmpty(filesState.query ? loreText("No files match \"{0}\".", filesState.query) : loreText("This folder is empty."),
+    filesState.query ? "" : loreText("Agents keep files here with file_save."));
   filesFM.setItems(items, projects, Boolean(filesState.query));
 }
 
@@ -5073,7 +5149,7 @@ function backToFiles() {
 }
 
 function backButton() {
-  const back = el("button", "ghost small", "← All files");
+  const back = el("button", "ghost small", loreText("← All files"));
   back.type = "button";
   back.addEventListener("click", backToFiles);
   return back;
@@ -5083,20 +5159,20 @@ function backButton() {
    screen while it reloads. */
 async function showFile(id, quiet) {
   const box = $("file-detail");
-  if (!quiet) box.replaceChildren(backButton(), el("p", "muted", "Loading…"));
+  if (!quiet) box.replaceChildren(backButton(), el("p", "muted", loreText("Loading…")));
   let data;
   try {
     const response = await api("/admin/api/files/" + encodeURIComponent(id));
     if (filesState.openId !== id) return;
     if (response.status === 404) {
-      box.replaceChildren(backButton(), el("p", "muted", "This file version no longer exists."));
+      box.replaceChildren(backButton(), el("p", "muted", loreText("This file version no longer exists.")));
       return;
     }
     if (!response.ok) throw new Error("failed");
     data = await response.json();
   } catch (_) {
     if (filesState.openId === id) {
-      box.replaceChildren(backButton(), el("p", "muted", "This file could not be loaded."));
+      box.replaceChildren(backButton(), el("p", "muted", loreText("This file could not be loaded.")));
     }
     return;
   }
@@ -5113,23 +5189,23 @@ function renderFileDetail(data) {
   const head = el("div", "board-item-head file-detail-head");
   head.append(kindPill(file.kind), el("h3", "file-path", file.path), el("span", "board-id", "v" + file.version));
   box.append(head);
-  const meta = [`#${file.id}`, file.project, humanSize(file.size), `saved by ${file.agent}`,
+  const meta = [`#${file.id}`, file.project, humanSize(file.size), loreText("saved by {0}", file.agent),
     shortDate(file.created_at), `sha256 ${file.sha256.slice(0, 12)}`];
-  if (file.entry_id) meta.push(`entry #${file.entry_id}`);
+  if (file.entry_id) meta.push(loreText("entry #{0}", file.entry_id));
   box.append(el("div", "board-meta", meta.join(" · ")), el("p", "board-body", file.description));
 
   const actions = el("div", "board-actions file-actions");
-  const download = el("a", "ghost small button-link", "Download");
+  const download = el("a", "ghost small button-link", loreText("Download"));
   download.href = `/admin/api/files/${encodeURIComponent(file.id)}/download`;
   download.setAttribute("download", "");
   actions.append(download);
   if (admin) {
-    const one = el("button", "ghost small danger", "Delete this version");
+    const one = el("button", "ghost small danger", loreText("Delete this version"));
     one.type = "button";
     one.addEventListener("click", () => deleteFile(file, versions, false, actions));
     actions.append(one);
     if (versions.length > 1) {
-      const all = el("button", "ghost small danger", "Delete all versions");
+      const all = el("button", "ghost small danger", loreText("Delete all versions"));
       all.type = "button";
       all.addEventListener("click", () => deleteFile(file, versions, true, actions));
       actions.append(all);
@@ -5137,13 +5213,13 @@ function renderFileDetail(data) {
   }
   box.append(actions);
 
-  box.append(el("h4", "", versions.length > 1 ? `Versions (${versions.length})` : "Versions"));
+  box.append(el("h4", "", versions.length > 1 ? loreText("Versions ({0})", versions.length) : loreText("Versions")));
   const list = el("ul", "file-versions");
   for (const version of versions) {
     const current = version.id === file.id;
     const item = el("li", current ? "active" : "");
     item.append(el("span", "board-id", "v" + version.version),
-      el("span", "", [humanSize(version.size), `by ${version.agent}`, ago(version.created_at)].join(" · ")));
+      el("span", "", [humanSize(version.size), loreText("by {0}", version.agent), ago(version.created_at)].join(" · ")));
     item.title = shortDate(version.created_at);
     if (current) item.setAttribute("aria-current", "true");
     else clickable(item, () => openFile(version.id));
@@ -5151,24 +5227,24 @@ function renderFileDetail(data) {
   }
   box.append(list);
 
-  box.append(el("h4", "", "Content"));
+  box.append(el("h4", "", loreText("Content")));
   if (data.text === null) {
-    box.append(el("p", "muted small-text", "Binary file: download it to look inside."));
+    box.append(el("p", "muted small-text", loreText("Binary file: download it to look inside.")));
   } else {
     box.append(el("pre", "file-content", data.text));
     if (data.truncated) {
       box.append(el("p", "muted small-text",
-        "Showing the first 200 000 characters; download the file for the rest."));
+        loreText("Showing the first 200 000 characters; download the file for the rest.")));
     }
   }
 }
 
 async function deleteFile(file, versions, all, row) {
   const what = all
-    ? `all ${versions.length} versions of ${file.path}`
+    ? loreText("all {0} versions of {1}", versions.length, file.path)
     : `${file.path} v${file.version}`;
-  const sure = window.confirm(`Delete ${what} in ${file.project}?\n\n` +
-    "This cannot be undone. Export a backup first if you might want it back.");
+  const sure = window.confirm(loreText("Delete {0} in {1}?\n\n", what, file.project) +
+    loreText("This cannot be undone. Export a backup first if you might want it back."));
   if (!sure) return;
   for (const button of row.querySelectorAll("button")) button.disabled = true;
   try {
@@ -5177,9 +5253,9 @@ async function deleteFile(file, versions, all, row) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
       filesStatus(result.error || (response.status === 404
-        ? "That file version no longer exists." : "The file could not be deleted."), "bad");
+        ? loreText("That file version no longer exists.") : loreText("The file could not be deleted.")), "bad");
     } else {
-      filesStatus(all ? `Deleted every version of ${file.path}.` : `Deleted ${file.path} v${file.version}.`, "ok");
+      filesStatus(all ? loreText("Deleted every version of {0}.", file.path) : loreText("Deleted {0} v{1}.", file.path, file.version), "ok");
       // After one version goes, the newest one left is shown, if any.
       const left = all ? [] : versions.filter((version) => version.id !== file.id);
       if (left.length) {
@@ -5189,7 +5265,7 @@ async function deleteFile(file, versions, all, row) {
       }
     }
   } catch (_) {
-    filesStatus("The file could not be deleted.", "bad");
+    filesStatus(loreText("The file could not be deleted."), "bad");
   }
   for (const button of row.querySelectorAll("button")) button.disabled = false;
   await loadFiles();
@@ -5238,11 +5314,11 @@ $("file-picker").addEventListener("change", (event) => {
   if (!file) return;
   if (file.size > FILE_MAX_BYTES) {
     clearPicked();
-    filesStatus(`${file.name} is ${humanSize(file.size)}; a file may be at most 2 MiB.`, "bad");
+    filesStatus(loreText("{0} is {1}; a file may be at most 2 MiB.", file.name, humanSize(file.size)), "bad");
     return;
   }
   const token = ++filesState.reading;
-  filesStatus(`Reading ${file.name}…`);
+  filesStatus(loreText("Reading {0}…", file.name));
   const reader = new FileReader();
   reader.addEventListener("load", () => {
     if (token !== filesState.reading) return;
@@ -5258,7 +5334,7 @@ $("file-picker").addEventListener("change", (event) => {
       : { name: file.name, encoding: "base64", content: toBase64(bytes) };
     if (!$("file-path").value.trim()) $("file-path").value = file.name;
     $("file-picked-name").textContent =
-      `${file.name} · ${humanSize(file.size)} · ${text !== null ? "text" : "binary, sent as base64"}`;
+      `${file.name} · ${humanSize(file.size)} · ${text !== null ? loreText("text") : loreText("binary, sent as base64")}`;
     $("file-picked").hidden = false;
     $("file-text").disabled = true;
     filesStatus("");
@@ -5266,7 +5342,7 @@ $("file-picker").addEventListener("change", (event) => {
   reader.addEventListener("error", () => {
     if (token !== filesState.reading) return;
     clearPicked();
-    filesStatus(`${file.name} could not be read.`, "bad");
+    filesStatus(loreText("{0} could not be read.", file.name), "bad");
   });
   reader.readAsArrayBuffer(file);
 });
@@ -5278,11 +5354,11 @@ $("file-form").addEventListener("submit", async (event) => {
   const picked = filesState.picked;
   const text = $("file-text").value;
   if (!picked && $("file-picker").files.length) {
-    filesStatus("The picked file is still being read.", "bad");
+    filesStatus(loreText("The picked file is still being read."), "bad");
     return;
   }
   if (!picked && !text) {
-    filesStatus("Pick a file or paste its text.", "bad");
+    filesStatus(loreText("Pick a file or paste its text."), "bad");
     return;
   }
   const button = $("file-submit");
@@ -5303,13 +5379,13 @@ $("file-form").addEventListener("submit", async (event) => {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
       filesStatus(result.error || (response.status === 413
-        ? "That file is too large." : "The file could not be saved."), "bad");
+        ? loreText("That file is too large.") : loreText("The file could not be saved.")), "bad");
       return;
     }
     const saved = result.file;
     filesStatus(result.unchanged
-      ? `${saved.path} is unchanged (v${saved.version}).`
-      : `Saved ${saved.path} v${saved.version} in ${saved.project}.`, "ok");
+      ? loreText("{0} is unchanged (v{1}).", saved.path, saved.version)
+      : loreText("Saved {0} v{1} in {2}.", saved.path, saved.version, saved.project), "ok");
     // The project and the kind stay for the next file.
     $("file-path").value = "";
     $("file-description").value = "";
@@ -5319,7 +5395,7 @@ $("file-form").addEventListener("submit", async (event) => {
     renderFiles();
     await loadFiles();
   } catch (_) {
-    filesStatus("The file could not be saved.", "bad");
+    filesStatus(loreText("The file could not be saved."), "bad");
   } finally {
     button.disabled = false;
   }
@@ -5330,7 +5406,7 @@ $("file-form").addEventListener("submit", async (event) => {
 /* The provider cards are static markup and are never rebuilt, so a
    refresh while the admin is pasting a credential only replaces the
    status lines, the permission table and the operations log. */
-const LEVELS = [["off", "Off"], ["read", "Read"], ["full", "Full"]];
+const LEVELS = [["off", loreText("Off")], ["read", loreText("Read")], ["full", loreText("Full")]];
 const OPS_TOOLS = new Set(["integrations", "cloudflare", "github", "github_org", "git_server", "dokploy", "mail", "mail_reply", "mail_send", "whatsapp_messages", "whatsapp_contacts", "whatsapp_send", "whatsapp_send_file", "whatsapp", "whatsapp_assistant"]);
 const integrationsState = {
   data: null, loading: null, again: false, timer: null,
@@ -5409,7 +5485,7 @@ function loadIntegrations() {
         if (!$("integrations").hidden) renderIntegrations();
       } while (integrationsState.again);
     } catch (_) {
-      if (!$("integrations").hidden) integrationsStatus("The integrations could not be loaded.", "bad");
+      if (!$("integrations").hidden) integrationsStatus(loreText("The integrations could not be loaded."), "bad");
     } finally {
       integrationsState.loading = null;
     }
@@ -5455,13 +5531,13 @@ function renderIntegrations() {
     const isMail = !!(row && row.kind === "mail");
     // A password has no hint: the mailbox says whose it is instead.
     status.textContent = !isSet
-      ? "Not set"
+      ? loreText("Not set")
       : unreadable
-        ? "Set · cannot be decrypted with the current key · enter it again"
+        ? loreText("Set · cannot be decrypted with the current key · enter it again")
         : isMail
-          ? `Set · updated ${ago(row.updated_at)}`
-          : `Set · ends in ••••${row.hint} · updated ${ago(row.updated_at)}`;
-    status.title = isSet ? `saved ${shortDate(row.updated_at)}` : "";
+          ? loreText("Set · updated {0}", ago(row.updated_at))
+          : loreText("Set · ends in ••••{0} · updated {1}", row.hint, ago(row.updated_at));
+    status.title = isSet ? loreText("saved {0}", shortDate(row.updated_at)) : "";
 
     const urlView = item.querySelector(".int-url-view");
     // A viewer reads the URL (or the mailbox) as text; the admin has the
@@ -5469,7 +5545,7 @@ function renderIntegrations() {
     urlView.textContent = !isSet || !row
       ? ""
       : isMail
-        ? `${row.account} at ${row.host}:${row.port}`
+        ? loreText("{0} at {1}:{2}", row.account, row.host, row.port)
         : row.base_url || "";
     urlView.hidden = admin;
 
@@ -5491,7 +5567,7 @@ function renderIntegrations() {
     }
   }
   $("integrations-count").textContent = data
-    ? `${configured} of ${data.providers.length} services set`
+    ? loreText("{0} of {1} services set", configured, data.providers.length)
     : "";
 
   renderPermissions(admin);
@@ -5505,24 +5581,24 @@ function renderPermissions(admin) {
   const box = $("integrations-perms");
   box.replaceChildren();
   if (!data) {
-    box.append(el("p", "muted small-text", "Loading…"));
+    box.append(el("p", "muted small-text", loreText("Loading…")));
     return;
   }
   if (!data.agents.length) {
-    box.append(el("p", "muted small-text", "No agents have connected yet."));
+    box.append(el("p", "muted small-text", loreText("No agents have connected yet.")));
     return;
   }
   const byKey = new Map(data.permissions.map((row) => [`${row.agent}|${row.provider}`, row.level]));
   const table = el("table", "perm-grid");
   const head = el("tr");
-  head.append(el("th", "", "agent"));
+  head.append(el("th", "", loreText("agent")));
   for (const provider of data.providers) head.append(el("th", "", provider.id));
   // The agent browser: off or full; on by default for built-in agents.
   const browserLevels = data.browser_levels || null;
-  if (browserLevels) head.append(el("th", "", "browser"));
+  if (browserLevels) head.append(el("th", "", loreText("browser")));
   // Wallets: off or full; off by default for every agent.
   const walletLevels = data.wallet_levels || null;
-  if (walletLevels) head.append(el("th", "", "wallets"));
+  if (walletLevels) head.append(el("th", "", loreText("wallets")));
   table.append(head);
   for (const agent of data.agents) {
     const row = el("tr");
@@ -5541,11 +5617,11 @@ function renderPermissions(admin) {
         select.dataset.level = level;
         select.dataset.agent = agent;
         select.dataset.provider = provider.id;
-        select.setAttribute("aria-label", `${agent} on ${provider.id}`);
+        select.setAttribute("aria-label", loreText("{0} on {1}", agent, provider.id));
         select.addEventListener("change", () => savePermission(select));
         cell.append(select);
       } else {
-        cell.append(el("span", "pill level-" + level, level));
+        cell.append(el("span", "pill level-" + level, LEVELS.find(([id]) => id === level)?.[1] || level));
       }
       row.append(cell);
     }
@@ -5559,11 +5635,11 @@ function renderPermissions(admin) {
         select.dataset.level = level;
         select.dataset.agent = agent;
         select.dataset.provider = "browser";
-        select.setAttribute("aria-label", `${agent} on the agent browser`);
+        select.setAttribute("aria-label", loreText("{0} on the agent browser", agent));
         select.addEventListener("change", () => savePermission(select));
         cell.append(select);
       } else {
-        cell.append(el("span", "pill level-" + level, level));
+        cell.append(el("span", "pill level-" + level, LEVELS.find(([id]) => id === level)?.[1] || level));
       }
       row.append(cell);
     }
@@ -5577,11 +5653,11 @@ function renderPermissions(admin) {
         select.dataset.level = level;
         select.dataset.agent = agent;
         select.dataset.provider = "wallets";
-        select.setAttribute("aria-label", `${agent} on wallets (signing)`);
+        select.setAttribute("aria-label", loreText("{0} on wallets (signing)", agent));
         select.addEventListener("change", () => savePermission(select));
         cell.append(select);
       } else {
-        cell.append(el("span", "pill level-" + level, level));
+        cell.append(el("span", "pill level-" + level, LEVELS.find(([id]) => id === level)?.[1] || level));
       }
       row.append(cell);
     }
@@ -5602,14 +5678,14 @@ async function savePermission(select) {
     if (!response.ok) {
       // The select shows what is stored, not what was refused.
       select.value = select.dataset.level;
-      integrationsStatus(result.error || "The permission could not be saved.", "bad");
+      integrationsStatus(loreText(result.error) || loreText("The permission could not be saved."), "bad");
       return;
     }
     select.dataset.level = payload.level;
     integrationsStatus(`${payload.agent} → ${payload.provider}: ${payload.level}`, "ok");
   } catch (_) {
     select.value = select.dataset.level;
-    integrationsStatus("The permission could not be saved.", "bad");
+    integrationsStatus(loreText("The permission could not be saved."), "bad");
   }
 }
 
@@ -5620,11 +5696,11 @@ function renderOpsLog() {
   const list = $("ops-log");
   list.replaceChildren();
   if (!data) {
-    list.append(el("li", "none", "Loading…"));
+    list.append(el("li", "none", loreText("Loading…")));
     return;
   }
   if (!data.log.length) {
-    list.append(el("li", "none", "No service calls yet."));
+    list.append(el("li", "none", loreText("No service calls yet.")));
     return;
   }
   for (const row of data.log) {
@@ -5637,7 +5713,7 @@ function renderOpsLog() {
       el("span", "ops-provider", row.provider),
       el("span", "ops-call", `${row.method} ${row.path}`),
       el("span", "ops-status", row.status ? String(row.status) : "—"),
-      el("span", "pill " + row.outcome, row.outcome)
+      el("span", "pill " + row.outcome, loreText(row.outcome))
     );
     if (row.detail) item.title = row.detail;
     list.append(item);
@@ -5663,7 +5739,7 @@ async function saveIntegration(provider, form) {
   const secretField = form.querySelector(".int-secret");
   if (autofilled(secretField)) {
     secretField.value = "";
-    integrationsStatus("The browser filled the credential in by itself; paste the credential.", "bad");
+    integrationsStatus(loreText("The browser filled the credential in by itself; paste the credential."), "bad");
     return;
   }
   if (provider === "mail") {
@@ -5677,7 +5753,7 @@ async function saveIntegration(provider, form) {
     // The server URL is sealed with the credential: changing it needs the
     // credential again.
     integrationsStatus(
-      urlField ? "Paste the credential; changing the server URL needs it again." : "Paste the credential.",
+      urlField ? loreText("Paste the credential; changing the server URL needs it again.") : loreText("Paste the credential."),
       "bad"
     );
     return;
@@ -5690,14 +5766,14 @@ async function saveIntegration(provider, form) {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      integrationsStatus(result.error || "The credential could not be saved.", "bad");
+      integrationsStatus(loreText(result.error) || loreText("The credential could not be saved."), "bad");
       return;
     }
     secretField.value = "";
-    integrationsStatus(`Saved the ${provider} credential.`, "ok");
+    integrationsStatus(loreText("Saved the {0} credential.", provider), "ok");
     await loadIntegrations();
   } catch (_) {
-    integrationsStatus("The credential could not be saved.", "bad");
+    integrationsStatus(loreText("The credential could not be saved."), "bad");
   }
 }
 
@@ -5713,11 +5789,11 @@ async function saveMailbox(form, secretField) {
     secret: secretField.value,
   };
   if (!payload.host || !payload.account) {
-    integrationsStatus("Enter the server host and the account.", "bad");
+    integrationsStatus(loreText("Enter the server host and the account."), "bad");
     return;
   }
   if (!payload.secret) {
-    integrationsStatus("Enter the password; changing the host, port or account needs it again.", "bad");
+    integrationsStatus(loreText("Enter the password; changing the host, port or account needs it again."), "bad");
     return;
   }
   try {
@@ -5728,20 +5804,20 @@ async function saveMailbox(form, secretField) {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      integrationsStatus(result.error || "The mailbox could not be saved.", "bad");
+      integrationsStatus(loreText(result.error) || loreText("The mailbox could not be saved."), "bad");
       return;
     }
     secretField.value = "";
-    integrationsStatus("Saved the mailbox.", "ok");
+    integrationsStatus(loreText("Saved the mailbox."), "ok");
     await loadIntegrations();
   } catch (_) {
-    integrationsStatus("The mailbox could not be saved.", "bad");
+    integrationsStatus(loreText("The mailbox could not be saved."), "bad");
   }
 }
 
 async function testIntegration(provider, form) {
   const result = form.closest(".integration").querySelector(".int-result");
-  result.textContent = "Testing…";
+  result.textContent = loreText("Testing…");
   result.className = "int-result small-text";
   try {
     const response = await api(`/admin/api/integrations/${encodeURIComponent(provider)}/test`, {
@@ -5749,22 +5825,22 @@ async function testIntegration(provider, form) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      result.textContent = data.error || "The test could not run.";
+      result.textContent = loreText(data.error) || loreText("The test could not run.");
       result.className = "int-result small-text bad";
       return;
     }
     result.textContent = data.message;
     result.className = "int-result small-text " + (data.ok ? "ok" : "bad");
   } catch (_) {
-    result.textContent = "The test could not run.";
+    result.textContent = loreText("The test could not run.");
     result.className = "int-result small-text bad";
   }
 }
 
 async function removeIntegration(provider, form) {
   const sure = window.confirm(
-    `Remove the ${provider} credential?\n\n` +
-    "Agents will no longer be able to call it through lore. This cannot be undone."
+    loreText("Remove the {0} credential?\n\n", provider) +
+    loreText("Agents will no longer be able to call it through lore. This cannot be undone.")
   );
   if (!sure) return;
   try {
@@ -5772,20 +5848,20 @@ async function removeIntegration(provider, form) {
       method: "DELETE",
     });
     if (response.status === 404) {
-      integrationsStatus(`No ${provider} credential was stored.`, "bad");
+      integrationsStatus(loreText("No {0} credential was stored.", provider), "bad");
       await loadIntegrations();
       return;
     }
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      integrationsStatus(result.error || "The credential could not be removed.", "bad");
+      integrationsStatus(loreText(result.error) || loreText("The credential could not be removed."), "bad");
       return;
     }
     form.querySelector(".int-secret").value = "";
-    integrationsStatus(`Removed the ${provider} credential.`, "ok");
+    integrationsStatus(loreText("Removed the {0} credential.", provider), "ok");
     await loadIntegrations();
   } catch (_) {
-    integrationsStatus("The credential could not be removed.", "bad");
+    integrationsStatus(loreText("The credential could not be removed."), "bad");
   }
 }
 
@@ -5801,16 +5877,16 @@ $("integrations-enabled").addEventListener("change", async (event) => {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
       event.target.checked = !enabled;
-      integrationsStatus(result.error || "The switch could not be saved.", "bad");
+      integrationsStatus(loreText(result.error) || loreText("The switch could not be saved."), "bad");
       return;
     }
     integrationsStatus(
-      enabled ? "Agents may operate services." : "Service operations are switched off.",
+      enabled ? loreText("Agents may operate services.") : loreText("Service operations are switched off."),
       "ok"
     );
   } catch (_) {
     event.target.checked = !enabled;
-    integrationsStatus("The switch could not be saved.", "bad");
+    integrationsStatus(loreText("The switch could not be saved."), "bad");
   }
 });
 
@@ -5828,13 +5904,13 @@ async function saveLeakScan(field, checkbox, onText, offText) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
       checkbox.checked = !value;
-      integrationsStatus(result.error || "The switch could not be saved.", "bad");
+      integrationsStatus(loreText(result.error) || loreText("The switch could not be saved."), "bad");
       return;
     }
     integrationsStatus(value ? onText : offText, "ok");
   } catch (_) {
     checkbox.checked = !value;
-    integrationsStatus("The switch could not be saved.", "bad");
+    integrationsStatus(loreText("The switch could not be saved."), "bad");
   }
 }
 
@@ -5842,8 +5918,8 @@ $("integrations-leakscan").addEventListener("change", (event) =>
   saveLeakScan(
     "scan",
     event.target,
-    "Writes to public repositories are scanned for secrets.",
-    "Writes to public repositories are no longer scanned."
+    loreText("Writes to public repositories are scanned for secrets."),
+    loreText("Writes to public repositories are no longer scanned.")
   )
 );
 
@@ -5851,8 +5927,8 @@ $("integrations-public").addEventListener("change", (event) =>
   saveLeakScan(
     "allow_public",
     event.target,
-    "Agents may create public repositories or make one public.",
-    "Agents may not create public repositories or make one public."
+    loreText("Agents may create public repositories or make one public."),
+    loreText("Agents may not create public repositories or make one public.")
   )
 );
 
@@ -5860,8 +5936,8 @@ $("integrations-ci").addEventListener("change", (event) =>
   saveLeakScan(
     "runs_may_change_ci",
     event.target,
-    "Built-in agents' runs may now add, change or remove CI definitions, which run with the repository's secrets.",
-    "Built-in agents' runs may not change CI definitions."
+    loreText("Built-in agents' runs may now add, change or remove CI definitions, which run with the repository's secrets."),
+    loreText("Built-in agents' runs may not change CI definitions.")
   )
 );
 
@@ -5902,15 +5978,15 @@ function renderEmbeddingStatus(status) {
   if (!box || !status) return;
   box.replaceChildren();
   const text = {
-    off: "Semantic search is off (LORE_EMBEDDINGS=off); search is by keywords only.",
-    loading: status.target ? `Loading ${status.target}…` : "Loading the model…",
-    embedding: `Embedding new memories with ${status.active}: ${status.done} of ${status.total}.`,
-    switching: `Switching to ${status.target}: ${status.done} of ${status.total} embedded again. Search uses ${status.active} until then.`,
-    ready: `In use: ${status.active}.`,
-    failed: `The embedding worker failed: ${status.error || "unknown error"}. Search falls back to keywords where needed; it retries in ten minutes or when you choose a model.`,
+    off: loreText("Semantic search is off (LORE_EMBEDDINGS=off); search is by keywords only."),
+    loading: status.target ? loreText("Loading {0}…", status.target) : loreText("Loading the model…"),
+    embedding: loreText("Embedding new memories with {0}: {1} of {2}.", status.active, status.done, status.total),
+    switching: loreText("Switching to {0}: {1} of {2} embedded again. Search uses {3} until then.", status.target, status.done, status.total, status.active),
+    ready: loreText("In use: {0}.", status.active),
+    failed: loreText("The embedding worker failed: {0}. Search falls back to keywords where needed; it retries in ten minutes or when you choose a model.", loreText(status.error) || loreText("unknown error")),
   }[status.phase] || status.phase;
   box.append(el("span", "", text));
-  if (status.rss_mb) box.append(el("span", "muted", ` Server memory: ${status.rss_mb} MB.`));
+  if (status.rss_mb) box.append(el("span", "muted", loreText(" Server memory: {0} MB.", status.rss_mb)));
   if ((status.phase === "switching" || status.phase === "embedding") && status.total) {
     const bar = document.createElement("progress");
     bar.max = status.total; bar.value = status.done;
@@ -5926,12 +6002,12 @@ function renderSwitchProgress(status) {
   if (!slot || !status) return;
   slot.replaceChildren();
   let text = "";
-  if (status.phase === "loading") text = status.target ? `Loading ${status.target}… (the first time it is downloaded)` : "Loading the model…";
+  if (status.phase === "loading") text = status.target ? loreText("Loading {0}… (the first time it is downloaded)", status.target) : loreText("Loading the model…");
   else if (status.phase === "switching" && status.total) {
     const percent = Math.floor((status.done / status.total) * 100);
-    text = `Embedding again: ${status.done} of ${status.total} (${percent}%). Search uses ${status.active} until then.`;
-  } else if (status.phase === "embedding" && status.total) text = `Finishing ${status.active} first: ${status.done} of ${status.total}.`;
-  else if (status.phase === "failed") text = `Failed: ${status.error || "unknown error"}.`;
+    text = loreText("Embedding again: {0} of {1} ({2}%). Search uses {3} until then.", status.done, status.total, percent, status.active);
+  } else if (status.phase === "embedding" && status.total) text = loreText("Finishing {0} first: {1} of {2}.", status.active, status.done, status.total);
+  else if (status.phase === "failed") text = loreText("Failed: {0}.", loreText(status.error) || loreText("unknown error"));
   if (!text) return;
   slot.append(el("span", "", text));
   if ((status.phase === "switching" || status.phase === "embedding") && status.total) {
@@ -5956,26 +6032,26 @@ async function loadEmbeddings() {
   for (const model of data.models) {
     const item = el("li", model.active ? "active" : "");
     const tags = [];
-    if (model.active) tags.push("in use");
-    if (model.chosen && !model.active) tags.push("chosen, switching");
+    if (model.active) tags.push(loreText("in use"));
+    if (model.chosen && !model.active) tags.push(loreText("chosen, switching"));
     if (model.name === data.default) tags.push("LORE_EMBEDDING_MODEL");
-    if (model.cached_bytes) tags.push(`downloaded, ${megabytes(model.cached_bytes)}`);
+    if (model.cached_bytes) tags.push(loreText("downloaded, {0}", megabytes(model.cached_bytes)));
     const head = el("span", "");
     head.append(el("span", "model-name", model.name), el("span", "model-tags", tags.length ? " · " + tags.join(" · ") : ""));
     const h = model.hints;
     const hints = el("span", "model-hints",
-      `${model.dimensions} dimensions · about ${h.ram_mb} MB of memory · ${h.disk_mb} MB download · ` +
-      `${h.entry_ms} ms per memory on 4 CPUs · quality ${h.ndcg.toFixed(2)} (nDCG@10 on the Turkish/English benchmark)` +
+      loreText("{0} dimensions · about {1} MB of memory · {2} MB download · ", model.dimensions, h.ram_mb, h.disk_mb) +
+      loreText("{0} ms per memory on 4 CPUs · quality {1} (nDCG@10 on the Turkish/English benchmark)", h.entry_ms, h.ndcg.toFixed(2)) +
       (h.note ? ` · ${h.note}` : ""));
     const actions = el("span", "model-actions");
     if (admin && data.enabled && !model.chosen) {
-      const use = el("button", "ghost small", "Use");
+      const use = el("button", "ghost small", loreText("Use"));
       use.type = "button";
       use.addEventListener("click", () => chooseEmbeddingModel(model, data));
       actions.append(use);
     }
     if (admin && model.cached_bytes && !model.active && !model.chosen) {
-      const remove = el("button", "ghost small danger", "Delete download");
+      const remove = el("button", "ghost small danger", loreText("Delete download"));
       remove.type = "button";
       remove.addEventListener("click", () => deleteCachedModel(model));
       actions.append(remove);
@@ -5993,11 +6069,11 @@ async function loadEmbeddings() {
 
 async function chooseEmbeddingModel(model, data) {
   const h = model.hints;
-  const warning = `Switch the search model to ${model.name}?\n\n` +
-    `Every memory and file is embedded again in the background (${h.entry_ms} ms each on 4 CPUs, ` +
-    `so a few minutes for a couple of thousand). Until it finishes, search keeps using the current model; ` +
-    `both models are in memory meanwhile (${model.name} takes about ${h.ram_mb} MB). ` +
-    `The download is ${h.disk_mb} MB the first time.` + (h.note ? `\n\nLicence: ${h.note}.` : "");
+  const warning = loreText("Switch the search model to {0}?\n\n", model.name) +
+    loreText("Every memory and file is embedded again in the background ({0} ms each on 4 CPUs, ", h.entry_ms) +
+    loreText("so a few minutes for a couple of thousand). Until it finishes, search keeps using the current model; ") +
+    loreText("both models are in memory meanwhile ({0} takes about {1} MB). ", model.name, h.ram_mb) +
+    loreText("The download is {0} MB the first time.", h.disk_mb) + (h.note ? loreText("\n\nLicence: {0}.", h.note) : "");
   if (!confirm(warning)) return;
   const { response, body } = await sendFresh("/admin/api/embeddings/model", { model: model.name }, "PUT");
   if (!response.ok) {
@@ -6008,9 +6084,9 @@ async function chooseEmbeddingModel(model, data) {
 }
 
 async function deleteCachedModel(model) {
-  if (!confirm(`Delete the downloaded files of ${model.name} (${megabytes(model.cached_bytes)})? Choosing it later downloads them again.`)) return;
+  if (!confirm(loreText("Delete the downloaded files of {0} ({1})? Choosing it later downloads them again.", model.name, megabytes(model.cached_bytes)))) return;
   const { response, body } = await sendFresh(`/admin/api/embeddings/cache/${encodeURIComponent(model.name)}`, undefined, "DELETE");
-  if (!response.ok) backupStatus(body.error || `Deleting failed (HTTP ${response.status}).`);
+  if (!response.ok) backupStatus(loreText(body.error) || loreText("Deleting failed (HTTP {0}).", response.status));
   loadEmbeddings();
 }
 
@@ -6086,7 +6162,7 @@ function reauthAnswer(result) {
   if (response.ok) { closeReauth(true); return; }
   $("reauth-error").textContent = response.status === 429
     ? window.loreSignIn.tooMany(response)
-    : (body.error || "That did not confirm it.");
+    : (loreText(body.error) || loreText("That did not confirm it."));
 }
 
 $("reauth").addEventListener("submit", async (event) => {
@@ -6103,14 +6179,14 @@ $("reauth").addEventListener("submit", async (event) => {
     });
     reauthAnswer({ response, body: await response.json().catch(() => ({})) });
   } catch (_) {
-    $("reauth-error").textContent = "Lore cannot be reached.";
+    $("reauth-error").textContent = loreText("Lore cannot be reached.");
   } finally {
     $("reauth-submit").disabled = false;
   }
 });
 $("reauth-passkey").addEventListener("click", async () => {
   $("reauth-error").textContent = "";
-  try { reauthAnswer(await window.loreSignIn.reauthPasskey()); } catch (_) { $("reauth-error").textContent = "The passkey did not work."; }
+  try { reauthAnswer(await window.loreSignIn.reauthPasskey()); } catch (_) { $("reauth-error").textContent = loreText("The passkey did not work."); }
 });
 $("reauth-use-recovery").addEventListener("click", () => {
   $("reauth-code-field").hidden = true;
@@ -6126,25 +6202,25 @@ async function loadSecurity() {
     if (!response.ok) throw new Error("failed");
     security.data = await response.json();
   } catch (_) {
-    securityStatus("The security settings could not be loaded.", "bad");
+    securityStatus(loreText("The security settings could not be loaded."), "bad");
     return;
   }
   renderSecurity();
 }
 
 const EVENT_WORDS = {
-  "signin.ok": "Signed in", "signin.pending": "Password right, second step asked",
-  "signin.fail.password": "Wrong password", "signin.fail.second_factor": "Second step refused",
-  "signin.fail.passkey": "Passkey refused", "signin.limited": "Too many attempts",
-  "signin.break_glass": "Signed in with break-glass", "reauth.ok": "Confirmed it was you",
-  "reauth.fail": "Confirmation refused", "password.changed": "Password changed",
-  "password.set_by_other": "Password set by an administrator",
-  "password.env_restored": "Back to the environment password", "passkey.added": "Passkey added",
-  "passkey.renamed": "Passkey renamed", "passkey.removed": "Passkey removed",
-  "passkey.counter_regression": "Passkey refused: its counter went backwards",
-  "totp.enabled": "Authenticator app set up", "totp.removed": "Authenticator app removed",
-  "recovery.generated": "New recovery codes", "recovery.used": "Recovery code used",
-  "second_factors.reset": "Second steps reset",
+  "signin.ok": loreText("Signed in"), "signin.pending": loreText("Password right, second step asked"),
+  "signin.fail.password": loreText("Wrong password"), "signin.fail.second_factor": loreText("Second step refused"),
+  "signin.fail.passkey": loreText("Passkey refused"), "signin.limited": loreText("Too many attempts"),
+  "signin.break_glass": loreText("Signed in with break-glass"), "reauth.ok": loreText("Confirmed it was you"),
+  "reauth.fail": loreText("Confirmation refused"), "password.changed": loreText("Password changed"),
+  "password.set_by_other": loreText("Password set by an administrator"),
+  "password.env_restored": loreText("Back to the environment password"), "passkey.added": loreText("Passkey added"),
+  "passkey.renamed": loreText("Passkey renamed"), "passkey.removed": loreText("Passkey removed"),
+  "passkey.counter_regression": loreText("Passkey refused: its counter went backwards"),
+  "totp.enabled": loreText("Authenticator app set up"), "totp.removed": loreText("Authenticator app removed"),
+  "recovery.generated": loreText("New recovery codes"), "recovery.used": loreText("Recovery code used"),
+  "second_factors.reset": loreText("Second steps reset"),
 };
 
 function renderSecurity() {
@@ -6153,31 +6229,31 @@ function renderSecurity() {
   // Password.
   const source = data.password.source;
   $("password-source").textContent = source === "environment"
-    ? `Set in the server environment (${data.username === "admin" ? "LORE_ADMIN_PASSWORD" : "LORE_VIEWER_PASSWORD"}).`
+    ? loreText("Set in the server environment ({0}).", data.username === "admin" ? "LORE_ADMIN_PASSWORD" : "LORE_VIEWER_PASSWORD")
     : source === "page"
-      ? `Set on this page ${ago(data.password.changed_at)}; the environment value no longer signs in.`
-      : "Stored by lore as a hash.";
+      ? loreText("Set on this page {0}; the environment value no longer signs in.", ago(data.password.changed_at))
+      : loreText("Stored by lore as a hash.");
   $("password-env").hidden = source !== "page";
 
   // Passkeys.
   const list = $("passkey-list");
   list.replaceChildren();
   for (const key of data.passkeys) list.append(passkeyRow(key));
-  if (!data.passkeys.length) list.append(el("li", "muted small-text", "No passkey yet."));
+  if (!data.passkeys.length) list.append(el("li", "muted small-text", loreText("No passkey yet.")));
   const usable = window.loreSignIn.available() && data.rp_id;
   $("passkey-add-row").hidden = !usable;
   $("passkey-unavailable").hidden = !!usable;
   $("passkey-unavailable").textContent = !window.loreSignIn.available()
-    ? "This browser does not support passkeys."
-    : "Passkeys need lore to be reached at a known host name (LORE_ALLOWED_HOSTS).";
+    ? loreText("This browser does not support passkeys.")
+    : loreText("Passkeys need lore to be reached at a known host name (LORE_ALLOWED_HOSTS).");
 
   // Authenticator app.
   const totp = data.totp;
   $("totp-state").textContent = totp.enabled
     ? (totp.readable
-      ? `Set up ${ago(totp.confirmed_at)}.`
-      : "The authenticator app cannot be checked: LORE_VAULT_KEY changed or is missing. Remove it and set it up again.")
-    : data.vault ? "Not set up." : "Needs LORE_VAULT_KEY on the server; passkeys work without it.";
+      ? loreText("Set up {0}.", ago(totp.confirmed_at))
+      : loreText("The authenticator app cannot be checked: LORE_VAULT_KEY changed or is missing. Remove it and set it up again."))
+    : data.vault ? loreText("Not set up.") : loreText("Needs LORE_VAULT_KEY on the server; passkeys work without it.");
   $("totp-setup").hidden = totp.enabled;
   $("totp-setup").disabled = !data.vault;
   $("totp-remove").hidden = !totp.enabled;
@@ -6185,7 +6261,7 @@ function renderSecurity() {
   // Recovery codes.
   const recovery = data.recovery;
   const node = $("recovery-state");
-  node.textContent = recovery ? `${recovery.left} of ${recovery.total} left.` : "None: they come with the first passkey or authenticator app.";
+  node.textContent = recovery ? loreText("{0} of {1} left.", recovery.left, recovery.total) : loreText("None: they come with the first passkey or authenticator app.");
   node.className = "small-text " + (recovery && recovery.left <= 3 ? "warn" : "muted");
   $("recovery-new").hidden = !(data.passkeys.length || totp.enabled);
 
@@ -6206,46 +6282,46 @@ function passkeyRow(key) {
   const name = el("b", "", key.name);
   head.append(name);
   const badges = el("span", "passkey-badges");
-  if (key.synced) badges.append(el("span", "badge", "synced"));
-  if (key.transports && key.transports.includes("internal")) badges.append(el("span", "badge", "this device"));
-  badges.append(el("span", "badge", key.passwordless === true ? "password-free sign-in"
-    : key.passwordless === false ? "second step only" : "unknown"));
-  if (!key.usable_here) badges.append(el("span", "badge warn", `for ${key.rp_id}`));
+  if (key.synced) badges.append(el("span", "badge", loreText("synced")));
+  if (key.transports && key.transports.includes("internal")) badges.append(el("span", "badge", loreText("this device")));
+  badges.append(el("span", "badge", key.passwordless === true ? loreText("password-free sign-in")
+    : key.passwordless === false ? loreText("second step only") : loreText("unknown")));
+  if (!key.usable_here) badges.append(el("span", "badge warn", loreText("for {0}", key.rp_id)));
   head.append(badges);
   item.append(head, el("span", "muted small-text",
-    `added ${ago(key.created_at)}, last used ${key.last_used_at ? ago(key.last_used_at) : "never"}`));
+    loreText("added {0}, last used {1}", ago(key.created_at), key.last_used_at ? ago(key.last_used_at) : loreText("never"))));
   const actions = el("div", "board-actions");
-  const rename = el("button", "ghost small", "Rename");
+  const rename = el("button", "ghost small", loreText("Rename"));
   rename.type = "button";
   rename.addEventListener("click", () => {
     const input = el("input");
     input.type = "text"; input.maxLength = 60; input.value = key.name;
-    const save = el("button", "ghost small", "Save"); save.type = "button";
-    const cancel = el("button", "ghost small", "Cancel"); cancel.type = "button";
+    const save = el("button", "ghost small", loreText("Save")); save.type = "button";
+    const cancel = el("button", "ghost small", loreText("Cancel")); cancel.type = "button";
     name.replaceWith(input);
     actions.replaceChildren(cancel, save);
     input.focus();
     cancel.addEventListener("click", renderSecurity);
     save.addEventListener("click", async () => {
       const { response, body } = await sendFresh(`/admin/api/security/passkeys/${key.id}`, { name: input.value }, "PUT");
-      if (!response.ok) { securityStatus(body.error || "The passkey could not be renamed.", "bad"); return; }
-      securityStatus("Renamed.", "ok");
+      if (!response.ok) { securityStatus(loreText(body.error) || loreText("The passkey could not be renamed."), "bad"); return; }
+      securityStatus(loreText("Renamed."), "ok");
       loadSecurity();
     });
   });
-  const remove = el("button", "ghost small danger", "Remove");
+  const remove = el("button", "ghost small danger", loreText("Remove"));
   remove.type = "button";
   let armed = null;
   remove.addEventListener("click", async () => {
     if (!armed) {
-      remove.textContent = "Remove? Yes";
-      armed = setTimeout(() => { armed = null; remove.textContent = "Remove"; }, 4000);
+      remove.textContent = loreText("Remove? Yes");
+      armed = setTimeout(() => { armed = null; remove.textContent = loreText("Remove"); }, 4000);
       return;
     }
     clearTimeout(armed); armed = null;
     const { response, body } = await sendFresh(`/admin/api/security/passkeys/${key.id}`, undefined, "DELETE");
-    if (!response.ok) { securityStatus(body.error || "The passkey could not be removed.", "bad"); return; }
-    securityStatus("Passkey removed. Your other sessions were signed out.", "ok");
+    if (!response.ok) { securityStatus(loreText(body.error) || loreText("The passkey could not be removed."), "bad"); return; }
+    securityStatus(loreText("Passkey removed. Your other sessions were signed out."), "ok");
     loadSecurity();
   });
   actions.append(rename, remove);
@@ -6263,17 +6339,17 @@ function showRecoveryCodes(codes) {
 
 $("passkey-add").addEventListener("click", async () => {
   const name = $("passkey-name").value.trim();
-  if (!name) { securityStatus("Give the passkey a name first, e.g. the device it is on.", "bad"); return; }
+  if (!name) { securityStatus(loreText("Give the passkey a name first, e.g. the device it is on."), "bad"); return; }
   $("passkey-add").disabled = true;
   try {
     const result = await window.loreSignIn.registerPasskey(name, (path, payload) => sendFresh(path, payload));
-    if (!result.response.ok) { securityStatus(result.body.error || "The passkey could not be added.", "bad"); return; }
+    if (!result.response.ok) { securityStatus(loreText(result.body.error) || loreText("The passkey could not be added."), "bad"); return; }
     $("passkey-name").value = "";
-    securityStatus("Passkey added. Your other sessions were signed out.", "ok");
+    securityStatus(loreText("Passkey added. Your other sessions were signed out."), "ok");
     if (result.body.recovery_codes) showRecoveryCodes(result.body.recovery_codes);
     loadSecurity();
   } catch (_) {
-    securityStatus("The passkey could not be added.", "bad");
+    securityStatus(loreText("The passkey could not be added."), "bad");
   } finally {
     $("passkey-add").disabled = false;
   }
@@ -6281,20 +6357,20 @@ $("passkey-add").addEventListener("click", async () => {
 
 $("totp-setup").addEventListener("click", async () => {
   const { response, body } = await sendFresh("/admin/api/security/totp/setup", {});
-  if (!response.ok) { securityStatus(body.error || "The setup could not start.", "bad"); return; }
+  if (!response.ok) { securityStatus(loreText(body.error) || loreText("The setup could not start."), "bad"); return; }
   $("totp-qr").src = body.qr;
   $("totp-secret").textContent = body.secret;
   $("totp-panel").hidden = false;
   $("totp-code").value = "";
   $("totp-code").focus();
-  securityStatus("Scan the code with the app, then type the code it shows.", "");
+  securityStatus(loreText("Scan the code with the app, then type the code it shows."), "");
 });
 $("totp-copy").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText($("totp-secret").textContent.replace(/\s+/g, ""));
-    securityStatus("Key copied.", "ok");
+    securityStatus(loreText("Key copied."), "ok");
   } catch (_) {
-    securityStatus("Copying failed; select the key and copy it by hand.", "bad");
+    securityStatus(loreText("Copying failed; select the key and copy it by hand."), "bad");
   }
 });
 $("totp-cancel").addEventListener("click", () => {
@@ -6304,31 +6380,31 @@ $("totp-cancel").addEventListener("click", () => {
 });
 $("totp-confirm").addEventListener("click", async () => {
   const { response, body } = await sendFresh("/admin/api/security/totp/confirm", { code: $("totp-code").value });
-  if (!response.ok) { securityStatus(body.error || "The code was not accepted.", "bad"); return; }
+  if (!response.ok) { securityStatus(loreText(body.error) || loreText("The code was not accepted."), "bad"); return; }
   $("totp-panel").hidden = true;
   $("totp-secret").textContent = "";
   $("totp-qr").removeAttribute("src");
-  securityStatus("Authenticator app set up. Your other sessions were signed out.", "ok");
+  securityStatus(loreText("Authenticator app set up. Your other sessions were signed out."), "ok");
   if (body.recovery_codes) showRecoveryCodes(body.recovery_codes);
   loadSecurity();
 });
 $("totp-remove").addEventListener("click", async () => {
-  if (!window.confirm("Remove the authenticator app? Without another second step you sign in with the password alone.")) return;
+  if (!window.confirm(loreText("Remove the authenticator app? Without another second step you sign in with the password alone."))) return;
   const { response, body } = await sendFresh("/admin/api/security/totp", undefined, "DELETE");
-  if (!response.ok) { securityStatus(body.error || "The app could not be removed.", "bad"); return; }
-  securityStatus("Authenticator app removed.", "ok");
+  if (!response.ok) { securityStatus(loreText(body.error) || loreText("The app could not be removed."), "bad"); return; }
+  securityStatus(loreText("Authenticator app removed."), "ok");
   loadSecurity();
 });
 $("recovery-new").addEventListener("click", async () => {
-  if (!window.confirm("Make new recovery codes? The old codes stop working.")) return;
+  if (!window.confirm(loreText("Make new recovery codes? The old codes stop working."))) return;
   const { response, body } = await sendFresh("/admin/api/security/recovery-codes", {});
-  if (!response.ok) { securityStatus(body.error || "New codes could not be made.", "bad"); return; }
+  if (!response.ok) { securityStatus(loreText(body.error) || loreText("New codes could not be made."), "bad"); return; }
   showRecoveryCodes(body.codes);
-  securityStatus("New recovery codes made; the old ones no longer work.", "ok");
+  securityStatus(loreText("New recovery codes made; the old ones no longer work."), "ok");
   loadSecurity();
 });
 $("recovery-download").addEventListener("click", () => {
-  const text = `project-lore recovery codes for ${state.username}\nEach works once.\n\n${security.recovery.join("\n")}\n`;
+  const text = loreText("project-lore recovery codes for {0}\nEach works once.\n\n{1}\n", state.username, security.recovery.join("\n"));
   const link = el("a");
   link.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
   link.download = `lore-recovery-codes-${state.username}.txt`;
@@ -6344,10 +6420,10 @@ $("recovery-done").addEventListener("click", () => {
 });
 
 $("password-env").addEventListener("click", async () => {
-  if (!window.confirm("Use the environment password again? The password set on this page stops working.")) return;
+  if (!window.confirm(loreText("Use the environment password again? The password set on this page stops working."))) return;
   const { response, body } = await sendFresh("/admin/api/password", undefined, "DELETE");
-  if (!response.ok) { profileStatus(body.error || "That did not work.", "bad"); return; }
-  profileStatus("The environment password signs in again. Your other sessions were signed out.", "ok");
+  if (!response.ok) { profileStatus(loreText(body.error) || loreText("That did not work."), "bad"); return; }
+  profileStatus(loreText("The environment password signs in again. Your other sessions were signed out."), "ok");
   loadSecurity();
 });
 
@@ -6355,12 +6431,12 @@ $("own-password").addEventListener("submit", async (event) => {
   event.preventDefault();
   const current = $("own-current").value, password = $("own-new").value;
   if (password !== $("own-again").value) {
-    profileStatus("The two new passwords differ.", "bad");
+    profileStatus(loreText("The two new passwords differ."), "bad");
     return;
   }
   const minimum = state.minPassword || 10;
   if (password.length < minimum) {
-    profileStatus(`The new password must be at least ${minimum} characters.`, "bad");
+    profileStatus(loreText("The new password must be at least {0} characters.", minimum), "bad");
     return;
   }
   $("own-submit").disabled = true;
@@ -6368,14 +6444,14 @@ $("own-password").addEventListener("submit", async (event) => {
     // With a second step, a password change needs a recent sign-in.
     const { response, body: result } = await sendFresh("/admin/api/password", { current, password }, "PUT");
     if (!response.ok) {
-      profileStatus(result.error || "The password could not be changed.", "bad");
+      profileStatus(loreText(result.error) || loreText("The password could not be changed."), "bad");
       return;
     }
     for (const id of ["own-current", "own-new", "own-again"]) $(id).value = "";
-    profileStatus("Password changed. Your other sessions were signed out.", "ok");
+    profileStatus(loreText("Password changed. Your other sessions were signed out."), "ok");
     loadSecurity();
   } catch (_) {
-    profileStatus("The password could not be changed.", "bad");
+    profileStatus(loreText("The password could not be changed."), "bad");
   } finally {
     $("own-submit").disabled = false;
   }
@@ -6433,7 +6509,7 @@ async function loadUsers() {
     if (!response.ok) throw new Error("failed");
     usersState.data = await response.json();
   } catch (_) {
-    usersStatus("The users could not be loaded.", "bad");
+    usersStatus(loreText("The users could not be loaded."), "bad");
     return;
   }
   renderUsers();
@@ -6452,9 +6528,9 @@ function permissionChecks(container, checked, disabledIds) {
     // Only a permission the signed-in user holds can be granted or taken
     // away; the server refuses the others too.
     if ((disabledIds && disabledIds.includes(perm.id)) || !can(perm.id)) box.disabled = true;
-    if (!can(perm.id)) label.title = "You do not hold this permission, so you cannot grant it.";
+    if (!can(perm.id)) label.title = loreText("You do not hold this permission, so you cannot grant it.");
     const text = el("span");
-    text.append(el("b", "", perm.id), el("span", "muted", perm.explanation));
+    text.append(el("b", "", loreText(perm.id)), el("span", "muted", loreText(perm.explanation)));
     label.append(box, text);
     container.append(label);
   }
@@ -6468,8 +6544,8 @@ function checkedPermissions(container) {
 
 function permissionPills(ids) {
   const row = el("div", "user-perms");
-  if (!ids.length) row.append(el("span", "pill", "read only"));
-  for (const id of ids) row.append(el("span", "pill perm", id));
+  if (!ids.length) row.append(el("span", "pill", loreText("read only")));
+  for (const id of ids) row.append(el("span", "pill perm", loreText(id)));
   return row;
 }
 
@@ -6486,17 +6562,17 @@ function renderUsers() {
   for (const builtin of data.builtin) list.append(builtinItem(builtin));
   for (const user of data.users) list.append(userItem(user));
   $("users-count").textContent =
-    `${data.users.length} stored user${data.users.length === 1 ? "" : "s"}, ${data.builtin.length} built-in`;
+    loreText("{0}, {1} built-in", loreCount(data.users.length, "stored user"), data.builtin.length);
 }
 
 /* "2FA: passkey ×2, app" or "no second step". */
 function factorBadge(factors) {
-  if (!factors) return el("span", "badge", "no second step");
+  if (!factors) return el("span", "badge", loreText("no second step"));
   const parts = [];
-  if (factors.passkeys) parts.push(factors.passkeys > 1 ? `passkey ×${factors.passkeys}` : "passkey");
-  if (factors.totp) parts.push("app");
-  if (!parts.length && factors.recovery_left) parts.push("recovery codes");
-  return parts.length ? el("span", "badge", "2FA: " + parts.join(", ")) : el("span", "badge warn", "no second step");
+  if (factors.passkeys) parts.push(factors.passkeys > 1 ? loreText("passkey ×{0}", factors.passkeys) : loreText("passkey"));
+  if (factors.totp) parts.push(loreText("app"));
+  if (!parts.length && factors.recovery_left) parts.push(loreText("recovery codes"));
+  return parts.length ? el("span", "badge", loreText("2FA: ") + parts.join(", ")) : el("span", "badge warn", loreText("no second step"));
 }
 
 function hasFactors(factors) {
@@ -6506,30 +6582,30 @@ function hasFactors(factors) {
 /* Resets a user's second steps (after a confirmation and, when needed, a
    fresh sign-in). */
 async function resetFactors(label, path) {
-  const sure = window.confirm(`${label} signs in with the password alone until they set up a passkey or app again; their sessions end.\n\nReset the second steps of ${label}?`);
+  const sure = window.confirm(loreText("{0} signs in with the password alone until they set up a passkey or app again; their sessions end.\n\nReset the second steps of {1}?", label, label));
   if (!sure) return;
   const { response, body } = await sendFresh(path, undefined, "DELETE");
-  if (!response.ok) { usersStatus(body.error || "The second steps could not be reset.", "bad"); return; }
-  usersStatus(`Reset the second steps of ${label}.`, "ok");
+  if (!response.ok) { usersStatus(loreText(body.error) || loreText("The second steps could not be reset."), "bad"); return; }
+  usersStatus(loreText("Reset the second steps of {0}.", label), "ok");
   await loadUsers();
 }
 
 function builtinItem(builtin) {
   const item = el("li", "board-item user-item builtin");
   const head = el("div", "board-item-head");
-  head.append(el("span", "board-title", builtin.username), factorBadge(builtin.second_factors), el("span", "board-id", "built-in"));
+  head.append(el("span", "board-title", builtin.username), factorBadge(builtin.second_factors), el("span", "board-id", loreText("built-in")));
   item.append(head, permissionPills(builtin.permissions));
   const variable = builtin.username === "admin" ? "LORE_ADMIN_PASSWORD" : "LORE_VIEWER_PASSWORD";
   item.append(el("p", "board-meta", builtin.password_source === "page"
-    ? `Its password was set on this page and replaces ${variable}.`
-    : `Its password is ${variable} from the server environment.`));
+    ? loreText("Its password was set on this page and replaces {0}.", variable)
+    : loreText("Its password is {0} from the server environment.", variable)));
   // The viewer: with the users permission. Admin: only admin itself.
   const mayManage = builtin.username === "viewer"
     ? can("users")
     : state.username === "admin" && !state.stored;
   if (!mayManage) {
     if (builtin.username === "admin") {
-      item.append(el("p", "board-meta", "Only admin changes its own password and second steps; recovery is LORE_ADMIN_BREAK_GLASS."));
+      item.append(el("p", "board-meta", loreText("Only admin changes its own password and second steps; recovery is LORE_ADMIN_BREAK_GLASS.")));
     }
     return item;
   }
@@ -6537,26 +6613,26 @@ function builtinItem(builtin) {
   form.autocomplete = "off";
   const password = el("input"); password.type = "password"; password.autocomplete = "new-password"; password.minLength = 12; password.maxLength = 256;
   const again = el("input"); again.type = "password"; again.autocomplete = "new-password"; again.minLength = 12; again.maxLength = 256;
-  const first = el("label", "board-field"); first.append(el("span", "", "New password (at least 12 characters)"), password);
-  const second = el("label", "board-field"); second.append(el("span", "", "New password again"), again);
+  const first = el("label", "board-field"); first.append(el("span", "", loreText("New password (at least 12 characters)")), password);
+  const second = el("label", "board-field"); second.append(el("span", "", loreText("New password again")), again);
   const row = el("div", "board-form-row even"); row.append(first, second);
   const actions = el("div", "board-actions");
-  const save = el("button", "ghost small", "Set password"); save.type = "submit";
+  const save = el("button", "ghost small", loreText("Set password")); save.type = "submit";
   actions.append(save);
   if (hasFactors(builtin.second_factors)) {
-    const reset = el("button", "ghost small danger", "Reset second steps"); reset.type = "button";
+    const reset = el("button", "ghost small danger", loreText("Reset second steps")); reset.type = "button";
     reset.addEventListener("click", () => resetFactors(builtin.username, `/admin/api/builtin-users/${builtin.username}/second-factors`));
     actions.append(reset);
   }
   form.append(row, actions);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (password.value !== again.value) { usersStatus("The two passwords differ.", "bad"); return; }
+    if (password.value !== again.value) { usersStatus(loreText("The two passwords differ."), "bad"); return; }
     save.disabled = true;
     try {
       const { response, body } = await sendFresh(`/admin/api/builtin-users/${builtin.username}/password`, { password: password.value }, "PUT");
-      if (!response.ok) { usersStatus(body.error || "The password could not be set.", "bad"); return; }
-      usersStatus(`Set the password of ${builtin.username}; its sessions were signed out.`, "ok");
+      if (!response.ok) { usersStatus(loreText(body.error) || loreText("The password could not be set."), "bad"); return; }
+      usersStatus(loreText("Set the password of {0}; its sessions were signed out.", builtin.username), "ok");
       await loadUsers();
     } finally {
       save.disabled = false;
@@ -6570,40 +6646,40 @@ function userItem(user) {
   const item = el("li", "board-item user-item" + (user.disabled ? " disabled" : ""));
   const head = el("div", "board-item-head");
   head.append(el("span", "board-title", user.username));
-  if (user.disabled) head.append(el("span", "pill cancelled", "disabled"));
-  if (user.username === state.username && state.stored) head.append(el("span", "pill", "you"));
+  if (user.disabled) head.append(el("span", "pill cancelled", loreText("disabled")));
+  if (user.username === state.username && state.stored) head.append(el("span", "pill", loreText("you")));
   head.append(factorBadge(user.second_factors));
   head.append(el("span", "board-id", "#" + user.id));
   item.append(head);
-  const meta = [user.email || "no e-mail",
-    user.last_login_at ? `last sign-in ${ago(user.last_login_at)}` : "never signed in",
-    `added by ${user.created_by || "unknown"}`];
+  const meta = [user.email || loreText("no e-mail"),
+    user.last_login_at ? `last sign-in ${ago(user.last_login_at)}` : loreText("never signed in"),
+    loreText("added by {0}", user.created_by || "unknown")];
   item.append(el("div", "board-meta", meta.join(" · ")), permissionPills(user.permissions));
   // A user who holds a permission the signed-in user lacks cannot be
   // changed or deleted by them; the server refuses it too.
   const stronger = user.permissions.filter((id) => !can(id));
   if (stronger.length) {
     item.append(el("p", "board-meta",
-      `Holds ${stronger.join(", ")}, which you do not hold: only a user who holds them can change or delete this user.`));
+      loreText("Holds {0}, which you do not hold: only a user who holds them can change or delete this user.", stronger.join(", "))));
     return item;
   }
   if (usersState.editing === user.id) {
     item.append(userEditor(user));
   } else {
     const actions = el("div", "board-actions");
-    const edit = el("button", "ghost small", "Edit");
+    const edit = el("button", "ghost small", loreText("Edit"));
     edit.type = "button";
     edit.addEventListener("click", () => { usersState.editing = user.id; renderUsers(); });
     actions.append(edit);
     const myself = user.username === state.username && state.stored;
     if (!myself && hasFactors(user.second_factors)) {
-      const reset = el("button", "ghost small", "Reset second steps");
+      const reset = el("button", "ghost small", loreText("Reset second steps"));
       reset.type = "button";
       reset.addEventListener("click", () => resetFactors(user.username, `/admin/api/users/${user.id}/second-factors`));
       actions.append(reset);
     }
     if (!myself) {
-      const remove = el("button", "ghost small danger", "Delete");
+      const remove = el("button", "ghost small danger", loreText("Delete"));
       remove.type = "button";
       remove.addEventListener("click", () => deleteUser(user));
       actions.append(remove);
@@ -6623,9 +6699,9 @@ function userEditor(user) {
   email.maxLength = 254;
   email.value = user.email || "";
   const emailField = el("label", "board-field");
-  emailField.append(el("span", "", "E-mail (empty removes it)"), email);
+  emailField.append(el("span", "", loreText("E-mail (empty removes it)")), email);
   const perms = el("fieldset", "perm-checks");
-  perms.append(el("legend", "", "Permissions"));
+  perms.append(el("legend", "", loreText("Permissions")));
   // Nobody takes the users permission away from themselves.
   permissionChecks(perms, user.permissions, myself ? ["users"] : null);
   const disabled = el("input");
@@ -6633,7 +6709,7 @@ function userEditor(user) {
   disabled.checked = user.disabled;
   disabled.disabled = myself;
   const disabledField = el("label", "rule-toggle user-disabled");
-  disabledField.append(disabled, el("span", "", myself ? "disabled (not for yourself)" : "disabled: cannot sign in"));
+  disabledField.append(disabled, el("span", "", myself ? loreText("disabled (not for yourself)") : loreText("disabled: cannot sign in")));
   const password = el("input");
   password.type = "password";
   password.autocomplete = "new-password";
@@ -6643,15 +6719,15 @@ function userEditor(user) {
   again.autocomplete = "new-password";
   again.maxLength = 256;
   const passwordField = el("label", "board-field");
-  passwordField.append(el("span", "", "New password (optional)"), password);
+  passwordField.append(el("span", "", loreText("New password (optional)")), password);
   const againField = el("label", "board-field");
-  againField.append(el("span", "", "New password again"), again);
+  againField.append(el("span", "", loreText("New password again")), again);
   const row = el("div", "board-form-row even");
   row.append(passwordField, againField);
   const actions = el("div", "board-actions");
-  const save = el("button", "ghost small", "Save");
+  const save = el("button", "ghost small", loreText("Save"));
   save.type = "submit";
-  const cancel = el("button", "ghost small", "Cancel");
+  const cancel = el("button", "ghost small", loreText("Cancel"));
   cancel.type = "button";
   cancel.addEventListener("click", () => { usersState.editing = null; renderUsers(); });
   actions.append(cancel, save);
@@ -6659,7 +6735,7 @@ function userEditor(user) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (password.value !== again.value) {
-      usersStatus("The two passwords differ.", "bad");
+      usersStatus(loreText("The two passwords differ."), "bad");
       return;
     }
     const payload = {
@@ -6673,14 +6749,14 @@ function userEditor(user) {
       // Setting a password needs a fresh sign-in; sendFresh asks for it.
       const { response, body: result } = await sendFresh("/admin/api/users/" + user.id, payload, "PUT");
       if (!response.ok) {
-        usersStatus(result.error || "The user could not be saved.", "bad");
+        usersStatus(loreText(result.error) || loreText("The user could not be saved."), "bad");
         return;
       }
       usersState.editing = null;
-      usersStatus(`Saved ${user.username}.`, "ok");
+      usersStatus(loreText("Saved {0}.", user.username), "ok");
       await loadUsers();
     } catch (_) {
-      usersStatus("The user could not be saved.", "bad");
+      usersStatus(loreText("The user could not be saved."), "bad");
     } finally {
       save.disabled = false;
     }
@@ -6689,18 +6765,18 @@ function userEditor(user) {
 }
 
 async function deleteUser(user) {
-  const sure = window.confirm(`Delete the user ${user.username}?\n\nThey are signed out and can no longer sign in. This cannot be undone.`);
+  const sure = window.confirm(loreText("Delete the user {0}?\n\nThey are signed out and can no longer sign in. This cannot be undone.", user.username));
   if (!sure) return;
   try {
     const { response, body: result } = await sendFresh("/admin/api/users/" + user.id, undefined, "DELETE");
     if (!response.ok) {
-      usersStatus(result.error || "The user could not be deleted.", "bad");
+      usersStatus(loreText(result.error) || loreText("The user could not be deleted."), "bad");
       return;
     }
-    usersStatus(`Deleted ${user.username}.`, "ok");
+    usersStatus(loreText("Deleted {0}.", user.username), "ok");
     await loadUsers();
   } catch (_) {
-    usersStatus("The user could not be deleted.", "bad");
+    usersStatus(loreText("The user could not be deleted."), "bad");
   }
 }
 
@@ -6708,7 +6784,7 @@ $("user-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const password = $("user-password").value;
   if (password !== $("user-password-again").value) {
-    usersStatus("The two passwords differ.", "bad");
+    usersStatus(loreText("The two passwords differ."), "bad");
     return;
   }
   const payload = {
@@ -6722,14 +6798,14 @@ $("user-form").addEventListener("submit", async (event) => {
     // Adding a user needs a recent sign-in; sendFresh asks for it.
     const { response, body: result } = await sendFresh("/admin/api/users", payload);
     if (!response.ok) {
-      usersStatus(result.error || "The user could not be added.", "bad");
+      usersStatus(loreText(result.error) || loreText("The user could not be added."), "bad");
       return;
     }
     $("user-form").reset();
-    usersStatus(`Added ${result.username}.`, "ok");
+    usersStatus(loreText("Added {0}.", result.username), "ok");
     await loadUsers();
   } catch (_) {
-    usersStatus("The user could not be added.", "bad");
+    usersStatus(loreText("The user could not be added."), "bad");
   } finally {
     $("user-submit").disabled = false;
   }
@@ -6785,7 +6861,7 @@ async function loadAgentsPanel() {
     if (!response.ok) throw new Error("failed");
     agentsPanel.data = await response.json();
   } catch (_) {
-    agentsStatus("The agents could not be loaded.", "bad");
+    agentsStatus(loreText("The agents could not be loaded."), "bad");
     return;
   }
   renderAgentsPanel();
@@ -6796,12 +6872,12 @@ function renderAgentsPanel() {
   if (!data) return;
   const list = $("agent-list");
   list.replaceChildren();
-  if (!data.agents.length) list.append(el("li", "none", "No agent yet."));
+  if (!data.agents.length) list.append(el("li", "none", loreText("No agent yet.")));
   const order = (agent) => (agent.last_seen ? -Date.parse(agent.last_seen) : Infinity);
   const agents = data.agents.slice().sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
   for (const agent of agents) list.append(agentCard(agent, data.manage));
   const oauth = data.agents.filter((agent) => agent.kind === "oauth").length;
-  $("agents-count").textContent = `${data.agents.length} agent${data.agents.length === 1 ? "" : "s"}, ${oauth} through OAuth`;
+  $("agents-count").textContent = loreText("{0}, {1} through OAuth", loreCount(data.agents.length, "agent"), oauth);
 }
 
 function statRow(box, label, value) {
@@ -6814,25 +6890,25 @@ function agentCard(agent, manage) {
   const title = el("span", "board-title agent-title", agent.display_name || agent.name);
   if (agent.display_name) title.append(el("small", "agent-tech", agent.name));
   head.append(avatarNode(agent.name, "large", agent.avatar), title);
-  head.append(el("span", "pill " + (agent.kind === "oauth" ? "oauth" : "token"), agent.kind === "oauth" ? "OAuth" : agent.kind === "builtin" ? "built-in" : "env token"));
-  if (agent.disabled) head.append(el("span", "pill cancelled", "disabled"));
+  head.append(el("span", "pill " + (agent.kind === "oauth" ? "oauth" : "token"), agent.kind === "oauth" ? "OAuth" : agent.kind === "builtin" ? loreText("built-in") : loreText("env token")));
+  if (agent.disabled) head.append(el("span", "pill cancelled", loreText("disabled")));
   item.append(head);
   if (agent.note) item.append(el("p", "board-body agent-note", agent.note));
 
   // How it connects.
   const how = [];
-  if (agent.env_token) how.push("Connects with a token from the server environment.");
-  else if (agent.kind === "token" && agent.registered_by === "environment") how.push("Its token is no longer in the server environment.");
+  if (agent.env_token) how.push(loreText("Connects with a token from the server environment."));
+  else if (agent.kind === "token" && agent.registered_by === "environment") how.push(loreText("Its token is no longer in the server environment."));
   const live = agent.authorizations.filter((grant) => !grant.revoked);
   for (const grant of live) {
-    how.push(`OAuth: ${grant.client_name || "an unnamed client"} · authorized by ${grant.authorized_by} ${ago(grant.authorized_at)} · ` +
-      (grant.last_used_at ? `last used ${ago(grant.last_used_at)}` : "not used yet"));
+    how.push(loreText("OAuth: {0} · authorized by {1} {2} · ", grant.client_name || loreText("an unnamed client"), grant.authorized_by, ago(grant.authorized_at)) +
+      (grant.last_used_at ? loreText("last used {0}", ago(grant.last_used_at)) : loreText("not used yet")));
   }
-  if (agent.kind === "oauth" && !live.length) how.push("OAuth: no active authorization; it has to authorize again.");
+  if (agent.kind === "oauth" && !live.length) how.push(loreText("OAuth: no active authorization; it has to authorize again."));
   for (const line of how) item.append(el("div", "board-meta", line));
-  const seen = [agent.first_seen ? `first seen ${ago(agent.first_seen)}` : "never connected"];
-  if (agent.last_seen) seen.push(`last seen ${ago(agent.last_seen)}`);
-  if (agent.requests) seen.push(`${agent.requests} requests`);
+  const seen = [agent.first_seen ? loreText("first seen {0}", ago(agent.first_seen)) : loreText("never connected")];
+  if (agent.last_seen) seen.push(loreText("last seen {0}", ago(agent.last_seen)));
+  if (agent.requests) seen.push(loreText("{0} requests", agent.requests));
   if (agent.client) seen.push(agent.client);
   item.append(el("div", "board-meta", seen.join(" · ")));
 
@@ -6840,13 +6916,13 @@ function agentCard(agent, manage) {
   const stats = agent.stats;
   const box = el("dl", "agent-stats");
   const kinds = Object.entries(stats.memories_by_kind).map(([kind, count]) => `${count} ${kind}`).join(", ");
-  statRow(box, "Memories", stats.memories + (kinds ? ` (${kinds})` : ""));
-  statRow(box, "Sessions", `${stats.sessions} (${stats.open_sessions} open)`);
-  statRow(box, "Tool calls", `${stats.tool_calls_24h} / ${stats.tool_calls_7d} / ${stats.tool_calls_30d} in 24 h / 7 d / 30 d`);
-  const services = stats.service_calls.map((call) => `${call.provider} ${call.outcome} ${call.count}`).join(", ");
-  statRow(box, "Service calls", services || "none");
-  statRow(box, "Tasks done", stats.tasks_done);
-  statRow(box, "Files saved", stats.files_saved);
+  statRow(box, loreText("Memories"), stats.memories + (kinds ? ` (${kinds})` : ""));
+  statRow(box, loreText("Sessions"), loreText("{0} ({1} open)", stats.sessions, stats.open_sessions));
+  statRow(box, loreText("Tool calls"), loreText("{0} / {1} / {2} in 24 h / 7 d / 30 d", stats.tool_calls_24h, stats.tool_calls_7d, stats.tool_calls_30d));
+  const services = stats.service_calls.map((call) => `${call.provider} ${loreText(call.outcome)} ${call.count}`).join(", ");
+  statRow(box, loreText("Service calls"), services || "none");
+  statRow(box, loreText("Tasks done"), stats.tasks_done);
+  statRow(box, loreText("Files saved"), stats.files_saved);
   item.append(box);
 
   if (!manage) return item;
@@ -6861,8 +6937,8 @@ function agentCard(agent, manage) {
     node.addEventListener("click", onClick);
     actions.append(node);
   };
-  button("Name, avatar and note", "", () => { agentsPanel.editing = agent.name; renderAgentsPanel(); });
-  button("Service levels", "", () => {
+  button(loreText("Name, avatar and note"), "", () => { agentsPanel.editing = agent.name; renderAgentsPanel(); });
+  button(loreText("Service levels"), "", () => {
     closeAgentsPanel();
     $("integrations-toggle").click();
     setTimeout(() => {
@@ -6870,10 +6946,10 @@ function agentCard(agent, manage) {
       if (section) section.scrollIntoView({ block: "start" });
     }, 400);
   });
-  button(agent.disabled ? "Enable" : "Disable", agent.disabled ? "" : "danger", () => setAgentDisabled(agent, !agent.disabled));
+  button(agent.disabled ? loreText("Enable") : loreText("Disable"), agent.disabled ? "" : "danger", () => setAgentDisabled(agent, !agent.disabled));
   if (agent.kind === "oauth") {
-    if (live.length) button("Revoke authorization", "danger", () => revokeAgent(agent));
-    button("Delete authorization", "danger", () => deleteAgent(agent));
+    if (live.length) button(loreText("Revoke authorization"), "danger", () => revokeAgent(agent));
+    button(loreText("Delete authorization"), "danger", () => deleteAgent(agent));
   }
   item.append(actions);
   return item;
@@ -6909,22 +6985,22 @@ function agentEditor(agent) {
   display.placeholder = agent.name;
   display.spellcheck = false;
   const displayField = el("label", "board-field");
-  displayField.append(el("span", "", `Display name (shown on this page; ${agent.name} stays its name everywhere else)`), display);
+  displayField.append(el("span", "", loreText("Display name (shown on this page; {0} stays its name everywhere else)", agent.name)), display);
   const note = el("input");
   note.type = "text";
   note.maxLength = 300;
   note.value = agent.note;
-  note.placeholder = "What this agent is, where it runs";
+  note.placeholder = loreText("What this agent is, where it runs");
   const noteField = el("label", "board-field");
-  noteField.append(el("span", "", "Note"), note);
+  noteField.append(el("span", "", loreText("Note")), note);
   const actions = el("div", "board-actions");
-  const reset = el("button", "ghost small", "Default avatar");
+  const reset = el("button", "ghost small", loreText("Default avatar"));
   reset.type = "button";
   reset.addEventListener("click", () => { picked = ""; agent.avatar = defaultAvatar(agent.name); draw(); });
-  const cancel = el("button", "ghost small", "Cancel");
+  const cancel = el("button", "ghost small", loreText("Cancel"));
   cancel.type = "button";
   cancel.addEventListener("click", () => { agentsPanel.editing = null; loadAgentsPanel(); });
-  const save = el("button", "ghost small", "Save");
+  const save = el("button", "ghost small", loreText("Save"));
   save.type = "submit";
   actions.append(reset, cancel, save);
   form.append(displayField, picker, noteField, actions);
@@ -6935,7 +7011,7 @@ function agentEditor(agent) {
     save.disabled = false;
     if (ok) {
       agentsPanel.editing = null;
-      agentsStatus(`Saved ${agent.name}.`, "ok");
+      agentsStatus(loreText("Saved {0}.", agent.name), "ok");
       await loadAgentsPanel();
       refresh(false).catch(() => {});
     }
@@ -6952,49 +7028,49 @@ async function changeAgent(agent, payload) {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      agentsStatus(result.error || `${agent.name} could not be changed.`, "bad");
+      agentsStatus(loreText(result.error) || loreText("{0} could not be changed.", agent.name), "bad");
       return false;
     }
     return true;
   } catch (_) {
-    agentsStatus(`${agent.name} could not be changed.`, "bad");
+    agentsStatus(loreText("{0} could not be changed.", agent.name), "bad");
     return false;
   }
 }
 
 async function setAgentDisabled(agent, disabled) {
-  if (disabled && !window.confirm(`Disable ${agent.name}?\n\nIts tokens are refused and its open sessions are closed until it is enabled again.`)) return;
+  if (disabled && !window.confirm(loreText("Disable {0}?\n\nIts tokens are refused and its open sessions are closed until it is enabled again.", agent.name))) return;
   if (await changeAgent(agent, { disabled })) {
-    agentsStatus(`${agent.name} is ${disabled ? "disabled" : "enabled"}.`, "ok");
+    agentsStatus(loreText("{0} is {1}.", agent.name, disabled ? "disabled" : "enabled"), "ok");
     await loadAgentsPanel();
   }
 }
 
 async function revokeAgent(agent) {
-  if (!window.confirm(`Revoke every authorization of ${agent.name}?\n\nAll its OAuth tokens stop working; it has to be authorized again.`)) return;
+  if (!window.confirm(loreText("Revoke every authorization of {0}?\n\nAll its OAuth tokens stop working; it has to be authorized again.", agent.name))) return;
   try {
     const response = await api(`/admin/api/agents/${encodeURIComponent(agent.name)}/revoke`, { method: "POST" });
     if (!response.ok) throw new Error("failed");
-    agentsStatus(`The authorization of ${agent.name} is revoked.`, "ok");
+    agentsStatus(loreText("The authorization of {0} is revoked.", agent.name), "ok");
     await loadAgentsPanel();
   } catch (_) {
-    agentsStatus("The authorization could not be revoked.", "bad");
+    agentsStatus(loreText("The authorization could not be revoked."), "bad");
   }
 }
 
 async function deleteAgent(agent) {
-  if (!window.confirm(`Delete the authorization of ${agent.name} entirely?\n\nIts tokens and its entry in this list go; what it wrote stays. The name becomes free again.`)) return;
+  if (!window.confirm(loreText("Delete the authorization of {0} entirely?\n\nIts tokens and its entry in this list go; what it wrote stays. The name becomes free again.", agent.name))) return;
   try {
     const response = await api("/admin/api/agents/" + encodeURIComponent(agent.name), { method: "DELETE" });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      agentsStatus(result.error || "The authorization could not be deleted.", "bad");
+      agentsStatus(loreText(result.error) || loreText("The authorization could not be deleted."), "bad");
       return;
     }
-    agentsStatus(`The authorization of ${agent.name} is deleted.`, "ok");
+    agentsStatus(loreText("The authorization of {0} is deleted.", agent.name), "ok");
     await loadAgentsPanel();
   } catch (_) {
-    agentsStatus("The authorization could not be deleted.", "bad");
+    agentsStatus(loreText("The authorization could not be deleted."), "bad");
   }
 }
 
@@ -7005,14 +7081,14 @@ graph.onHover = (node, x, y) => {
   if (!node || state.decorative) { tip.hidden = true; return; }
   tip.replaceChildren();
   if (node.kind === "hub") {
-    tip.append(el("div", "", node.label), el("div", "sub", `${node.members} memories`));
+    tip.append(el("div", "", node.label), el("div", "sub", loreText("{0} memories", node.members)));
   } else if (node.kind === "agent") {
     const agent = state.agents.find((a) => a.name === node.name);
     const last = state.lastAction.get(node.name);
     const tool = last ? (TOOLS[last.tool] || { verb: last.tool }).verb : null;
     tip.append(el("div", "", node.label === node.name ? node.name : `${node.label} (${node.name})`),
-      el("div", "sub", agent ? `${agent.entries} entries written · ${agent.requests} requests` : "agent"));
-    if (last) tip.append(el("div", "sub", `last: ${tool}${last.summary ? " · " + last.summary : ""}`));
+      el("div", "sub", agent ? loreText("{0} entries written · {1} requests", agent.entries, agent.requests) : loreText("agent")));
+    if (last) tip.append(el("div", "sub", loreText("last: {0}{1}", tool, last.summary ? " · " + activitySummary(last) : "")));
   } else {
     tip.append(el("div", "", node.data.title),
       el("div", "sub", `${KIND_LABEL[node.data.kind] || node.data.kind} · ${node.data.project}` +
@@ -7098,7 +7174,7 @@ async function openDetail(node) {
   graph.centerOn(node);
   $("tooltip").hidden = true;
   const box = $("detail-body");
-  box.replaceChildren(el("p", "muted", "Loading…"));
+  box.replaceChildren(el("p", "muted", loreText("Loading…")));
   $("detail").hidden = false;
   let entry;
   try {
@@ -7106,7 +7182,7 @@ async function openDetail(node) {
     if (!response.ok) throw new Error("gone");
     entry = await response.json();
   } catch (_) {
-    box.replaceChildren(el("p", "muted", "This entry could not be loaded. It may have been deleted."));
+    box.replaceChildren(el("p", "muted", loreText("This entry could not be loaded. It may have been deleted.")));
     return;
   }
   if (graph.selected !== node) return;
@@ -7116,9 +7192,9 @@ async function openDetail(node) {
   badge.style.color = node.color;
   box.append(badge, el("h3", "", entry.title));
   const meta = [`#${entry.id}`, entry.project, shortDate(entry.created_at)];
-  if (entry.agent) meta.push(`by ${displayName(entry.agent)}${entry.model ? " (" + entry.model + ")" : ""}`);
-  if (entry.updated_at) meta.push(`amended ${shortDate(entry.updated_at)}`);
-  if (entry.todo_task_id) meta.push("Board task #" + entry.todo_task_id);
+  if (entry.agent) meta.push(loreText("by {0}{1}", displayName(entry.agent), entry.model ? " (" + entry.model + ")" : ""));
+  if (entry.updated_at) meta.push(loreText("amended {0}", shortDate(entry.updated_at)));
+  if (entry.todo_task_id) meta.push(loreText("Board task #") + entry.todo_task_id);
   box.append(el("div", "meta", meta.join(" · ")), el("p", "body", entry.body));
 
   const chips = (title, text, className) => {
@@ -7132,15 +7208,15 @@ async function openDetail(node) {
     const where = el("div", "chips");
     if (entry.commit) {
       const label = entry.commit.slice(0, 10) + (entry.branch ? ` · ${entry.branch}` : "") +
-        (entry.dirty ? " · uncommitted changes" : "");
+        (entry.dirty ? loreText(" · uncommitted changes") : "");
       where.append(el("span", "chip file", label));
     }
     if (entry.repo) where.append(el("span", "chip file", entry.repo));
     if (entry.path) where.append(el("span", "chip file", entry.path));
-    box.append(el("h4", "", "Logged at"), where);
+    box.append(el("h4", "", loreText("Logged at")), where);
   }
-  chips("Tags", entry.tags, "chip");
-  chips("Files", entry.files, "chip file");
+  chips(loreText("Tags"), entry.tags, "chip");
+  chips(loreText("Files"), entry.files, "chip file");
 
   const related = (graph.neighbours.get(node.key) || []).slice().sort((a, b) => b.strength - a.strength);
   if (related.length) {
@@ -7153,7 +7229,7 @@ async function openDetail(node) {
       item.addEventListener("keydown", (event) => { if (event.key === "Enter") openDetail(other); });
       list.append(item);
     }
-    box.append(el("h4", "", "Related memories"), list);
+    box.append(el("h4", "", loreText("Related memories")), list);
   }
 }
 
@@ -7382,7 +7458,7 @@ syncTabs();
     }
   } catch (_) {
     // The session check itself failed: say so where the loader is.
-    bootFail("The server cannot be reached. Check the connection and try again.");
+    bootFail(loreText("The server cannot be reached. Check the connection and try again."));
   }
 })();
 
@@ -7453,14 +7529,14 @@ async function loadNotes() {
     data = await response.json();
   } catch (_) {
     if (request !== lists.notesRequest) return;
-    listStatus("notes-status", "The notes could not be loaded.", "bad");
+    listStatus("notes-status", loreText("The notes could not be loaded."), "bad");
     return;
   }
   if (request !== lists.notesRequest) return;
   listStatus("notes-status", "");
   const select = $("notes-project");
   select.replaceChildren();
-  const any = el("option", "", "All projects");
+  const any = el("option", "", loreText("All projects"));
   any.value = "";
   select.append(any);
   const known = data.projects.map((p) => p.project);
@@ -7476,13 +7552,13 @@ async function loadNotes() {
   const list = $("notes-list");
   list.replaceChildren();
   if (!lists.notesProject && !lists.notesQuery) {
-    $("notes-count").textContent = `${data.projects.length} project${data.projects.length === 1 ? "" : "s"} with notes`;
-    if (!data.projects.length) list.append(el("li", "none", "No notes yet."));
+    $("notes-count").textContent = loreText("{0} with notes", loreCount(data.projects.length, "project"));
+    if (!data.projects.length) list.append(el("li", "none", loreText("No notes yet.")));
     for (const project of data.projects) {
       const item = el("li", "board-item list-pick");
       const head = el("div", "board-item-head");
-      head.append(el("span", "board-title", project.project), el("span", "board-id", `${project.count} note${project.count === 1 ? "" : "s"}`));
-      item.append(head, el("div", "board-meta", `newest ${ago(project.newest)}`));
+      head.append(el("span", "board-title", project.project), el("span", "board-id", loreCount(project.count, "note")));
+      item.append(head, el("div", "board-meta", loreText("newest {0}", ago(project.newest))));
       item.tabIndex = 0;
       item.setAttribute("role", "button");
       const pick = () => { lists.notesProject = project.project; loadNotes(); };
@@ -7492,8 +7568,8 @@ async function loadNotes() {
     }
     return;
   }
-  $("notes-count").textContent = `${data.notes.length} note${data.notes.length === 1 ? "" : "s"}`;
-  if (!data.notes.length) list.append(el("li", "none", lists.notesQuery ? "No note matches." : "No notes in this project yet."));
+  $("notes-count").textContent = loreCount(data.notes.length, "note");
+  if (!data.notes.length) list.append(el("li", "none", lists.notesQuery ? loreText("No note matches.") : loreText("No notes in this project yet.")));
   for (const note of data.notes) list.append(noteItem(note));
 }
 
@@ -7501,21 +7577,21 @@ function noteItem(note) {
   const item = el("li", "board-item");
   const head = el("div", "board-item-head");
   head.append(el("span", "board-title", note.title), el("span", "board-id", "#" + note.id));
-  const meta = [note.project, note.agent ? `by ${displayName(note.agent)}` : "", ago(note.created_at)];
-  if (note.updated_at) meta.push(`changed ${ago(note.updated_at)}`);
+  const meta = [note.project, note.agent ? loreText("by {0}", displayName(note.agent)) : "", ago(note.created_at)];
+  if (note.updated_at) meta.push(loreText("changed {0}", ago(note.updated_at)));
   const body = el("p", "note-body clipped", note.body);
   const actions = el("div", "board-actions");
-  const more = el("button", "ghost small", "Show all");
+  const more = el("button", "ghost small", loreText("Show all"));
   more.type = "button";
   more.setAttribute("aria-expanded", "false");
   more.addEventListener("click", () => {
     const open = body.classList.toggle("clipped");
-    more.textContent = open ? "Show all" : "Show less";
+    more.textContent = open ? loreText("Show all") : loreText("Show less");
     more.setAttribute("aria-expanded", String(!open));
   });
   actions.append(more);
   if (can("write")) {
-    const edit = el("button", "ghost small", "Edit");
+    const edit = el("button", "ghost small", loreText("Edit"));
     edit.type = "button";
     edit.addEventListener("click", () => item.replaceWith(noteEditor(note)));
     actions.append(edit);
@@ -7535,14 +7611,14 @@ function noteEditor(note) {
   body.maxLength = 20000;
   body.value = note.body;
   const titleField = el("label", "board-field");
-  titleField.append(el("span", "", "Title"), title);
+  titleField.append(el("span", "", loreText("Title")), title);
   const bodyField = el("label", "board-field");
-  bodyField.append(el("span", "", "Note"), body);
+  bodyField.append(el("span", "", loreText("Note")), body);
   const actions = el("div", "board-actions");
-  const cancel = el("button", "ghost small", "Cancel");
+  const cancel = el("button", "ghost small", loreText("Cancel"));
   cancel.type = "button";
   cancel.addEventListener("click", () => loadNotes());
-  const save = el("button", "ghost small", "Save");
+  const save = el("button", "ghost small", loreText("Save"));
   save.type = "submit";
   actions.append(cancel, save);
   form.append(titleField, bodyField, actions);
@@ -7556,10 +7632,10 @@ function noteEditor(note) {
     }).catch(() => null);
     save.disabled = false;
     if (!response || !response.ok) {
-      listStatus("notes-status", (response && (await jsonOf(response)).error) || "The note could not be saved.", "bad");
+      listStatus("notes-status", (response && loreText((await jsonOf(response)).error)) || loreText("The note could not be saved."), "bad");
       return;
     }
-    listStatus("notes-status", `Saved #${note.id}.`, "ok");
+    listStatus("notes-status", loreText("Saved #{0}.", note.id), "ok");
     loadNotes();
   });
   return form;
@@ -7581,13 +7657,13 @@ $("note-form").addEventListener("submit", async (event) => {
     body: JSON.stringify({ project, title: $("note-title").value, body: $("note-body").value }),
   }).catch(() => null);
   if (!response || !response.ok) {
-    listStatus("notes-status", (response && (await jsonOf(response)).error) || "The note could not be added.", "bad");
+    listStatus("notes-status", (response && loreText((await jsonOf(response)).error)) || loreText("The note could not be added."), "bad");
     return;
   }
   $("note-title").value = "";
   $("note-body").value = "";
   lists.notesProject = project;
-  listStatus("notes-status", "Note added.", "ok");
+  listStatus("notes-status", loreText("Note added."), "ok");
   loadNotes();
 });
 
@@ -7610,13 +7686,13 @@ async function loadTodo() {
   const projects = [...new Set([data.general, ...data.projects])];
   const select = $("todo-project");
   select.replaceChildren();
-  const any = el("option", "", "Every project");
+  const any = el("option", "", loreText("Every project"));
   any.value = "";
   select.append(any);
   const options = $("todo-projects");
   options.replaceChildren();
   for (const project of projects) {
-    const option = el("option", "", project);
+    const option = el("option", "", project === data.general ? loreText("general") : project);
     option.value = project;
     select.append(option);
     const suggestion = el("option");
@@ -7632,8 +7708,8 @@ async function loadTodo() {
     lists.todoPage = 0;
     return loadTodo();
   }
-  $("todo-count").textContent = `${total} item${total === 1 ? "" : "s"}`;
-  if (!total) list.append(el("li", "none", lists.todoStatus === "done" ? "Nothing done yet." : "Nothing on the list."));
+  $("todo-count").textContent = loreCount(total, "item");
+  if (!total) list.append(el("li", "none", lists.todoStatus === "done" ? loreText("Nothing done yet.") : loreText("Nothing on the list.")));
   for (const task of data.tasks) list.append(todoTask(task, data.general));
   for (const entry of data.entries) list.append(todoEntry(entry));
   if (lists.todoPage || data.more) {
@@ -7646,8 +7722,8 @@ async function loadTodo() {
       node.addEventListener("click", () => { lists.todoPage = next; loadTodo(); });
       return node;
     };
-    pager.append(button("Previous", page - 1, !page), el("span", "small-text", "Page " + (page + 1)),
-      button("Next", page + 1, !data.more));
+    pager.append(button(loreText("Previous"), page - 1, !page), el("span", "small-text", loreText("Page ") + (page + 1)),
+      button(loreText("Next"), page + 1, !data.more));
     list.append(pager);
   }
 }
@@ -7655,18 +7731,18 @@ async function loadTodo() {
 function todoTask(task, general) {
   const item = el("li", "board-item " + task.status);
   const head = el("div", "board-item-head");
-  head.append(el("span", "pill " + task.status, task.status), el("span", "board-title", task.title),
-    el("span", "todo-label", task.project === general ? "general" : task.project), el("span", "board-id", "task #" + task.id));
-  const meta = [`added by ${displayName(task.created_by)}`];
-  if (task.status === "claimed" && task.claimed_by) meta.push(`claimed by ${displayName(task.claimed_by)} since ${ago(task.updated_at)}`);
-  if (task.assignee) meta.push(`for ${displayName(task.assignee)}`);
-  if (task.done_by) meta.push(`done by ${displayName(task.done_by)}`);
+  head.append(el("span", "pill " + task.status, loreText(task.status)), el("span", "board-title", task.title),
+    el("span", "todo-label", task.project === general ? loreText("general") : task.project), el("span", "board-id", loreText("task #") + task.id));
+  const meta = [loreText("added by {0}", displayName(task.created_by))];
+  if (task.status === "claimed" && task.claimed_by) meta.push(loreText("claimed by {0} since {1}", displayName(task.claimed_by), ago(task.updated_at)));
+  if (task.assignee) meta.push(loreText("for {0}", displayName(task.assignee)));
+  if (task.done_by) meta.push(loreText("done by {0}", displayName(task.done_by)));
   item.append(head, el("div", "board-meta", meta.join(" · ")));
   if (task.body) item.append(el("p", "note-body clipped", task.body));
   taskExtras(item, task, (lists.taskNotes || {})[task.id], () => loadTodo(), (text, tone) => listStatus("todo-status-line", text, tone));
   if (can("write") && (task.status === "open" || task.status === "claimed")) {
     const actions = el("div", "board-actions");
-    const done = el("button", "ghost small", "Mark done");
+    const done = el("button", "ghost small", loreText("Mark done"));
     done.type = "button";
     done.addEventListener("click", async () => {
       done.disabled = true;
@@ -7677,10 +7753,10 @@ function todoTask(task, general) {
       }).catch(() => null);
       if (!response || !response.ok) {
         done.disabled = false;
-        listStatus("todo-status-line", (response && (await jsonOf(response)).error) || "It could not be marked done.", "bad");
+        listStatus("todo-status-line", (response && loreText((await jsonOf(response)).error)) || loreText("It could not be marked done."), "bad");
         return;
       }
-      listStatus("todo-status-line", `Task #${task.id} is done.`, "ok");
+      listStatus("todo-status-line", loreText("Task #{0} is done.", task.id), "ok");
       loadTodo();
     });
     actions.append(done);
@@ -7692,24 +7768,24 @@ function todoTask(task, general) {
 function todoEntry(entry) {
   const item = el("li", "board-item");
   const head = el("div", "board-item-head");
-  head.append(el("span", "todo-label note-style", "note-style to-do"), el("span", "board-title", entry.title),
-    el("span", "todo-label", entry.project), el("span", "board-id", "entry #" + entry.id));
-  item.append(head, el("div", "board-meta", `${entry.agent ? `by ${displayName(entry.agent)} · ` : ""}${ago(entry.created_at)} · not on the board`));
+  head.append(el("span", "todo-label note-style", loreText("note-style to-do")), el("span", "board-title", entry.title),
+    el("span", "todo-label", entry.project), el("span", "board-id", loreText("entry #") + entry.id));
+  item.append(head, el("div", "board-meta", loreText("{0}{1} · not on the board", entry.agent ? loreText("by {0} · ", displayName(entry.agent)) : "", ago(entry.created_at))));
   if (entry.body) item.append(el("p", "note-body clipped", entry.body));
   if (can("write")) {
     const actions = el("div", "board-actions");
-    const move = el("button", "ghost small", "Move to board");
+    const move = el("button", "ghost small", loreText("Move to board"));
     move.type = "button";
     move.addEventListener("click", async () => {
       move.disabled = true;
       const response = await api(`/admin/api/todos/from-entry/${entry.id}`, { method: "POST" }).catch(() => null);
       if (!response || !response.ok) {
         move.disabled = false;
-        listStatus("todo-status-line", (response && (await jsonOf(response)).error) || "It could not be moved.", "bad");
+        listStatus("todo-status-line", (response && loreText((await jsonOf(response)).error)) || loreText("It could not be moved."), "bad");
         return;
       }
       const task = await jsonOf(response);
-      listStatus("todo-status-line", `Moved to the board as task #${task.id}.`, "ok");
+      listStatus("todo-status-line", loreText("Moved to the board as task #{0}.", task.id), "ok");
       loadTodo();
     });
     actions.append(move);
@@ -7729,13 +7805,13 @@ $("todo-form").addEventListener("submit", async (event) => {
     body: JSON.stringify({ project, title: $("todo-new-title").value, body: $("todo-new-body").value }),
   }).catch(() => null);
   if (!response || !response.ok) {
-    listStatus("todo-status-line", (response && (await jsonOf(response)).error) || "It could not be added.", "bad");
+    listStatus("todo-status-line", (response && loreText((await jsonOf(response)).error)) || loreText("It could not be added."), "bad");
     return;
   }
   $("todo-new-title").value = "";
   $("todo-new-body").value = "";
   lists.todoPage = 0;
-  listStatus("todo-status-line", "Added to the list.", "ok");
+  listStatus("todo-status-line", loreText("Added to the list."), "ok");
   loadTodo();
 });
 

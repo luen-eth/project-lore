@@ -828,3 +828,11 @@ body { background: var(--bg); }
   .metric .trend { width: 31%; }
   #memory-form .form-pair { grid-template-columns: 1fr; }
 }
+
+/* Language names stay in their own script, even on the sign-in page. */
+.language-choice {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  font-size: 13px; color: var(--muted); font-weight: 500;
+}
+.language-choice select { width: auto; min-width: 8em; padding: 6px 10px; font: inherit; color: var(--text); }
+#settings-menu .language-choice { padding: 6px 10px 10px; border-bottom: 1px solid var(--line); }

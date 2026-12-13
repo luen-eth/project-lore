@@ -62,7 +62,7 @@
 
   const ui = { data: null, log: [], logFilter: { connection: "", agent: "", outcome: "" }, adding: false, editing: null, tests: {}, dokploy: null, picked: {} };
 
-  const toggle = el("button", "ghost", "Databases");
+  const toggle = el("button", "ghost", loreText("Databases"));
   toggle.id = "databases-toggle";
   toggle.type = "button";
   toggle.setAttribute("aria-expanded", "false");
@@ -70,7 +70,7 @@
   const anchor = $("servers-toggle") || $("integrations-toggle");
   if (anchor && anchor.nextSibling) actions.insertBefore(toggle, anchor.nextSibling); else actions.append(toggle);
   const more = $("more-integrations");
-  const moreItem = el("button", "ghost", "Databases");
+  const moreItem = el("button", "ghost", loreText("Databases"));
   moreItem.type = "button";
   moreItem.setAttribute("role", "menuitem");
   if (more && more.parentNode) more.parentNode.insertBefore(moreItem, more.nextSibling);
@@ -79,7 +79,7 @@
   panel.id = "databases";
   panel.hidden = true;
   const head = el("div", "board-head");
-  head.append(el("h2", "", "Databases"));
+  head.append(el("h2", "", loreText("Databases")));
   const count = el("span", "muted small-text");
   head.append(count);
   const banner = el("p", "integrations-banner");
@@ -143,7 +143,7 @@
       const log = await api("/admin/api/databases/queries?" + query.toString());
       ui.log = log.ok ? (await log.json()).queries : [];
     } catch (error) {
-      if (String(error && error.message) !== "signed out") say("The databases could not be loaded.", "bad");
+      if (String(error && error.message) !== "signed out") say(loreText("The databases could not be loaded."), "bad");
       return;
     }
     render();
@@ -158,23 +158,23 @@
   function render() {
     const data = ui.data;
     if (!data) return;
-    count.textContent = `${data.connections.length} connection${data.connections.length === 1 ? "" : "s"}`;
+    count.textContent = loreCount(data.connections.length, "connection");
     banner.hidden = data.vault_enabled && data.enabled;
     banner.textContent = !data.vault_enabled
-      ? "Set LORE_VAULT_KEY on the server to store database passwords."
-      : "Operations are switched off (\"Agents may operate services\" in Integrations): agents cannot use databases.";
+      ? loreText("Set LORE_VAULT_KEY on the server to store database passwords.")
+      : loreText("Operations are switched off (\"Agents may operate services\" in Integrations): agents cannot use databases.");
     scroll.replaceChildren();
-    scroll.append(el("p", "muted small-text", "lore connects to these databases for agents, so no agent needs network access to them, a client program or a password. Every connection starts closed to every agent. Read access runs read-only, enforced by lore and by the database (a READ ONLY transaction; on PostgreSQL as the pg_read_all_data role); write access changes data and needs you to confirm it is you. Every query is recorded in full. Built-in agents' runs never reach databases."));
+    scroll.append(el("p", "muted small-text", loreText("lore connects to these databases for agents, so no agent needs network access to them, a client program or a password. Every connection starts closed to every agent. Read access runs read-only, enforced by lore and by the database (a READ ONLY transaction; on PostgreSQL as the pg_read_all_data role); write access changes data and needs you to confirm it is you. Every query is recorded in full. Built-in agents' runs never reach databases.")));
     if (mayManage() && data.vault_enabled) {
       const row = el("div", "board-actions");
-      if (!ui.adding) row.append(button("Add connection", "", () => { ui.adding = true; render(); }));
-      if (data.dokploy) row.append(button(ui.dokploy ? "Refresh Dokploy list" : "Import from Dokploy", "", loadDokploy));
+      if (!ui.adding) row.append(button(loreText("Add connection"), "", () => { ui.adding = true; render(); }));
+      if (data.dokploy) row.append(button(ui.dokploy ? loreText("Refresh Dokploy list") : loreText("Import from Dokploy"), "", loadDokploy));
       scroll.append(row);
       if (ui.adding) scroll.append(connectionForm(null));
       if (ui.dokploy) scroll.append(dokployBox());
     }
     const list = el("ul", "board-list");
-    if (!data.connections.length) list.append(el("li", "none", "No connection yet."));
+    if (!data.connections.length) list.append(el("li", "none", loreText("No connection yet.")));
     for (const connection of data.connections) list.append(card(connection));
     scroll.append(list);
     scroll.append(queryLog());
@@ -187,24 +187,24 @@
     if (connection.source === "dokploy") top.append(el("span", "pill server-unknown", "Dokploy"));
     item.append(top);
     item.append(el("p", "board-meta mono", connection.address + (connection.tls ? "  ·  TLS" : "") + (connection.tags ? "  ·  " + connection.tags.split(",").join(", ") : "")));
-    item.append(el("p", "board-meta", connection.has_password ? "Password stored (encrypted)" : "No password stored"));
+    item.append(el("p", "board-meta", connection.has_password ? loreText("Password stored (encrypted)") : loreText("No password stored")));
     if (connection.notes) item.append(el("p", "board-body", connection.notes));
-    const used = connection.last_used_at ? `Last used ${connection.last_used_at} by ${connection.last_used_by}` : "Never used by an agent";
-    const tested = connection.last_test_at ? ` · last test ${connection.last_test_at}: ${connection.last_test_outcome}` : "";
+    const used = connection.last_used_at ? loreText("Last used {0} by {1}", connection.last_used_at, connection.last_used_by) : loreText("Never used by an agent");
+    const tested = connection.last_test_at ? loreText(" · last test {0}: {1}", connection.last_test_at, connection.last_test_outcome) : "";
     item.append(el("p", "board-meta", used + tested));
     const test = ui.tests[connection.id];
     if (test) {
       const box = el("div", "server-notice");
-      box.append(el("p", "small-text" + (test.ok ? "" : " bad"), (test.ok ? "Connected: " : "Failed: ") + (test.message || "") + (test.duration_ms !== undefined ? ` (${(test.duration_ms / 1000).toFixed(2)} s)` : "")));
+      box.append(el("p", "small-text" + (test.ok ? "" : " bad"), (test.ok ? loreText("Connected: ") : loreText("Failed: ")) + (test.message || "") + (test.duration_ms !== undefined ? ` (${(test.duration_ms / 1000).toFixed(2)} s)` : "")));
       item.append(box);
     }
     item.append(accessBox(connection));
     if (ui.editing === connection.id) item.append(connectionForm(connection));
     if (mayManage()) {
       const row = el("div", "board-actions");
-      row.append(button("Test connection", "", () => runTest(connection)));
-      row.append(button("Edit", "", () => { ui.editing = connection.id; render(); }));
-      row.append(button("Delete", "danger", () => remove(connection)));
+      row.append(button(loreText("Test connection"), "", () => runTest(connection)));
+      row.append(button(loreText("Edit"), "", () => { ui.editing = connection.id; render(); }));
+      row.append(button(loreText("Delete"), "danger", () => remove(connection)));
       item.append(row);
     }
     return item;
@@ -212,20 +212,20 @@
 
   function accessBox(connection) {
     const box = el("div", "server-access");
-    box.append(el("h4", "", "Agents"));
-    box.append(el("p", "muted small-text", "Off, read or write, per agent. `shared` binds every client of the shared token, whatever name its session gives; a terminal acts as its built-in agent and its \"Services in the terminal\" cap applies too."));
+    box.append(el("h4", "", loreText("Agents")));
+    box.append(el("p", "muted small-text", loreText("Off, read or write, per agent. `shared` binds every client of the shared token, whatever name its session gives; a terminal acts as its built-in agent and its \"Services in the terminal\" cap applies too.")));
     const grid = el("div", "perm-box");
     for (const agent of ui.data.agents) {
       const level = connection.access[agent] || "off";
       const row = el("label", "server-agent");
-      const choice = select([["off", "off"], ["read", "read"], ["write", "write"]], level);
+      const choice = select([["off", loreText("Off")], ["read", loreText("Read")], ["write", loreText("Write")]], level);
       choice.disabled = !mayManage();
       choice.addEventListener("change", async () => {
         const want = choice.value;
-        if (want === "write" && !window.confirm(`Give ${agent} write access to ${connection.name}? It can then change and delete data there.`)) { choice.value = level; return; }
+        if (want === "write" && !window.confirm(loreText("Give {0} write access to {1}? It can then change and delete data there.", agent, connection.name))) { choice.value = level; return; }
         const { response, body } = await send(`/admin/api/databases/${connection.id}/access`, { agent, level: want }, "PUT");
         if (response.ok) { connection.access[agent] = want; say(`${connection.name}: ${agent} → ${want}`, "ok"); }
-        else { choice.value = level; say(body.error || `Changing the access failed (${response.status}).`, "bad"); }
+        else { choice.value = level; say(loreText(body.error) || loreText("Changing the access failed ({0}).", response.status), "bad"); }
       });
       row.append(el("span", "", agent), choice);
       grid.append(row);
@@ -237,46 +237,46 @@
   function connectionForm(connection) {
     const form = el("form", "board-form");
     form.autocomplete = "off";
-    form.append(el("h4", "", connection ? `Edit ${connection.name}` : "Add a connection"));
+    form.append(el("h4", "", connection ? loreText("Edit {0}", connection.name) : loreText("Add a connection")));
     const kinds = (ui.data.kinds || []).map((k) => [k.kind, k.kind]);
     const kind = select(kinds, connection ? connection.kind : "postgres");
     const defaultPort = () => { const k = (ui.data.kinds || []).find((x) => x.kind === kind.value); return k ? k.port : ""; };
     const name = input("text", "shop-db", connection && connection.name);
-    const host = input("text", "shop-db-x1y2 or 10.0.1.5", connection && connection.host);
+    const host = input("text", loreText("{0} or {1}", "shop-db-x1y2", "192.0.2.5"), connection && connection.host);
     const port = input("number", String(defaultPort()), connection ? connection.port : "");
     port.min = "1"; port.max = "65535";
     kind.addEventListener("change", () => { port.placeholder = String(defaultPort()); });
     const user = input("text", "user", connection && connection.username);
-    const pass = input("password", connection && connection.has_password ? "Leave empty to keep the stored password" : "Password");
+    const pass = input("password", connection && connection.has_password ? loreText("Leave empty to keep the stored password") : loreText("Password"));
     pass.autocomplete = "new-password";
     const clear = input("checkbox");
     const clearRow = el("label", "server-agent");
-    clearRow.append(clear, el("span", "", "Remove the stored password"));
-    const database = input("text", "database (Redis: number)", connection && connection.database);
+    clearRow.append(clear, el("span", "", loreText("Remove the stored password")));
+    const database = input("text", loreText("database (Redis: number)"), connection && connection.database);
     const authDb = input("text", "admin", connection && connection.auth_database);
     const tls = input("checkbox");
     tls.checked = !!(connection && connection.tls);
     const tlsRow = el("label", "server-agent");
-    tlsRow.append(tls, el("span", "", "TLS (certificate verified; PostgreSQL, MongoDB, Redis)"));
+    tlsRow.append(tls, el("span", "", loreText("TLS (certificate verified; PostgreSQL, MongoDB, Redis)")));
     const tags = input("text", "prod, shop", connection && connection.tags);
     const notes = document.createElement("textarea");
     notes.rows = 2;
     notes.value = connection ? connection.notes : "";
     const row1 = el("div", "board-form-row");
-    row1.append(field("Name (what agents use)", name), field("Kind", kind));
+    row1.append(field(loreText("Name (what agents use)"), name), field(loreText("Kind"), kind));
     const row2 = el("div", "board-form-row");
-    row2.append(field("Host", host), field("Port", port));
+    row2.append(field(loreText("Host"), host), field(loreText("Port"), port));
     const row3 = el("div", "board-form-row");
-    row3.append(field("User", user), field("Password (sent once, stored encrypted)", pass));
+    row3.append(field(loreText("User"), user), field(loreText("Password (sent once, stored encrypted)"), pass));
     const row4 = el("div", "board-form-row");
-    row4.append(field("Database", database), field("Auth database (MongoDB)", authDb));
+    row4.append(field(loreText("Database"), database), field(loreText("Auth database (MongoDB)"), authDb));
     form.append(row1, row2, row3);
     if (connection && connection.has_password) form.append(clearRow);
-    form.append(row4, tlsRow, field("Tags", tags), field("Notes (agents see them)", notes));
+    form.append(row4, tlsRow, field(loreText("Tags"), tags), field(loreText("Notes (agents see them)"), notes));
     const row = el("div", "board-actions");
-    const save = el("button", "ghost small", connection ? "Save" : "Add connection");
+    const save = el("button", "ghost small", connection ? loreText("Save") : loreText("Add connection"));
     save.type = "submit";
-    row.append(save, button("Cancel", "", () => { pass.value = ""; ui.adding = false; ui.editing = null; render(); }));
+    row.append(save, button(loreText("Cancel"), "", () => { pass.value = ""; ui.adding = false; ui.editing = null; render(); }));
     form.append(row);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -293,35 +293,35 @@
         save.disabled = false;
       }
       const { response, body } = answer;
-      if (!response.ok) { say(body.error || `Saving failed (${response.status}).`, "bad"); return; }
+      if (!response.ok) { say(loreText(body.error) || loreText("Saving failed ({0}).", response.status), "bad"); return; }
       ui.adding = false; ui.editing = null;
-      say(connection ? "Saved." : `Added ${body.connection.name}. Test it, then give agents access.`, "ok");
+      say(connection ? loreText("Saved.") : loreText("Added {0}. Test it, then give agents access.", body.connection.name), "ok");
       load();
     });
     return form;
   }
 
   async function runTest(connection) {
-    say(`Testing ${connection.name}…`);
+    say(loreText("Testing {0}…", connection.name));
     const { response, body } = await send(`/admin/api/databases/${connection.id}/test`, undefined, "POST");
-    ui.tests[connection.id] = response.ok ? body : { ok: false, message: body.error || `The test failed (${response.status}).` };
+    ui.tests[connection.id] = response.ok ? body : { ok: false, message: loreText(body.error) || loreText("The test failed ({0}).", response.status) };
     say("");
     load();
   }
 
   async function remove(connection) {
-    const typed = window.prompt(`Delete ${connection.name}? Its grants and its stored password go; the query log stays.\n\nType the connection's name to delete it:`);
+    const typed = window.prompt(loreText("Delete {0}? Its grants and its stored password go; the query log stays.\n\nType the connection's name to delete it:", connection.name));
     if (typed === null) return;
     const { response, body } = await send(`/admin/api/databases/${connection.id}`, { confirm_name: typed }, "DELETE");
-    if (response.ok) { say(`Deleted ${connection.name}.`, "ok"); load(); }
-    else say(body.error || `Deleting failed (${response.status}).`, "bad");
+    if (response.ok) { say(loreText("Deleted {0}.", connection.name), "ok"); load(); }
+    else say(loreText(body.error) || loreText("Deleting failed ({0}).", response.status), "bad");
   }
 
   async function loadDokploy() {
-    say("Reading Dokploy's databases…");
+    say(loreText("Reading Dokploy's databases…"));
     const response = await api("/admin/api/databases/dokploy");
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) { say(body.error || `Dokploy could not be read (${response.status}).`, "bad"); return; }
+    if (!response.ok) { say(loreText(body.error) || loreText("Dokploy could not be read ({0}).", response.status), "bad"); return; }
     ui.dokploy = body.candidates || [];
     ui.picked = {};
     say("");
@@ -330,50 +330,50 @@
 
   function dokployBox() {
     const box = el("section", "server-notice");
-    box.append(el("h4", "", "Import from Dokploy"));
-    box.append(el("p", "muted small-text", "lore reads each database's user and password from Dokploy and stores them encrypted. It connects by the internal name (appName on dokploy-network) when that resolves from lore's container, otherwise through the published external port. Imported connections start closed to every agent."));
-    if (!ui.dokploy.length) { box.append(el("p", "small-text", "Dokploy lists no database service.")); }
+    box.append(el("h4", "", loreText("Import from Dokploy")));
+    box.append(el("p", "muted small-text", loreText("lore reads each database's user and password from Dokploy and stores them encrypted. It connects by the internal name (appName on dokploy-network) when that resolves from lore's container, otherwise through the published external port. Imported connections start closed to every agent.")));
+    if (!ui.dokploy.length) { box.append(el("p", "small-text", loreText("Dokploy lists no database service."))); }
     const list = el("ul", "ops-log");
     for (const c of ui.dokploy) {
       const item = el("li", "server-agent");
       const check = input("checkbox");
       check.checked = !!ui.picked[c.id];
       check.addEventListener("change", () => { ui.picked[c.id] = check.checked ? c : undefined; });
-      const reach = c.internal_resolves ? `internal ${c.app_name}` : c.external_port ? `external port ${c.external_port}` : "not reachable (no name, no port)";
-      const label = `${c.project}${c.environment ? " / " + c.environment : ""} · ${c.dokploy_kind} · ${c.name || c.app_name} · ${reach}${c.imported_as ? " · imported" : ""}`;
+      const reach = c.internal_resolves ? loreText("internal {0}", c.app_name) : c.external_port ? loreText("external port {0}", c.external_port) : loreText("not reachable (no name, no port)");
+      const label = `${c.project}${c.environment ? " / " + c.environment : ""} · ${c.dokploy_kind} · ${c.name || c.app_name} · ${reach}${c.imported_as ? loreText(" · imported") : ""}`;
       item.append(check, el("span", "", label));
       list.append(item);
     }
     box.append(list);
     const row = el("div", "board-actions");
-    row.append(button("Import chosen", "", async () => {
+    row.append(button(loreText("Import chosen"), "", async () => {
       const items = Object.values(ui.picked).filter(Boolean).map((c) => ({ dokploy_kind: c.dokploy_kind, id: c.id }));
-      if (!items.length) { say("Choose at least one database.", "bad"); return; }
-      say("Importing…");
+      if (!items.length) { say(loreText("Choose at least one database."), "bad"); return; }
+      say(loreText("Importing…"));
       const { response, body } = await send("/admin/api/databases/dokploy/import", { items }, "POST");
-      if (!response.ok) { say(body.error || `The import failed (${response.status}).`, "bad"); return; }
+      if (!response.ok) { say(loreText(body.error) || loreText("The import failed ({0}).", response.status), "bad"); return; }
       const failed = (body.results || []).filter((r) => !r.ok);
-      say(failed.length ? `Imported ${(body.results || []).length - failed.length}; failed: ` + failed.map((r) => r.error).join("; ") : `Imported ${(body.results || []).length}.`, failed.length ? "bad" : "ok");
+      say(failed.length ? loreText("Imported {0}; failed: ", (body.results || []).length - failed.length) + failed.map((r) => r.error).join("; ") : loreText("Imported {0}.", (body.results || []).length), failed.length ? "bad" : "ok");
       ui.dokploy = null;
       load();
     }));
-    row.append(button("Close", "", () => { ui.dokploy = null; render(); }));
+    row.append(button(loreText("Close"), "", () => { ui.dokploy = null; render(); }));
     box.append(row);
     return box;
   }
 
   function queryLog() {
     const section = el("section", "server-log");
-    section.append(el("h4", "", "Query log"));
+    section.append(el("h4", "", loreText("Query log")));
     const filters = el("div", "board-filters");
     const connection = document.createElement("select");
     const agent = input("text", "agent", ui.logFilter.agent);
     const outcome = document.createElement("select");
-    const any = el("option", "", "All connections"); any.value = "";
+    const any = el("option", "", loreText("All connections")); any.value = "";
     connection.append(any);
     for (const c of ui.data.connections) { const o = el("option", "", c.name); o.value = c.name; connection.append(o); }
     connection.value = ui.logFilter.connection;
-    for (const value of ["", "running", "ok", "denied", "error", "timeout", "interrupted"]) { const o = el("option", "", value || "All outcomes"); o.value = value; outcome.append(o); }
+    for (const value of ["", "running", "ok", "denied", "error", "timeout", "interrupted"]) { const o = el("option", "", value ? loreText(value) : loreText("All outcomes")); o.value = value; outcome.append(o); }
     outcome.value = ui.logFilter.outcome;
     const apply = () => { ui.logFilter = { connection: connection.value, agent: agent.value.trim(), outcome: outcome.value }; load(); };
     connection.addEventListener("change", apply);
@@ -382,10 +382,10 @@
     filters.append(connection, agent, outcome);
     section.append(filters);
     const list = el("ul", "ops-log server-commands");
-    if (!ui.log.length) list.append(el("li", "none", "No query yet."));
+    if (!ui.log.length) list.append(el("li", "none", loreText("No query yet.")));
     for (const row of ui.log) {
       const item = el("li", "server-command " + row.outcome);
-      const line = el("button", "link server-command-line", `${row.created_at} · ${visible(row.agent)} · ${visible(row.connection_name)} · ${row.tool} · ${row.level} · ${row.outcome}${row.outcome === "ok" ? ` · ${row.row_count} rows${row.truncated ? " (cut)" : ""}` : ""} · ${row.duration_ms} ms`);
+      const line = el("button", "link server-command-line", loreText("{0} · {1} · {2} · {3} · {4} · {5}{6} · {7} ms", row.created_at, visible(row.agent), visible(row.connection_name), row.tool, loreText(row.level === "read" ? "Read" : "Write"), loreText(row.outcome), row.outcome === "ok" ? loreText(" · {0} rows{1}", row.row_count, row.truncated ? loreText(" (cut)") : "") : "", row.duration_ms));
       line.type = "button";
       const detail = el("pre", "server-output", visible(row.query) + (row.detail ? `\n\n${visible(row.detail)}` : ""));
       detail.hidden = true;

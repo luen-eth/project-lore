@@ -52,6 +52,7 @@ function fixture() {
     openSessions: 0, openTasks: 0, fileCount: 0,
   };
   const context = {
+    ...require("../assets/i18n.js"),
     state, EventSource: FakeSource, performance: { now: () => now },
     document: { hidden: false, addEventListener: (name, callback) => listeners.set(name, callback) },
     window: { dispatchEvent() {} }, CustomEvent: class {},

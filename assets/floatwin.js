@@ -80,7 +80,7 @@
         root.append(handle);
       }
       const grip = div("term-grip");
-      grip.title = "Drag to resize";
+      grip.title = loreText("Drag to resize");
       grip.addEventListener("pointerdown", (event) => this.startDrag(event, "se"));
       root.append(grip);
     }

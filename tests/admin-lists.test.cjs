@@ -28,6 +28,7 @@ function fixture() {
   const dom = {};
   const state = { seen: new Set(), feed: [], lastAction: new Map(), recentActions: new Map() };
   const context = vm.createContext({
+    ...require("../assets/i18n.js"),
     state, $: (id) => dom[id] ??= element(), el: element, URLSearchParams,
     noteItem: (item) => item.title, todoTask: (item) => item.title, todoEntry: (item) => item.title,
     TOOLS: {}, agentColor: () => "", avatarNode: element, displayName: (agent) => agent,

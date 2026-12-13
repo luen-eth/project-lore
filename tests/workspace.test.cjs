@@ -34,7 +34,8 @@ test("empty workspaces show no invented historical data", () => {
 // creating a canvas, loading WebGL or scheduling frames.
 const source = readFileSync(join(__dirname, "../assets/admin.js"), "utf8");
 const flat = source.slice(source.indexOf("class FlatGraph {"), source.indexOf("class Graph3D {"));
-const Graph = vm.runInNewContext(flat.slice(0, flat.indexOf("\n}\n") + 3) + "\nFlatGraph", {
+const zoom = source.slice(source.indexOf("const GRAPH_ZOOM_STEP"), source.indexOf("class FlatGraph {"));
+const Graph = vm.runInNewContext(zoom + flat.slice(0, flat.indexOf("\n}\n") + 3) + "\nFlatGraph", {
   REDUCED_MOTION: true, performance, cancelAnimationFrame() {},
 });
 
@@ -74,4 +75,45 @@ test("refresh preserves per-entry offsets and reduced motion centres immediately
   assert.equal(graph.toScreen(node).y, 225);
   graph.fit();
   assert.deepEqual(graph.toScreen(node), before);
+});
+
+test("zoom starts a step closer, then follows the account and mode across reloads", () => {
+  const storage = new Map();
+  function reload() {
+    return vm.runInNewContext(zoom + "\n({ loadGraphZoom, saveGraphZoom, graphZoom, GRAPH_ZOOM_STEP })", {
+      localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    });
+  }
+  const first = reload();
+  first.loadGraphZoom("one");
+  assert.equal(first.graphZoom.flat, 1.25);
+  assert.equal(first.graphZoom.space, first.GRAPH_ZOOM_STEP);
+  first.saveGraphZoom({ view: { k: 2.75 } });
+  first.saveGraphZoom({ fitDist: 600, camera: { dist: 200 } });
+  const next = reload();
+  next.loadGraphZoom("two");
+  assert.equal(next.graphZoom.flat, 1.25);
+  next.saveGraphZoom({ view: { k: 1 } });
+  next.loadGraphZoom("one");
+  assert.equal(next.graphZoom.flat, 2.75);
+  assert.equal(next.graphZoom.space, 3);
+  next.saveGraphZoom({ camera: {} }, true);
+  next.loadGraphZoom("two");
+  assert.equal(next.graphZoom.flat, 1);
+  next.loadGraphZoom("one");
+  assert.equal(next.graphZoom.space, 1);
+  assert.equal(next.graphZoom.flat, 2.75);
+});
+
+test("zoom ignores invalid storage and works in private mode", () => {
+  for (const value of ["NaN", "Infinity", "-5", "0", ""]) {
+    const prefs = vm.runInNewContext(zoom + "\nloadGraphZoom('test'); graphZoom", {
+      localStorage: { getItem: () => value },
+    });
+    assert.equal(prefs.flat, 1.25);
+    assert.equal(prefs.space, 1.25);
+  }
+  const scale = vm.runInNewContext(zoom +
+    "\nloadGraphZoom('test'); saveGraphZoom({ view: { k: 2 } }); graphZoom.flat");
+  assert.equal(scale, 2);
 });

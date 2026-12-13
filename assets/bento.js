@@ -82,11 +82,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     task: ["M5 5h14v14H5z", "M8.5 12l2.5 2.5 4.5-5"],
     link: ["M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1", "M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"],
   };
-  const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
-  const since = (iso) => {
-    const text = relative(secondsSince(iso));
-    return text === "now" || text === "never" ? text : text + " ago";
-  };
+  const since = (iso) => ago(iso);
   const store = {
     get(key) { try { return localStorage.getItem(key); } catch { return null; } },
     set(key, value) { try { localStorage.setItem(key, value); } catch { /* private mode */ } },
@@ -138,8 +134,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     if (!g) return;
     if (g.zoomBy) { g.zoomBy(factor, cx, cy); return; }
     if (g.camera) {
-      // At most one − step farther out than the default framing.
+      g.tween = null;
       g.camera.dist = Math.min(Math.max(g.camera.dist / factor, 40), g.fitDist ? g.fitDist * ZOOM_OUT_SLACK : 20000);
+      saveGraphZoom(g);
       g.touched = true;
       if (g.interact) g.interact(); else if (g.invalidate) g.invalidate();
       return;
@@ -151,6 +148,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       g.view.x = x - (x - g.view.x) * scale;
       g.view.y = y - (y - g.view.y) * scale;
       g.view.k = k;
+      saveGraphZoom(g);
       g.touched = true;
     }
   }
@@ -220,7 +218,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     for (const choice of document.querySelectorAll("#graph-mode-choice [data-mode]")) {
       choice.setAttribute("aria-checked", String(choice.dataset.mode === (galaxy ? "galaxy" : "engine")));
     }
-    $("graph-hint").textContent = galaxy ? "scroll to zoom · drag to move" : $("graph-hint").textContent;
+    $("graph-hint").textContent = galaxy ? loreText("scroll to zoom · drag to move") : $("graph-hint").textContent;
     if (remember) store.set(STYLE_KEY, galaxy ? "galaxy" : "engine");
     if ($("graph-cube")) syncDims();
   }
@@ -251,18 +249,19 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   const syncLabels = () => {
     const on = $("labels-toggle").getAttribute("aria-pressed") === "true";
     $("graph-labels").setAttribute("aria-pressed", String(on));
-    $("graph-labels").title = on ? "Hide labels" : "Show labels";
+    $("graph-labels").title = on ? loreText("Hide labels") : loreText("Show labels");
   };
   new MutationObserver(syncLabels).observe($("labels-toggle"), { attributes: true, attributeFilter: ["aria-pressed"] });
   syncLabels();
   $("graph-center").addEventListener("click", () => {
     closeDetail();
     if (state.filter) toggleFilter(state.filter.type, state.filter.value);
+    if (graph) saveGraphZoom(graph, true);
     fitGraph();
   });
   $("card-clusters").append($("clusters"));
-  $("graph-zoom-in").addEventListener("click", () => zoomEngine(1.25));
-  $("graph-zoom-out").addEventListener("click", () => zoomEngine(0.8));
+  $("graph-zoom-in").addEventListener("click", () => zoomEngine(GRAPH_ZOOM_STEP));
+  $("graph-zoom-out").addEventListener("click", () => zoomEngine(1 / GRAPH_ZOOM_STEP));
   useStyle(graphStyle(), false);
   syncDims();
 
@@ -311,7 +310,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       ai.error = "";
     } catch (error) {
       if (error.message === "signed out") return;
-      ai.error = `Usage limits could not be loaded (${error.message}).`;
+      ai.error = loreText("Usage limits could not be loaded ({0}).", error.message);
     }
     renderAiStatus();
     scheduleAiStatus();
@@ -333,23 +332,23 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
 
   function aiClock(unix, far) {
     const date = new Date(unix * 1000);
-    const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const time = date.toLocaleTimeString(loreLocale, { hour: "2-digit", minute: "2-digit" });
     if (!far) return time;
     const day = far > 6 * 86400
-      ? date.toLocaleDateString([], { month: "short", day: "numeric" })
-      : date.toLocaleDateString([], { weekday: "short" });
+      ? date.toLocaleDateString(loreLocale, { month: "short", day: "numeric" })
+      : date.toLocaleDateString(loreLocale, { weekday: "short" });
     return `${day} ${time}`;
   }
 
   function aiResets(at) {
     const left = at - Date.now() / 1000;
-    if (left <= 0) return "reset due";
-    return `resets in ${aiDuration(left)} (${aiClock(at, left >= 86400 ? left : 0)})`;
+    if (left <= 0) return loreText("reset due");
+    return loreText("resets in {0} ({1})", aiDuration(left), aiClock(at, left >= 86400 ? left : 0));
   }
 
   function aiAccount(limits) {
-    if (limits.account_kind === "api_key") return "API key";
-    if (limits.account_kind === "none") return "no account";
+    if (limits.account_kind === "api_key") return loreText("API key");
+    if (limits.account_kind === "none") return loreText("no account");
     if (!limits.plan) return "subscription";
     return `${limits.plan.charAt(0).toUpperCase()}${limits.plan.slice(1)}`;
   }
@@ -359,14 +358,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   function aiChip(limit, freshness) {
     const value = LoreUsage.windowValue(limit, freshness);
     if (value.state !== "available") {
-      const reason = value.state === "expired" ? "reset passed; awaiting a reading"
-        : value.state === "stale" ? "stale reading" : "data unavailable";
+      const reason = value.state === "expired" ? loreText("reset passed; awaiting a reading")
+        : value.state === "stale" ? loreText("stale reading") : loreText("data unavailable");
       return el("span", "muted small-text ai-note", `${limit.label}: ${reason}`);
     }
     const { used, remaining } = value;
     const shown = remaining > 0 && remaining < 1 ? "<1" : String(Math.round(remaining));
     const chip = el("span", "ai-chip " + (used >= 85 ? "high" : used >= 60 ? "mid" : "low"));
-    const bits = [`${limit.label}: ${shown}% remaining (${Math.round(used)}% used)`];
+    const bits = [loreText("{0}: {1}% remaining ({2}% used)", limit.label, shown, Math.round(used))];
     if (limit.status) bits.push(limit.status);
     if (limit.resets_at) bits.push(aiResets(limit.resets_at));
     chip.title = bits.join(" · ");
@@ -379,7 +378,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     const fill = el("span", "ai-chip-fill");
     fill.style.width = `${used}%`;
     bar.append(fill);
-    chip.append(el("span", "ai-chip-label", limit.label), bar, el("span", "ai-chip-pct", `${shown}% left`));
+    chip.append(el("span", "ai-chip-label", limit.label), bar, el("span", "ai-chip-pct", loreText("{0}% left", shown)));
     if (limit.resets_at) chip.append(el("small", "muted ai-reset", aiResets(limit.resets_at)));
     return chip;
   }
@@ -391,8 +390,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     const name = el("div", "ai-who-name");
     name.append(el("strong", "", agent.display_name || agent.name));
     const sub = agent.state === "offline" ? "offline"
-      : agent.state === "signed_out" ? "not signed in"
-      : agent.fetching && !limits ? "reading…"
+      : agent.state === "signed_out" ? loreText("not signed in")
+      : agent.fetching && !limits ? loreText("reading…")
       : limits ? aiAccount(limits) : "";
     if (sub) name.append(el("small", "muted", sub));
     who.append(avatarNode(agent.name, "", agent.avatar), name);
@@ -406,36 +405,36 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       return group;
     };
     if (agent.state === "ready" && limits) {
-      const subscription = category("Subscription");
+      const subscription = category(loreText("Subscription"));
       for (const limit of limits.windows || []) subscription.append(aiChip(limit, freshness));
-      if (!(limits.windows || []).length) subscription.append(el("span", "muted small-text", "data unavailable"));
+      if (!(limits.windows || []).length) subscription.append(el("span", "muted small-text", loreText("data unavailable")));
       if ((limits.extra || []).length) {
-        const balance = category("Balance / credits");
+        const balance = category(loreText("Balance / credits"));
         for (const extra of limits.extra) balance.append(el("span", "ai-extra-chip", `${extra.label}: ${extra.value}${freshness === "stale" ? " (stale)" : ""}`));
       }
-      const rates = category("API rates");
+      const rates = category(loreText("API rates"));
       for (const rate of limits.api_rate_limits || []) {
         const expired = Number.isFinite(rate.resets_at) && rate.resets_at <= Date.now() / 1000;
-        const count = expired ? "reset passed; awaiting a reading" : rate.remaining == null ? "remaining unavailable" : `${rate.remaining} remaining`;
+        const count = expired ? loreText("reset passed; awaiting a reading") : rate.remaining == null ? loreText("remaining unavailable") : loreText("{0} remaining", rate.remaining);
         rates.append(el("span", "ai-extra-chip", `${rate.label}: ${count}${rate.limit == null ? "" : ` / ${rate.limit}`}${freshness === "stale" ? " (stale)" : ""}`));
       }
-      if (!(limits.api_rate_limits || []).length) rates.append(el("span", "muted small-text", "data unavailable"));
+      if (!(limits.api_rate_limits || []).length) rates.append(el("span", "muted small-text", loreText("data unavailable")));
       const note = agent.error || limits.error || limits.note || "";
       if (note) chips.append(el("span", "muted small-text ai-note", note));
       if (limits.fetched_at) {
-        const ago = relative(Math.max(0, Math.round(Date.now() / 1000 - limits.fetched_at)));
-        const observed = `Read at ${new Date(limits.fetched_at * 1000).toLocaleString()} (${ago === "now" ? "just now" : ago + " ago"})${freshness === "stale" ? " · stale" : ""}`;
+        const elapsed = ago(new Date(limits.fetched_at * 1000).toISOString());
+        const observed = loreText("Read at {0} ({1}){2}", new Date(limits.fetched_at * 1000).toLocaleString(loreLocale), elapsed, freshness === "stale" ? loreText(" · stale") : "");
         row.title = observed;
         chips.append(el("small", "muted ai-observed", `${observed}${limits.source ? ` · ${limits.source}` : ""}`));
       }
     } else {
-      chips.append(el("span", "muted small-text ai-note", agent.error || (agent.fetching ? "Reading usage…" : "Usage data unavailable")));
+      chips.append(el("span", "muted small-text ai-note", agent.error || (agent.fetching ? loreText("Reading usage…") : loreText("Usage data unavailable"))));
     }
     if (agent.local_daily) {
       const daily = agent.local_daily;
-      const local = category("Lore tasks today");
-      local.append(el("span", "ai-extra-chip", `${daily.remaining} left · ${daily.used} / ${daily.limit} used`));
-      if (daily.resets_at) local.append(el("small", "muted", `${aiResets(daily.resets_at)} · UTC day`));
+      const local = category(loreText("Lore tasks today"));
+      local.append(el("span", "ai-extra-chip", loreText("{0} left · {1} / {2} used", daily.remaining, daily.used, daily.limit)));
+      if (daily.resets_at) local.append(el("small", "muted", loreText("{0} · UTC day", aiResets(daily.resets_at))));
     }
     row.append(chips);
     return row;
@@ -453,11 +452,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     strip.hidden = false;
     const head = el("div", "ai-strip-head");
     const reading = data.agents.some((agent) => agent.fetching);
-    head.append(el("span", "ai-strip-title", "Usage limits"), el("span", "muted small-text", reading ? "reading…" : "Each account shows its observation time"));
-    const refresh = el("button", "ghost ai-strip-refresh", "Refresh");
+    head.append(el("span", "ai-strip-title", loreText("Usage limits")), el("span", "muted small-text", reading ? loreText("reading…") : loreText("Each account shows its observation time")));
+    const refresh = el("button", "ghost ai-strip-refresh", loreText("Refresh"));
     refresh.type = "button";
     refresh.disabled = reading;
-    refresh.title = "Read the limits again (each agent at most every five minutes)";
+    refresh.title = loreText("Read the limits again (each agent at most every five minutes)");
     refresh.addEventListener("click", () => loadAiStatus(true));
     head.append(refresh);
     strip.append(head);
@@ -519,9 +518,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     }
     app.dataset.view = view;
     const label = document.querySelector(`#nav [data-view="${view}"] > span`);
-    $("page-title").textContent = label?.textContent || (view === "projects" ? t("Projects", "Projeler") : "Lore");
+    $("page-title").textContent = label?.textContent || (view === "projects" ? loreText("Projects") : "Lore");
     const full = view === "graph";
-    $("graph-full").title = full ? t("Back to overview", "Genel bakışa dön") : t("Expand graph", "Grafiği büyüt");
+    $("graph-full").title = full ? loreText("Back to overview") : loreText("Expand graph");
     $("graph-full").setAttribute("aria-label", $("graph-full").title);
     $("graph-full").setAttribute("aria-pressed", String(full));
   }
@@ -569,8 +568,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       if (popup.querySelector(":scope > .popup-close")) continue;
       const close = el("button", "popup-close");
       close.type = "button";
-      close.title = "Close";
-      close.setAttribute("aria-label", "Close");
+      close.title = loreText("Close");
+      close.setAttribute("aria-label", loreText("Close"));
       close.append(icon(["M6 6l12 12M18 6 6 18"], 18));
       close.addEventListener("click", closePopups);
       popup.prepend(close);
@@ -595,7 +594,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   // Projects left the top bar (Files and Vaults took its place); the
   // Settings menu keeps it, first among the sections.
   {
-    const projects = el("button", "ghost", "Projects");
+    const projects = el("button", "ghost", loreText("Projects"));
     projects.id = "projects-open";
     projects.type = "button";
     projects.setAttribute("role", "menuitem");
@@ -679,12 +678,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       image.src = `/admin/avatars/${encodeURIComponent(avatarOf(agent.name))}.svg`;
       image.alt = "";
       const last = state.lastAction.get(agent.name);
-      const did = last ? `${(TOOLS[last.tool] || { verb: last.tool }).verb}${last.project ? " · " + last.project : ""}` : "seen";
+      const did = last ? `${(TOOLS[last.tool] || { verb: last.tool }).verb}${last.project ? " · " + last.project : ""}` : loreText("seen");
       const text = el("span");
       text.append(el("strong", "", displayName(agent.name)), el("small", "", `${did} · ${relative(agent.seconds_since_seen)}`));
       const dot = el("span", "state-dot active");
       item.append(image, text, dot);
-      item.title = `Show ${agent.name}'s memories on the graph`;
+      item.title = loreText("Show {0}'s memories on the graph", agent.name);
       item.addEventListener("click", () => { closeMenus(); showDestination("graph"); toggleFilter("agent", agent.name); });
       box.append(item);
     }
@@ -700,7 +699,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       if (!terminals || !terminals.available()) {
         box.append(el("p", "menu-note", can("agents")
           ? "No built-in agents on this server."
-          : "Terminals need the agents permission."));
+          : loreText("Terminals need the agents permission.")));
         return;
       }
       const agents = terminals.agents();
@@ -720,7 +719,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
         const name = el("strong", "", agent.display_name || agent.name);
         if (agent.display_name && agent.display_name !== agent.name) name.append(el("span", "menu-tech", agent.name));
         text.append(name,
-          el("small", "", !agent.connected ? "not connected" : running ? "terminal running · resume" : agent.signed_in ? "signed in · open terminal" : "not signed in · open terminal"));
+          el("small", "", !agent.connected ? loreText("not connected") : running ? loreText("terminal running · resume") : agent.signed_in ? loreText("signed in · open terminal") : loreText("not signed in · open terminal")));
         item.append(image, text, icon(ICONS.terminal, 16));
         item.title = agent.name;
         item.addEventListener("click", () => { closeMenus(); terminals.open(agent.name); });
@@ -764,7 +763,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   searchPanel.hidden = true;
   {
     const head = el("div", "board-head");
-    head.append(el("h2", "", "Search model"));
+    head.append(el("h2", "", loreText("Search model")));
     searchPanel.append(head);
     const status = $("embedding-status");
     const note = status && status.previousElementSibling;
@@ -796,7 +795,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !searchPanel.hidden) closeSearchModel();
   });
-  const searchModel = el("button", "ghost", "Search model");
+  const searchModel = el("button", "ghost", loreText("Search model"));
   const searchModelButton = () => searchModel;
   searchModel.id = "search-model-open";
   searchModel.type = "button";
@@ -856,10 +855,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     const brain = state.brain;
     const list = $("memories-list");
     list.replaceChildren();
-    if (!brain) { list.append(el("li", "none", "Loading…")); return; }
+    if (!brain) { list.append(el("li", "none", loreText("Loading…"))); return; }
     const projectSelect = $("memories-project"), kindSelect = $("memories-kind");
-    fillSelect(projectSelect, [["", "All projects"], ...state.counts.map(([project, count]) => [project, `${project} (${count})`])]);
-    fillSelect(kindSelect, [["", "All kinds"], ...KINDS.map((kind) => [kind, KIND_LABEL[kind]])]);
+    fillSelect(projectSelect, [["", loreText("All projects")], ...state.counts.map(([project, count]) => [project, `${project} (${count})`])]);
+    fillSelect(kindSelect, [["", loreText("All kinds")], ...KINDS.map((kind) => [kind, KIND_LABEL[kind]])]);
     const query = state.query.trim().toLowerCase();
     const project = projectSelect.value, kind = kindSelect.value;
     const matches = brain.neurons.filter((neuron) => {
@@ -868,9 +867,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       if (!query) return true;
       return `${neuron.title} ${neuron.tags} ${neuron.project} ${neuron.kind} ${neuron.agent}`.toLowerCase().includes(query);
     }).sort((a, b) => (b.created_at || "").localeCompare(a.created_at || "") || b.id - a.id);
-    $("memories-count").textContent = `${plural(matches.length, "memory", "memories")}`
-      + (brain.total_entries > brain.neurons.length ? ` of the ${brain.neurons.length.toLocaleString()} newest in the graph` : "");
-    if (!matches.length) list.append(el("li", "none", query ? "No memory matches." : "No memories yet."));
+    $("memories-count").textContent = `${loreCount(matches.length, "memory")}`
+      + (brain.total_entries > brain.neurons.length ? loreText(" of the {0} newest in the graph", brain.neurons.length.toLocaleString(loreLocale)) : "");
+    if (!matches.length) list.append(el("li", "none", query ? loreText("No memory matches.") : loreText("No memories yet.")));
     for (const neuron of matches.slice(0, memories.shown)) {
       const item = el("li", "board-item memory-item");
       const head = el("div", "board-item-head");
@@ -887,7 +886,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       list.append(item);
     }
     if (matches.length > memories.shown) {
-      const more = el("button", "ghost small", `Show ${Math.min(120, matches.length - memories.shown)} more`);
+      const more = el("button", "ghost small", loreText("Show {0} more", Math.min(120, matches.length - memories.shown)));
       more.type = "button";
       more.addEventListener("click", () => { memories.shown += 120; renderMemories(); });
       const row = el("li", "none");
@@ -918,25 +917,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     return [...latest.values()].sort((a, b) => b.time - a.time).slice(0, 5);
   }
 
-  /* Workspace navigation and the memory composer. The language choice
-     applies to this overview. Existing management panels keep their own labels. */
-  let turkish = (store.get("lore.workspace.language") || navigator.language).startsWith("tr");
-  function t(en, tr) { return turkish ? tr : en; }
-
-  function localize() {
-    for (const label of app.querySelectorAll("[data-tr]")) {
-      if (!label.dataset.en) label.dataset.en = label.textContent;
-      label.textContent = t(label.dataset.en, label.dataset.tr);
-      if (label.parentElement.matches(".nav-pill, #new-memory, #settings-open")) {
-        label.parentElement.setAttribute("aria-label", label.textContent);
-      }
-    }
-    $("workspace-language").textContent = t("Paneli Türkçe göster", "Show dashboard in English");
-    $("search").placeholder = t("Search memories…", "Hafızada ara…");
-    $("search").setAttribute("aria-label", $("search").placeholder);
-    $("graph-flat").textContent = t("2D", "2B");
-    $("graph-cube").textContent = t("3D", "3B");
-    for (const id of ["rail", "bento", "composer"]) $(id).lang = t("en", "tr");
+  function refreshWorkspace() {
     updateProfile();
     liveStatus();
     syncNav();
@@ -947,21 +928,15 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     stampFeed();
     renderTrends();
   }
-  $("workspace-language").addEventListener("click", () => {
-    turkish = !turkish;
-    store.set("lore.workspace.language", t("en", "tr"));
-    localize();
-  });
-
   function updateProfile() {
     $("profile-letter").textContent = (state.username || "").slice(0, 1).toUpperCase();
-    $("profile-role").textContent = state.role === "admin" ? t("Administrator", "Yönetici")
-      : can("write") ? t("Contributor", "Katkıda bulunan") : t("Viewer", "İzleyici");
+    $("profile-role").textContent = state.role === "admin" ? loreText("Administrator")
+      : can("write") ? loreText("Contributor") : loreText("Viewer");
     $("new-memory").hidden = $("add-project").hidden = !can("write");
-    $("add-project").setAttribute("aria-label", t("Add project", "Proje ekle"));
+    $("add-project").setAttribute("aria-label", loreText("Add project"));
     $("add-project").title = $("add-project").getAttribute("aria-label");
-    $("graph-project").setAttribute("aria-label", t("Filter graph by project", "Grafiği projeye göre filtrele"));
-    $("rail").querySelector("summary").setAttribute("aria-label", t("More", "Diğer"));
+    $("graph-project").setAttribute("aria-label", loreText("Filter graph by project"));
+    $("rail").querySelector("summary").setAttribute("aria-label", loreText("More"));
     if (!can("write")) $("composer").close();
   }
 
@@ -1025,13 +1000,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     const form = $("memory-form");
     form.reset();
     $("memory-error").textContent = "";
-    $("composer-heading").textContent = newProject ? t("Add project", "Proje ekle") : t("New memory", "Yeni kayıt");
+    $("composer-heading").textContent = newProject ? loreText("Add project") : loreText("New memory");
     $("new-project-hint").hidden = !newProject;
     $("memory-projects").replaceChildren(...state.counts.map(([name]) => new Option(name, name)));
     const project = form.elements.project;
     project.value = !newProject && state.filter?.type === "project" ? state.filter.value : "";
-    const types = { update: "Güncelleme", decision: "Karar", note: "Not", bug: "Hata", todo: "Yapılacak" };
-    fillSelect(form.elements.kind, KINDS.map((key) => [key, t(KIND_LABEL[key], types[key])]));
+    fillSelect(form.elements.kind, KINDS.map((key) => [key, KIND_LABEL[key]]));
     form.elements.kind.value = "note";
     $("composer").showModal();
     (project.value ? form.elements.title : project).focus();
@@ -1053,7 +1027,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
         body: JSON.stringify(Object.fromEntries(new FormData(form))),
       });
       if (!response.ok) {
-        error.textContent = (await jsonOf(response)).error || t("Check the fields and try again.", "Alanları kontrol edip tekrar deneyin.");
+        error.textContent = loreText((await jsonOf(response)).error) || loreText("Check the fields and try again.");
         return;
       }
       $("composer").close();
@@ -1063,15 +1037,15 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
         $("bento").scrollTop = 0;
         const notice = $("memory-notice");
         notice.hidden = false;
-        notice.textContent = t("Memory saved.", "Kayıt oluşturuldu.");
+        notice.textContent = loreText("Memory saved.");
         clearTimeout(noticeTimer);
         noticeTimer = setTimeout(() => { notice.hidden = true; }, 3200);
         refresh(false).catch(() => {
-          if (!app.hidden) loadNotice(t("Saved. Refresh to see the new memory.", "Kaydedildi. Yeni kaydı görmek için yenileyin."));
+          if (!app.hidden) loadNotice(loreText("Saved. Refresh to see the new memory."));
         });
       }
     } catch {
-      error.textContent = t("Could not reach Lore. Check your connection.", "Lore’a ulaşılamadı. Bağlantınızı kontrol edin.");
+      error.textContent = loreText("Could not reach Lore. Check your connection.");
     } finally {
       submit.disabled = false;
     }
@@ -1083,14 +1057,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     if (!state.brain) return;
     const rows = workspaceHistory(state.brain, board.data?.tasks || []);
     const descriptions = {
-      memories: t("Memories logged", "Eklenen kayıtlar"),
-      links: t("Visible links by newer memory date", "Yeni kaydın tarihine göre görünür bağlantılar"),
-      online: t("Distinct authors in graph", "Grafikte kayıt ekleyen farklı yazarlar"),
-      tasks: t("Board tasks created", "Panoda açılan görevler"),
+      memories: loreText("Memories logged"),
+      links: loreText("Visible links by newer memory date"),
+      online: loreText("Distinct authors in graph"),
+      tasks: loreText("Board tasks created"),
     };
     for (const tile of document.querySelectorAll(".metric")) {
       const key = tile.dataset.metric;
-      tile.title = descriptions[key] + t(" per day, last 30 days", " · son 30 gün, günlük");
+      tile.title = descriptions[key] + loreText(" per day, last 30 days");
       const values = rows[key];
       const max = Math.max(1, ...values);
       const d = values.map((v, i) => (i ? "L" : "M") + (i * 110 / 29).toFixed(1) + " " + (36 - v * 33 / max).toFixed(1)).join("");
@@ -1125,7 +1099,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     if (!state.brain) return;
     list.replaceChildren();
     const rows = recentProjects();
-    if (!rows.length) list.append(el("li", "none", t("Nothing yet.", "Henüz proje yok.")));
+    if (!rows.length) list.append(el("li", "none", loreText("Nothing yet.")));
     for (const row of rows) {
       const item = el("li", isFilter("project", row.project) ? "active" : "");
       const dot = el("span", "dot");
@@ -1151,11 +1125,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     const brain = state.brain;
     if (!brain) return;
     const select = $("graph-project");
-    fillSelect(select, [["", t("All projects", "Tüm projeler")], ...state.counts.map(([name]) => [name, name])]);
+    fillSelect(select, [["", loreText("All projects")], ...state.counts.map(([name]) => [name, name])]);
     select.value = state.filter?.type === "project" ? state.filter.value : "";
-    $("graph-counts").textContent = `${brain.neurons.length.toLocaleString()} ${t("nodes", "düğüm")} · ${brain.synapses.length.toLocaleString()} ${t("links", "bağlantı")}`;
+    $("graph-counts").textContent = loreText("{0} nodes · {1} links", brain.neurons.length.toLocaleString(loreLocale), brain.synapses.length.toLocaleString(loreLocale));
     $("graph-counts").title = brain.total_entries > brain.neurons.length
-      ? `The graph shows the newest ${brain.neurons.length.toLocaleString()} of ${brain.total_entries.toLocaleString()} memories`
+      ? loreText("The graph shows the newest {0} of {1} memories", brain.neurons.length.toLocaleString(loreLocale), brain.total_entries.toLocaleString(loreLocale))
       : "";
     const list = $("clusters");
     list.replaceChildren();
@@ -1167,37 +1141,37 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       const dot = el("span", "dot");
       dot.style.setProperty("--dot", color);
       item.append(dot, el("span", "name", label), el("span", "pct", ((count / total) * 100).toFixed(1) + "%"));
-      item.title = `${label}: ${plural(count, "memory", "memories")} in the graph`;
+      item.title = loreText("{0}: {1} in the graph", label, loreCount(count, "memory"));
       if (project) clickable(item, () => focusProject(project));
       list.append(item);
     };
     for (const [project, count] of top) row(project, count, state.colors.get(project), project);
-    if (rest) row(`Other (${state.counts.length - top.length} projects)`, rest, "#4b5468", null);
-    if (!top.length) list.append(el("li", "none", "No memories yet."));
+    if (rest) row(loreText("Other ({0} projects)", state.counts.length - top.length), rest, "#4b5468", null);
+    if (!top.length) list.append(el("li", "none", loreText("No memories yet.")));
   }
 
   /* ---------- Agents card ---------- */
 
   function agentState(agent) {
-    for (const work of graph.working.values()) if (work.agent === agent.name) return ["working", "Working"];
+    for (const work of graph.working.values()) if (work.agent === agent.name) return ["working", loreText("Working")];
     const seen = agent.seconds_since_seen;
-    if (seen !== null && seen < 300) return ["active", "Active"];
+    if (seen !== null && seen < 300) return ["active", loreText("Active")];
     const terminals = window.loreTerminals;
     const builtin = terminals && terminals.available() ? terminals.agents().find((one) => one.name === agent.name) : null;
-    if (builtin && builtin.signed_in) return ["signed", "Signed in"];
-    if (state.sessions.some((session) => session.status === "open" && session.agent === agent.name)) return ["session", "Session open"];
-    if (seen === null) return ["never", "Never seen"];
-    return ["idle", "Idle"];
+    if (builtin && builtin.signed_in) return ["signed", loreText("Signed in")];
+    if (state.sessions.some((session) => session.status === "open" && session.agent === agent.name)) return ["session", loreText("Session open")];
+    if (seen === null) return ["never", loreText("Never seen")];
+    return ["idle", loreText("Idle")];
   }
 
   function agentLine(agent) {
     const last = state.lastAction.get(agent.name);
     if (last) {
       const tool = TOOLS[last.tool] || { verb: last.tool };
-      return `${tool.verb}${last.summary ? " · " + last.summary : ""}`;
+      return `${tool.verb}${last.summary ? " · " + activitySummary(last) : ""}`;
     }
-    if (agent.seconds_since_seen === null) return "never connected";
-    return agent.client || `last seen ${relative(agent.seconds_since_seen)} ago`;
+    if (agent.seconds_since_seen === null) return loreText("never connected");
+    return agent.client || loreText("last seen {0}", relative(agent.seconds_since_seen, true));
   }
 
   let agentMenu = null;
@@ -1215,9 +1189,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     };
     const terminals = window.loreTerminals;
     const builtin = terminals && terminals.available() ? terminals.agents().find((one) => one.name === agent.name && one.connected) : null;
-    if (builtin) add(terminals.running(builtin, "cli") ? "Resume terminal" : "Open terminal", () => terminals.open(agent.name));
-    add(isFilter("agent", agent.name) ? "Show every memory" : "Show its memories in the graph", () => toggleFilter("agent", agent.name));
-    if (can("agents")) add("Agent details", () => showDestination("agents"));
+    if (builtin) add(terminals.running(builtin, "cli") ? loreText("Resume terminal") : loreText("Open terminal"), () => terminals.open(agent.name));
+    add(isFilter("agent", agent.name) ? loreText("Show every memory") : loreText("Show its memories in the graph"), () => toggleFilter("agent", agent.name));
+    if (can("agents")) add(loreText("Agent details"), () => showDestination("agents"));
     document.body.append(menu);
     agentMenu = menu;
     const anchor = from.getBoundingClientRect(), box = menu.getBoundingClientRect();
@@ -1244,7 +1218,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     for (const entry of state.brain.neurons) {
       if (!projects.has(entry.agent)) projects.set(entry.agent, entry.project);
     }
-    if (!agents.length) list.append(el("li", "none", t("No agent has connected yet.", "Henüz bağlanan ajan yok.")));
+    if (!agents.length) list.append(el("li", "none", loreText("No agent has connected yet.")));
     for (const agent of ordered) {
       const [key, label] = agentState(agent);
       const item = el("li", "agent-row state-" + key);
@@ -1253,14 +1227,13 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       const name = el("strong", "", displayName(agent.name));
       name.title = agent.name;
       text.append(avatar, name);
-      const status = { active: "Aktif", idle: "Boşta", working: "Çalışıyor", session: "Oturum açık", signed: "Bağlı", never: "Bağlanmadı" };
-      const pill = el("span", "state-pill " + key, t(label, status[key]));
+      const pill = el("span", "state-pill " + key, label);
       const project = state.lastAction.get(agent.name)?.project || projects.get(agent.name);
-      const activity = el("span", "agent-line", state.lastAction.get(agent.name)?.summary || agentLine(agent));
+      const activity = el("span", "agent-line", activitySummary(state.lastAction.get(agent.name)) || agentLine(agent));
       activity.title = activity.textContent;
       const more = el("button", "ghost tool agent-more");
       more.type = "button";
-      more.setAttribute("aria-label", `Actions for ${displayName(agent.name)}`);
+      more.setAttribute("aria-label", loreText("Actions for {0}", displayName(agent.name)));
       more.setAttribute("aria-haspopup", "menu");
       more.append(icon(ICONS.more, 18));
       more.addEventListener("click", (event) => { event.stopPropagation(); openAgentMenu(agent, more); });
@@ -1278,8 +1251,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     const list = $("task-rows");
     list.replaceChildren();
     const tasks = [...data.tasks].sort((a, b) => b.id - a.id);
-    const labels = { open: t("To do", "Yapılacak"), claimed: t("In progress", "Sürüyor"), done: t("Done", "Bitti") };
-    if (!tasks.length) list.append(el("li", "none", t("No tasks yet.", "Henüz görev yok.")));
+    const labels = { open: loreText("To do"), claimed: loreText("In progress"), done: loreText("Done") };
+    if (!tasks.length) list.append(el("li", "none", loreText("No tasks yet.")));
     for (const task of tasks.slice(0, 8)) {
       const item = el("li", "task-row");
       const id = el("span", "task-number", "#" + task.id);
@@ -1297,17 +1270,17 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
           row.scrollIntoView({ block: "center" });
         }
       });
-      const status = el("button", "task-state " + task.status, labels[task.status] || task.status);
+      const status = el("button", "task-state " + task.status, labels[task.status] || loreText(task.status));
       status.type = "button";
       status.disabled = task.status === "done" || !writer;
       if (!status.disabled) {
-        status.title = t("Mark done", "Tamamlandı olarak işaretle") + " #" + task.id;
+        status.title = loreText("Mark done") + " #" + task.id;
         status.setAttribute("aria-label", status.title);
         status.addEventListener("click", () => markDone(task, status));
       }
       const owner = task.done_by || task.claimed_by || task.assignee;
       const avatar = owner ? avatarNode(owner, "small") : el("span", "unassigned", "—");
-      avatar.title = displayName(owner) || t("Unassigned", "Atanmamış");
+      avatar.title = displayName(owner) || loreText("Unassigned");
       item.append(id, title, projectCell(task.project), status, avatar);
       list.append(item);
     }
@@ -1327,7 +1300,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     toast.replaceChildren(el("span", "", text));
     toast.className = "board-toast " + (tone || "");
     if (undo) {
-      const button = el("button", "ghost small", "Undo");
+      const button = el("button", "ghost small", loreText("Undo"));
       button.type = "button";
       button.addEventListener("click", undo);
       toast.append(button);
@@ -1343,10 +1316,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       });
       if (response.ok) return null;
       const body = await response.json().catch(() => ({}));
-      return body.error || `the server answered ${response.status}`;
+      return loreText(body.error) || loreText("the server answered {0}", response.status);
     } catch (error) {
-      if (error && error.message === "signed out") return "your session ended; sign in again";
-      return "the server could not be reached";
+      if (error && error.message === "signed out") return loreText("your session ended; sign in again");
+      return loreText("the server could not be reached");
     }
   }
   async function markDone(task, check) {
@@ -1356,14 +1329,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     if (error) {
       check.disabled = false;
       check.classList.remove("done");
-      say(`#${task.id} could not be marked done: ${error}`, "bad");
+      say(loreText("#{0} could not be marked done: {1}", task.id, error), "bad");
       return;
     }
-    say(`#${task.id} marked done.`, "ok", async () => {
+    say(loreText("#{0} marked done.", task.id), "ok", async () => {
       toast.hidden = true;
       const again = await taskAction(task, "reopen");
-      if (again) say(`#${task.id} could not be reopened: ${again}`, "bad");
-      else say(`#${task.id} reopened.`, "ok");
+      if (again) say(loreText("#{0} could not be reopened: {1}", task.id, again), "bad");
+      else say(loreText("#{0} reopened.", task.id), "ok");
       loadBoard();
     });
     loadBoard();
@@ -1392,7 +1365,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     const waiting = waitingMessages().length;
     const bell = $("alerts");
     bell.classList.toggle("unread", waiting > 0);
-    bell.title = t("Board messages", "Pano mesajları") + (waiting ? ` (${waiting})` : "");
+    bell.title = loreText("Board messages") + (waiting ? ` (${waiting})` : "");
     bell.setAttribute("aria-label", bell.title);
   }
 
@@ -1423,18 +1396,18 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     for (const neuron of state.brain.neurons) if (neuron.kind === "note") rows.push({ kind: "note", at: neuron.created_at, neuron });
     rows.sort((a, b) => (b.at || "").localeCompare(a.at || ""));
     list.replaceChildren();
-    if (!rows.length) list.append(el("li", "none", "No files or notes yet."));
+    if (!rows.length) list.append(el("li", "none", loreText("No files or notes yet.")));
     for (const row of rows.slice(0, 5)) {
       const item = el("li");
       if (row.kind === "file") {
         const code = /\.(js|ts|rs|py|go|json|toml|ya?ml|sh|css|html)$/i.test(row.file.path);
         item.append(icon(code ? ICONS.code : ICONS.file, 18), el("span", "name", row.file.path),
-          el("span", "when", (row.file.version > 1 ? "Updated " : "Saved ") + since(row.at)));
+          el("span", "when", (row.file.version > 1 ? loreText("Updated ") : loreText("Saved ")) + since(row.at)));
         item.title = `${row.file.project}: ${row.file.description || row.file.path}`;
         clickable(item, () => { showDestination("files"); openFile(row.file.id); });
       } else {
-        item.append(icon(ICONS.note, 18), el("span", "name", row.neuron.title + " — notes"),
-          el("span", "when", "Noted " + since(row.at)));
+        item.append(icon(ICONS.note, 18), el("span", "name", row.neuron.title + loreText(" — notes")),
+          el("span", "when", loreText("Noted ") + since(row.at)));
         item.title = row.neuron.project;
         clickable(item, () => {
           const node = graph.byId.get("n:" + row.neuron.id);
@@ -1460,24 +1433,11 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
 
   /* ---------- Live activity: the clock time on each row ---------- */
 
-  const actions = {
-    log: "bir kayıt ekledi", amend: "bir kaydı güncelledi", forget: "bir kaydı sildi",
-    recall: "arama yaptı", get: "bir kayıt okudu", recent: "son kayıtları inceledi",
-    task_add: "bir görev açtı", task_update: "bir görevi güncelledi",
-    hello: "oturum açtı", bye: "oturumu kapattı", checkin: "durum bildirdi",
-    send: "mesaj gönderdi", handoff: "devir notu bıraktı", inbox: "gelen kutusuna baktı",
-    projects: "projeleri listeledi", file_save: "dosya kaydetti",
-  };
   function stampFeed() {
     for (const item of $("feed-list").children) {
       if (!item.dataset.at) continue;
-      const tool = item.querySelector(".tag.tool")?.textContent;
-      const verb = TOOLS[tool]?.verb || tool;
-      item.querySelector(".verb").textContent = t(verb, actions[tool] || verb);
       const clock = item.querySelector(".when");
-      const age = relative(secondsSince(item.dataset.at));
-      const tr = age === "now" ? "şimdi" : age.replace(/d$/, " gün").replace(/m$/, " dk").replace(/h$/, " sa") + " önce";
-      clock.textContent = t(since(item.dataset.at), tr);
+      clock.textContent = since(item.dataset.at);
       clock.title = shortDate(item.dataset.at);
     }
   }
@@ -1496,7 +1456,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
 
   function liveStatus() {
     const live = $("live");
-    const status = live.classList.contains("off") ? t("Reconnecting", "Yeniden bağlanıyor") : t("Live", "Bağlı");
+    const status = live.classList.contains("off") ? loreText("Reconnecting") : loreText("Live");
     live.title = status;
     live.setAttribute("aria-label", status);
   }
@@ -1555,5 +1515,5 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     }
   }).observe(app, { attributes: true, attributeFilter: ["hidden"] });
 
-  localize();
+  refreshWorkspace();
 })();
