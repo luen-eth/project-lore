@@ -29,6 +29,7 @@ mod modelkeys;
 mod security;
 mod security_updates;
 mod security_candidates;
+mod self_update;
 mod servers;
 mod stats;
 mod unlock;
@@ -307,6 +308,10 @@ const ROUTES: &[(&str, &str, Access)] = &[
         "/admin/api/agent-unlock/agents/{name}/lock",
         Access::Needs(Perm::Agents),
     ),
+    ("GET", "/admin/api/self-update", Access::SignedIn),
+    ("PUT", "/admin/api/self-update", Access::Everything),
+    ("POST", "/admin/api/self-update/check", Access::Everything),
+    ("POST", "/admin/api/self-update/apply", Access::Everything),
     ("GET", "/admin/api/projects/aliases", Access::SignedIn),
     ("PUT", "/admin/api/password", Access::SignedIn),
     ("DELETE", "/admin/api/password", Access::SignedIn),
@@ -542,6 +547,9 @@ const FRESH_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/admin/api/embeddings/model"),
     // Changing the external-agent security key or lock duration.
     ("PUT", "/admin/api/agent-unlock"),
+    // Self-updating Lore or changing auto-update policy.
+    ("PUT", "/admin/api/self-update"),
+    ("POST", "/admin/api/self-update/apply"),
 ];
 
 /// Whether a passkey relying-party id may be used on `host`: equal to it,
@@ -710,6 +718,8 @@ pub struct Admin {
     security_updates: Option<Arc<crate::security_updates::SecurityUpdates>>,
     /// Out-of-band security key unlock hub for external agents.
     unlock: Option<Arc<crate::unlock::UnlockHub>>,
+    /// GitHub Releases self-updater and version status.
+    self_updater: Option<Arc<crate::self_update::SelfUpdater>>,
 }
 
 /// How often lore checks that the page holding an open terminal is still
@@ -793,12 +803,19 @@ impl Admin {
             whatsapp: None,
             security_updates: None,
             unlock: None,
+            self_updater: None,
         }
     }
 
     /// Shares the out-of-band agent security key unlock hub.
     pub fn with_unlock(mut self, unlock: Arc<crate::unlock::UnlockHub>) -> Self {
         self.unlock = Some(unlock);
+        self
+    }
+
+    /// Shares the GitHub Releases self-updater with the admin routes.
+    pub fn with_self_updater(mut self, self_updater: Arc<crate::self_update::SelfUpdater>) -> Self {
+        self.self_updater = Some(self_updater);
         self
     }
 
@@ -1124,6 +1141,14 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
             "/admin/api/agent-unlock/agents/{name}/lock",
             post(unlock::lock_agent),
         )
+        .route(
+            "/admin/api/self-update",
+            get(self_update::get_status)
+                .put(self_update::update_config)
+                .layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
+        )
+        .route("/admin/api/self-update/check", post(self_update::check_now))
+        .route("/admin/api/self-update/apply", post(self_update::apply_now))
         .route(
             "/admin/api/agents/{name}",
             put(agents::update_agent)
@@ -1501,7 +1526,10 @@ async fn guard(State(admin): State<Arc<Admin>>, mut request: Request, next: Next
         return forbidden(&format!("this needs the {} permission", perm.id()));
     }
     if access == Access::Everything && !user.perms.is_all() {
-        if pattern.starts_with("/admin/gateway") || pattern.starts_with("/admin/api/security-update") {
+        if pattern.starts_with("/admin/gateway")
+            || pattern.starts_with("/admin/api/security-update")
+            || pattern.starts_with("/admin/api/self-update")
+        {
             return forbidden("this needs the Lore administrator's permissions");
         }
         return forbidden(

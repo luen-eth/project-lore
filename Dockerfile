@@ -9,6 +9,7 @@ ARG LORE_RELEASE_TAG
 FROM rust:1.100-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+COPY build.rs ./
 COPY src ./src
 COPY assets ./assets
 COPY scripts/security-update-helper.py scripts/security-rollout.py ./scripts/
@@ -99,6 +100,9 @@ RUN set -eu; \
     tar -xzOf "/tmp/$archive" lore-whatsapp > /lore-whatsapp; \
     test -s /lore && test -s /lore-whatsapp; \
     chmod 0755 /lore /lore-whatsapp; \
+    published_at=$(jq -r '.published_at // ""' /tmp/lore-release.json); \
+    jq -n --arg tag "$tag" --arg published_at "$published_at" --arg sha256 "$digest" \
+        '{tag: $tag, published_at: $published_at, sha256: $sha256}' > /lore-release.json; \
     rm "/tmp/$archive"
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
@@ -124,3 +128,4 @@ COPY --from=source-binaries /lore-whatsapp /usr/local/bin/lore-whatsapp
 FROM runtime AS release
 COPY --from=release-download /lore /usr/local/bin/lore
 COPY --from=release-download /lore-whatsapp /usr/local/bin/lore-whatsapp
+COPY --from=release-download /lore-release.json /usr/local/share/lore/release.json

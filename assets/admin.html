@@ -458,6 +458,17 @@
     <p class="muted small-text backup-note">The model that turns memories into vectors for search by meaning. Choosing another one embeds every memory and file again in the background; until that finishes, search keeps using the current model, then switches at once and unloads it.</p>
     <p id="embedding-status" class="small-text embedding-status" role="status"></p>
     <ul id="embedding-models" class="embedding-models"></ul>
+    <div id="self-update-box" class="self-update" hidden>
+      <h4>Lore updates</h4>
+      <p class="muted small-text backup-note">Checks GitHub Releases on startup and every hour, verifies the archive checksum, and switches automatically when enabled.</p>
+      <p id="self-update-current" class="small-text"></p>
+      <p id="self-update-status" class="small-text" role="status"></p>
+      <label class="rename-check"><input id="self-update-auto" type="checkbox"> <span>Automatically switch to newer GitHub Releases</span></label>
+      <div class="board-form-actions">
+        <button id="self-update-check" class="ghost small" type="button">Check for updates</button>
+        <button id="self-update-apply" class="ghost small" type="button" hidden>Update now</button>
+      </div>
+    </div>
     <input id="backup-file" type="file" accept="application/json,.json" hidden>
     <input id="full-file" type="file" accept=".sqlite,.db,application/vnd.sqlite3,application/x-sqlite3,application/octet-stream" hidden>
   </div>

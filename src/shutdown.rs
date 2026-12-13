@@ -8,7 +8,11 @@
 //! within [`GRACE`] and `main` can close the database cleanly and exit
 //! well before Docker's 10 seconds run out and it kills the container.
 
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use tokio::sync::watch;
 
@@ -125,4 +129,22 @@ pub fn until_stopping<S: futures_util::Stream>(
     stream: S,
 ) -> impl futures_util::Stream<Item = S::Item> {
     futures_util::StreamExt::take_until(stream, Box::pin(stopping()))
+}
+
+fn restart_slot() -> &'static Mutex<Option<PathBuf>> {
+    static RESTART: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    RESTART.get_or_init(|| Mutex::new(None))
+}
+
+/// Requests a graceful shutdown followed by replacing the process with `target`.
+pub fn request_restart(target: PathBuf) {
+    if let Ok(mut slot) = restart_slot().lock() {
+        *slot = Some(target);
+    }
+    begin();
+}
+
+/// Returns the pending self-update binary target if a restart was requested.
+pub fn restart_target() -> Option<PathBuf> {
+    restart_slot().lock().ok().and_then(|slot| slot.clone())
 }

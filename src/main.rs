@@ -26,6 +26,7 @@ mod runner;
 mod runscope;
 mod security_candidates;
 mod security_updates;
+mod self_update;
 mod server;
 mod service_secrets;
 mod servers;
@@ -68,6 +69,16 @@ use crate::{
 const MIN_ADMIN_PASSWORD_LEN: usize = 12;
 
 fn main() -> Result<()> {
+    let data_dir = PathBuf::from(env_or("LORE_DATA_DIR", "./data"));
+    match std::env::args().nth(1).as_deref() {
+        Some("--version" | "-V" | "version") => {
+            println!("{}", self_update::version_line(&data_dir));
+            return Ok(());
+        }
+        None => self_update::maybe_exec_staged(&data_dir),
+        Some(_) => {}
+    }
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -76,6 +87,11 @@ fn main() -> Result<()> {
     // Blocking work still going (a database call, a file being written)
     // gets a moment; nothing keeps the process up longer than that.
     runtime.shutdown_timeout(shutdown::RUNTIME);
+    if result.is_ok()
+        && let Some(target) = shutdown::restart_target()
+    {
+        return Err(self_update::exec_binary(&target));
+    }
     result
 }
 
@@ -626,6 +642,8 @@ async fn run() -> Result<()> {
     if let Err(error) = db.interrupt_security_candidate_analyses() {
         tracing::warn!(%error, "recovering update candidate analyses failed");
     }
+    let self_updater = self_update::SelfUpdater::new(data_dir.clone());
+    let admin = admin.map(|admin| admin.with_self_updater(self_updater.clone()));
     let (app, agents) = app_and_agents(auth, lore, vault, events, admin);
     shutdown::watch_signals();
     let internal = match runner_listener {
@@ -636,6 +654,8 @@ async fn run() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
+    self_update::mark_boot_healthy(&data_dir);
+    self_updater.start();
     tracing::info!(%bind, data = %data_dir.display(), "project-lore listening");
     // Leftover temporary files (spooled pushes, backups, restores) and old
     // safety copies go every ten minutes.

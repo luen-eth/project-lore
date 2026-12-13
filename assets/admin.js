@@ -131,7 +131,7 @@ const WRITES = new Set([
   "task_add", "task_update", "send", "handoff", "file_save", "file_delete",
   "cloudflare", "github", "github_org", "git_server", "dokploy", "mail_reply", "mail_send",
   "whatsapp_contacts", "whatsapp_send", "whatsapp_send_file", "whatsapp", "whatsapp_assistant", "git_push", "users",
-  "project_rename", "unlock",
+  "project_rename", "unlock", "self_update",
 ]);
 /* The permission ids the server knows; a signed-in user holds some of them. */
 const ALL_PERMISSIONS = ["write", "backup", "restore", "settings", "integrations", "agents", "users"];
@@ -3033,6 +3033,7 @@ function applySession(session) {
   // A full database brings its own users and tokens: restoring one is for
   // a user holding every permission, as the server enforces.
   $("full-restore-box").hidden = !ALL_PERMISSIONS.every(can);
+  $("self-update-box").hidden = !ALL_PERMISSIONS.every(can);
   // Every user changes their own password; the built-in ones need 12
   // characters, like their environment variables.
   state.minPassword = state.stored ? 10 : 12;
@@ -4037,6 +4038,7 @@ $("backup-toggle").addEventListener("click", () => {
   $("backup-toggle").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) {
     backupStatus("");
+    if (ALL_PERMISSIONS.every(can)) loadSelfUpdate();
     // The menus share a corner; only one is open at a time.
     $("profile").hidden = true;
     $("profile-toggle").setAttribute("aria-expanded", "false");
@@ -6090,6 +6092,117 @@ async function deleteCachedModel(model) {
   if (!response.ok) backupStatus(loreText(body.error) || loreText("Deleting failed (HTTP {0}).", response.status));
   loadEmbeddings();
 }
+
+function setSelfUpdateStatus(text, tone) {
+  const node = $("self-update-status");
+  if (!node) return;
+  node.textContent = text;
+  node.className = "small-text" + (tone ? " " + tone : "");
+}
+
+function renderSelfUpdate(data) {
+  const box = $("self-update-box");
+  if (!box || !data) return;
+  const current = $("self-update-current");
+  const cur = data.current || {};
+  const label = cur.tag || (cur.version ? "v" + cur.version : "–");
+  const ver = cur.version || "–";
+  const parts = [loreText("Running {0} ({1}).", ver, label)];
+  if (data.last_checked_at) {
+    parts.push(loreText("Last check: {0}.", shortDate(data.last_checked_at * 1000)));
+  } else {
+    parts.push(loreText("No release check run yet."));
+  }
+  current.textContent = parts.join(" ");
+
+  const auto = $("self-update-auto");
+  auto.checked = !!data.auto_update;
+  auto.disabled = !data.supported || !data.manage || !!data.restarting;
+
+  const checkBtn = $("self-update-check");
+  const applyBtn = $("self-update-apply");
+  checkBtn.disabled = !data.supported || !data.manage || !!data.checking || !!data.applying || !!data.restarting;
+  applyBtn.hidden = !(data.supported && data.manage && data.update_available && data.latest && !data.restarting);
+  applyBtn.disabled = !!data.applying || !!data.restarting;
+
+  if (data.restarting) {
+    setSelfUpdateStatus(loreText("Switching to the new release…"), "ok");
+  } else if (data.disabled_reason) {
+    setSelfUpdateStatus(data.disabled_reason, "muted");
+  } else if (data.last_error || data.error) {
+    setSelfUpdateStatus(data.last_error || data.error, "bad");
+  } else if (data.update_available && data.latest) {
+    const published = data.latest.published_at ? shortDate(data.latest.published_at) : data.latest.published_at || "";
+    setSelfUpdateStatus(loreText("Update available: {0} ({1}).", data.latest.tag, published || data.latest.archive_name), "ok");
+  } else if (data.last_checked_at) {
+    setSelfUpdateStatus(loreText("Up to date ({0}).", label), "ok");
+  } else {
+    setSelfUpdateStatus(
+      data.auto_update ? loreText("Automatic update is enabled.") : loreText("Automatic update is disabled."),
+      "muted",
+    );
+  }
+}
+
+async function loadSelfUpdate() {
+  if (!$("self-update-box") || $("self-update-box").hidden) return;
+  try {
+    const response = await api("/admin/api/self-update");
+    if (!response.ok) return;
+    renderSelfUpdate(await response.json());
+  } catch (_) {
+    setSelfUpdateStatus(loreText("Could not load update status."), "bad");
+  }
+}
+
+$("self-update-auto").addEventListener("change", async (event) => {
+  const auto_update = !!event.target.checked;
+  event.target.disabled = true;
+  try {
+    const { response, body } = await sendFresh("/admin/api/self-update", { auto_update }, "PUT");
+    if (!response.ok) {
+      event.target.checked = !auto_update;
+      setSelfUpdateStatus(loreText("Could not save auto-update setting ({0}).", loreText(body.error) || response.status), "bad");
+      return;
+    }
+    renderSelfUpdate(body);
+  } finally {
+    event.target.disabled = false;
+  }
+});
+
+$("self-update-check").addEventListener("click", async () => {
+  $("self-update-check").disabled = true;
+  setSelfUpdateStatus(loreText("Checking GitHub Releases…"), "muted");
+  try {
+    const response = await api("/admin/api/self-update/check", { method: "POST" });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      setSelfUpdateStatus(loreText("Update check failed ({0}).", body.error || response.status), "bad");
+      return;
+    }
+    renderSelfUpdate(body);
+  } catch (_) {
+    setSelfUpdateStatus(loreText("Update check failed ({0}).", loreText("unknown error")), "bad");
+  }
+});
+
+$("self-update-apply").addEventListener("click", async () => {
+  $("self-update-apply").disabled = true;
+  setSelfUpdateStatus(loreText("Downloading and verifying release…"), "muted");
+  try {
+    const { response, body } = await sendFresh("/admin/api/self-update/apply", {}, "POST");
+    if (!response.ok) {
+      setSelfUpdateStatus(loreText("Update failed ({0}).", body.error || response.status), "bad");
+      $("self-update-apply").disabled = false;
+      return;
+    }
+    renderSelfUpdate(body);
+  } catch (_) {
+    setSelfUpdateStatus(loreText("Update failed ({0}).", loreText("unknown error")), "bad");
+    $("self-update-apply").disabled = false;
+  }
+});
 
 /* A JSON request that may need a fresh sign-in: on 403 {reauth} the
    dialog asks the user to confirm, then the request is sent once more.
