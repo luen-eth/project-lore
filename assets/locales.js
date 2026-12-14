@@ -2132,5 +2132,11 @@ const LORE_MESSAGES = {
   "Could not save auto-update setting ({0}).": ["Otomatik güncelleme ayarı kaydedilemedi ({0}).", "Impossible d'enregistrer le paramètre ({0}).", "Не удалось сохранить настройку автообновления ({0})."],
   "Update failed ({0}).": ["Güncelleme başarısız oldu ({0}).", "La mise à jour a échoué ({0}).", "Ошибка обновления ({0})."],
   "Could not load update status.": ["Güncelleme durumu yüklenemedi.", "Impossible de charger l'état des mises à jour.", "Не удалось загрузить статус обновления."],
+  "Agent sections": ["Agent bölümleri", "Sections des Agents", "Разделы Agent"],
+  "Connected": ["Bağlı", "Connectés", "Подключенные"],
+  "Built-in": ["Yerleşik", "Intégrés", "Встроенные"],
+  "Security & keys": ["Güvenlik ve anahtarlar", "Sécurité et clés", "Безопасность и ключи"],
+  "Connected agents": ["Bağlı Agent'lar", "Agents connectés", "Подключенные Agent"],
+  "Terminals": ["Terminaller", "Terminaux", "Терминалы"],
 };
 if (typeof module !== "undefined") module.exports = LORE_MESSAGES;

@@ -322,6 +322,32 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     loadAiStatus(false);
   }).observe(agentsPanel, { attributes: true, attributeFilter: ["hidden"] });
 
+  if ($("model-api-keys") && $("agents-keys-slot")) {
+    $("agents-keys-slot").append($("model-api-keys"));
+  }
+  const setAgentsTab = (name) => {
+    agentsPanel.dataset.agentsTab = name;
+    for (const tab of agentsPanel.querySelectorAll(".agents-tabs [data-agents-tab]")) {
+      const active = tab.dataset.agentsTab === name;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+    }
+    const scroll = agentsPanel.querySelector(".board-scroll");
+    if (scroll) scroll.scrollTop = 0;
+  };
+  for (const tab of agentsPanel.querySelectorAll(".agents-tabs [data-agents-tab]")) {
+    tab.addEventListener("click", () => setAgentsTab(tab.dataset.agentsTab));
+  }
+  const keysMenuItem = $("agents-menu-manage")?.nextElementSibling;
+  if (keysMenuItem) {
+    keysMenuItem.addEventListener("click", () => {
+      if (agentsPanel.dataset.agentsTab === "connected" || agentsPanel.dataset.agentsTab === "builtin") {
+        setAgentsTab("security");
+      }
+      if ($("model-api-keys")) $("model-api-keys").scrollIntoView({ block: "nearest" });
+    });
+  }
+
   function aiDuration(seconds) {
     const s = Math.max(0, Math.round(seconds));
     const days = Math.floor(s / 86400), hours = Math.floor((s % 86400) / 3600), minutes = Math.floor((s % 3600) / 60);
@@ -483,9 +509,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   DESTINATIONS.todo = { shown: () => !$("todo").hidden, open: () => $("todo-toggle").click(), close: () => window.closeTodo() };
   TAB_OF.notes = "more";
   TAB_OF.todo = "more";
-  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", notes: "notes", todo: "todo", vaults: "vault", wallets: "wallets" };
+  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", notes: "notes", todo: "todo", vaults: "vault", wallets: "wallets", agents: "agents" };
   function openView(name) {
     closeMenus();
+    if (name === "agents" && !can("agents")) {
+      fillAgentsMenu();
+      openMenu("agents", $("nav-agents"));
+      return;
+    }
     if (name === "board") board.tab = "tasks";
     const destination = VIEW_DESTINATION[name] || "graph";
     if (destination !== "graph" && !DESTINATIONS[destination]) return;
@@ -498,6 +529,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   function currentView() {
     const shown = (name) => DESTINATIONS[name] && DESTINATIONS[name].shown();
     if (shown("gateway")) return "gateway";
+    if (shown("agents")) return "agents";
     if (shown("board")) return "board";
     if (shown("files")) return "files";
     if (shown("notes")) return "notes";
@@ -531,7 +563,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   $("graph-full").addEventListener("click", () => openView(currentView() === "graph" ? "overview" : "graph"));
   {
     const watch = new MutationObserver(syncNav);
-    for (const node of [$("side"), $("board"), $("files"), $("notes"), $("todo"), $("vault"), $("wallets"), $("gateway"), memoriesView].filter(Boolean)) {
+    for (const node of [$("side"), $("board"), $("files"), $("notes"), $("todo"), $("vault"), $("wallets"), $("agents-panel"), $("gateway"), memoriesView].filter(Boolean)) {
       watch.observe(node, { attributes: true, attributeFilter: ["hidden", "class"] });
     }
   }
@@ -553,8 +585,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   const scrim = el("div", "panel-scrim");
   scrim.hidden = true;
   app.append(scrim);
-  // Files and the file vault are pages, like Memories: no scrim, no ×.
-  for (const id of ["files", "notes", "todo", "vault", "wallets"]) if ($(id)) $(id).classList.add("as-page");
+  // Files, the file vault and Agents are pages, like Memories: no scrim, no ×.
+  for (const id of ["files", "notes", "todo", "vault", "wallets", "agents-panel"]) if ($(id)) $(id).classList.add("as-page");
   const POPUPS = "#app > .board:not(.as-page), #app > .profile, #app > .backup";
   function syncScrim() {
     const hide = isPhone() || ![...document.querySelectorAll(POPUPS)].some((node) => !node.hidden);
@@ -607,7 +639,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   /* ---------- Menus: Agents and Settings ---------- */
 
   const menus = {
-    agents: { button: $("nav-agents"), menu: $("agents-menu") },
+    agents: { button: $("agents-page-menu"), menu: $("agents-menu") },
     settings: { button: $("settings-open"), menu: $("settings-menu") },
   };
   function closeMenus(except) {
@@ -632,7 +664,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     const first = menu.querySelector("button:not([hidden]):not([disabled])");
     if (first) first.focus({ preventScroll: true });
   }
-  menus.agents.button.addEventListener("click", () => { fillAgentsMenu(); openMenu("agents"); });
+  if (menus.agents.button) {
+    menus.agents.button.addEventListener("click", () => { fillAgentsMenu(); openMenu("agents"); });
+  }
   menus.settings.button.addEventListener("click", () => openMenu("settings"));
   $("more-agents-menu").addEventListener("click", () => { closeMore(); fillAgentsMenu(); openMenu("agents", $("settings-open")); });
   $("more-settings").addEventListener("click", () => { closeMore(); openMenu("settings"); });
@@ -738,12 +772,17 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     if (chip && !chip.closest(".top-tools")) document.querySelector(".top-tools").prepend(chip);
     const toggle = $("browser-toggle");
     const entry = $("agents-menu-browser");
+    const pageBtn = $("agents-page-browser");
     if (!toggle) return;
     toggle.setAttribute("role", "menuitem");
-    entry.hidden = toggle.hidden;
+    const sync = () => {
+      entry.hidden = toggle.hidden;
+      if (pageBtn) pageBtn.hidden = toggle.hidden;
+    };
+    sync();
     if (!toggle.dataset.bentoWatched) {
       toggle.dataset.bentoWatched = "1";
-      new MutationObserver(() => { entry.hidden = toggle.hidden; }).observe(toggle, { attributes: true, attributeFilter: ["hidden"] });
+      new MutationObserver(sync).observe(toggle, { attributes: true, attributeFilter: ["hidden"] });
     }
   }
   $("agents-menu-browser").addEventListener("click", () => {
@@ -751,6 +790,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     if (typeof window.openAgentBrowser === "function") window.openAgentBrowser();
     else if ($("browser-toggle")) $("browser-toggle").click();
   });
+  if ($("agents-page-browser")) {
+    $("agents-page-browser").addEventListener("click", () => $("agents-menu-browser").click());
+  }
   window.addEventListener("load", adoptBrowser);
   new MutationObserver(() => { adoptBrowser(); placeSearchModel(); }).observe(menus.settings.menu, { childList: true });
 
