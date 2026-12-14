@@ -6,6 +6,7 @@ const { join } = require("node:path");
 
 const html = readFileSync(join(__dirname, "../assets/admin.html"), "utf8");
 const css = readFileSync(join(__dirname, "../assets/bento.css"), "utf8");
+const adminCss = readFileSync(join(__dirname, "../assets/admin.css"), "utf8");
 
 test("server and clusters cards sit above memory graph and live activity in #bento", () => {
   const start = html.indexOf('<main id="bento"');
@@ -41,4 +42,12 @@ test("server and clusters cards have fixed height and internal scrolling in bent
   assert.match(css, /#card-clusters \.clusters\s*\{[^}]*overflow-y:\s*auto;/s);
   assert.match(css, /#card-server \.srv\s*\{[^}]*height:\s*100%;[^}]*overflow-y:\s*auto;/s);
   assert.match(css, /#card-server:has\(>\s*#srv\[hidden\]\)/);
+});
+
+test("integration and board card headers prevent titles from collapsing vertically", () => {
+  assert.match(adminCss, /\.board-item-head\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(adminCss, /\.board-title\s*\{[^}]*flex:\s*1 1 140px;[^}]*overflow-wrap:\s*break-word;/s);
+  assert.match(adminCss, /\.board-id\s*\{[^}]*flex:\s*0 1 auto;[^}]*min-width:\s*0;/s);
+  assert.match(adminCss, /\.integration\s+\.board-item-head\s*\{[^}]*flex-direction:\s*column;/s);
+  assert.match(adminCss, /\.integration\s+\.board-title\s*\{[^}]*flex:\s*none;/s);
 });

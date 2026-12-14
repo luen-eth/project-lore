@@ -674,14 +674,14 @@ button:focus-visible, [tabindex]:focus-visible {
 .board-item.claimed { border-color: rgba(230, 193, 90, 0.22); }
 .board-item.done, .board-item.cancelled { opacity: 0.74; }
 .board-item.handoff { border-color: rgba(199, 155, 255, 0.2); }
-.board-item-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.board-item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
 .board-item-head .pill { margin-left: 0; flex: none; }
-.board-title { font-weight: 600; min-width: 0; flex: 1; }
+.board-title { font-weight: 600; min-width: 0; flex: 1 1 140px; overflow-wrap: break-word; }
 .agent-title .agent-tech, .builtin-card .agent-tech {
   display: block; font: 400 11px/1.3 var(--mono); color: var(--muted);
 }
 .board-item.cancelled .board-title { text-decoration: line-through; text-decoration-color: rgba(138, 148, 173, 0.7); }
-.board-id { font-family: var(--mono); font-size: 11px; color: var(--muted); flex: none; }
+.board-id { font-family: var(--mono); font-size: 11px; color: var(--muted); flex: 0 1 auto; min-width: 0; overflow-wrap: break-word; }
 .board-meta { font-size: 12px; color: var(--muted); }
 .board-body { margin: 2px 0 0; white-space: pre-wrap; font-size: 13px; line-height: 1.55; color: #cfd8ec; }
 .board-note { margin: 0; font-size: 12px; color: var(--warn); white-space: pre-wrap; }
@@ -822,6 +822,9 @@ a.button-link:hover { background: rgba(255, 255, 255, 0.11); }
   margin: 6px 0 0; font-size: 11px; text-transform: uppercase;
   letter-spacing: 0.1em; color: var(--muted); font-weight: 600;
 }
+.integration .board-item-head { flex-direction: column; align-items: stretch; gap: 3px; }
+.integration .board-title { flex: none; }
+.integration .int-status { line-height: 1.4; }
 .integration-form { display: grid; gap: 8px; padding-top: 8px; margin-top: 2px; }
 .int-url-view { margin: 2px 0 0; }
 .int-pair { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 8px; }
@@ -1087,8 +1090,6 @@ a.button-link:hover { background: rgba(255, 255, 255, 0.11); }
   .agent-stats dd { margin-bottom: 4px; }
   .full-restore input { min-height: 44px; }
   .board-form-actions > button { width: 100%; }
-  .board-item-head { flex-wrap: wrap; }
-  .board-title { flex: 1 1 140px; }
   .board-actions > button { flex: 1 1 auto; }
   .file-picked { flex-wrap: wrap; }
   .file-detail > button { justify-self: stretch; text-align: left; font-size: 15px; color: var(--accent); }
