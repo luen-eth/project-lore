@@ -642,21 +642,27 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     "memories-view": "memories",
     side: "side",
   };
+  // Only watch page visibility. Observing descendants would feed title and
+  // content updates from syncNav() straight back into the observer.
+  const pageObserver = new MutationObserver(handleAppMutation);
   function ensurePages() {
     for (const page of app.querySelectorAll(PAGE_SELECTOR)) {
-      page.classList.add("as-page");
+      if (!page.classList.contains("as-page")) page.classList.add("as-page");
+      pageObserver.observe(page, { attributeFilter: ["hidden", "class"] });
     }
   }
   ensurePages();
+  pageObserver.observe($("side"), { attributeFilter: ["class"] });
+  pageObserver.observe($("memories-view"), { attributeFilter: ["hidden"] });
+  new MutationObserver(ensurePages).observe(app, { childList: true });
+
   let syncingPages = false;
   function handleAppMutation(records) {
-    ensurePages();
     if (!syncingPages) {
       const opened = [];
       for (const record of records) {
-        const target = record.type === "childList" ? null : record.target;
-        if (!target || target.parentElement !== app) continue;
-        if (!target.matches(".as-page, #side, #memories-view")) continue;
+        const target = record.target;
+        if (target.parentElement !== app) continue;
         const shown = target.id === "side" ? target.classList.contains("open") : !target.hidden;
         if (shown) opened.push(target);
       }
@@ -679,12 +685,6 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     }
     syncNav();
   }
-  new MutationObserver(handleAppMutation).observe(app, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ["hidden", "class"],
-  });
   // Projects left the top bar (Files and Vaults took its place); the
   // Settings menu keeps it, first among the sections.
   {

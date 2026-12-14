@@ -56,3 +56,40 @@ test("every sidebar and settings panel is a dedicated page with no popup scrim",
   assert.match(bentoCss, /#app\[data-view\]:not\(\[data-view="overview"\]\):not\(\[data-view="graph"\]\) \.bento\s*\{\s*visibility:\s*hidden;\s*\}/);
   assert.match(bentoCss, /#app > \.profile\.reauth-front\s*\{\s*z-index:\s*10;\s*\}/);
 });
+
+test("page navigation observes panel visibility without reacting to its own title updates", () => {
+  const { runInNewContext } = require("node:vm");
+  const observers = [];
+  class MutationObserver {
+    constructor(callback) { this.callback = callback; }
+    observe(target, options) { observers.push({ target, options, callback: this.callback }); }
+  }
+  const pages = [];
+  const app = { querySelectorAll: () => pages };
+  const panel = (id) => ({ id, parentElement: app, hidden: true, classList: { contains: () => true } });
+  const elements = { side: panel("side"), "memories-view": panel("memories-view") };
+  const board = panel("board");
+  pages.push(board);
+  let updates = 0;
+  let closed = 0;
+  const start = bentoJs.indexOf("const PAGE_SELECTOR");
+  const end = bentoJs.indexOf("// Projects left", start);
+  assert.ok(start >= 0 && end > start);
+  runInNewContext(bentoJs.slice(start, end), {
+    app, MutationObserver, $: (id) => elements[id],
+    syncNav: () => updates++,
+    DESTINATIONS: { board: { shown: () => true, close: () => closed++ } },
+  });
+  // A subtree listener also sees #page-title.textContent writes in syncNav.
+  const appObservers = observers.filter(({ target }) => target === app);
+  assert.ok(appObservers.every(({ options }) => !options.subtree));
+  const added = panel("servers");
+  pages.push(added);
+  appObservers.find(({ options }) => options.childList).callback([{ type: "childList", target: app }]);
+  const listener = observers.find(({ target }) => target === added);
+  assert.ok(listener.options.attributeFilter.includes("hidden"));
+  added.hidden = false;
+  listener.callback([{ type: "attributes", target: added, attributeName: "hidden" }]);
+  assert.equal(closed, 1);
+  assert.equal(updates, 1);
+});
