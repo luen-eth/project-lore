@@ -40,7 +40,27 @@
       <span class="sr-only">Security key</span>
       <input id="unlock-key" type="password" placeholder="Lore security key" autocomplete="off" required>
     </label>
-    <button id="unlock-submit" type="submit">Unlock agent</button>
+    <label class="board-field">
+      <span>Access duration</span>
+      <select id="unlock-duration">
+        <option value="15">15 minutes</option>
+        <option value="30">30 minutes</option>
+        <option value="60" selected>1 hour</option>
+        <option value="120">2 hours</option>
+        <option value="240">4 hours</option>
+        <option value="480">8 hours</option>
+        <option value="720">12 hours</option>
+        <option value="1440">24 hours</option>
+        <option value="4320">3 days</option>
+        <option value="10080">7 days</option>
+        <option value="custom">Custom</option>
+      </select>
+    </label>
+    <label id="unlock-custom-wrap" class="board-field" hidden>
+      <span>Custom duration (minutes)</span>
+      <input id="unlock-custom-minutes" type="number" min="1" max="10080" inputmode="numeric" placeholder="60">
+    </label>
+    <button id="unlock-submit" type="submit">Approve</button>
     <label class="language-choice">Language<select data-language></select></label>
     <p id="unlock-error" class="error" role="alert"></p>
     <p id="captcha-note" class="fine" hidden>Protected by reCAPTCHA. Google's

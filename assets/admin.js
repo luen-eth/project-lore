@@ -7015,7 +7015,7 @@ function renderAgentUnlock() {
 
   const meta = [];
   meta.push(cfg.key_configured ? loreText("Security key is set") : loreText("No security key set yet"));
-  meta.push(loreText("Duration: {0} min", cfg.ttl_minutes));
+  meta.push(loreText("Default duration: {0} min", cfg.ttl_minutes));
   meta.push(cfg.recaptcha_enabled ? loreText("reCAPTCHA v3 active") : loreText("reCAPTCHA v3 off"));
   if (cfg.unlocked && cfg.unlocked.length) {
     meta.push(loreText("{0} unlocked now", cfg.unlocked.length));

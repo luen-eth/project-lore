@@ -46,6 +46,9 @@ function makeDom(challenge) {
     "unlock-title-row",
     "unlock-ttl-line",
     "unlock-key",
+    "unlock-duration",
+    "unlock-custom-wrap",
+    "unlock-custom-minutes",
     "unlock-submit",
     "unlock-error",
     "captcha-note",
@@ -198,4 +201,61 @@ test("unlock flow loads metadata, loads invisible reCAPTCHA v3 with action unloc
   nodes.get("unlock-key").value = "good-secret";
   await nodes.get("unlock-form").listeners.submit({ preventDefault() {} });
   assert.equal(nodes.get("unlock-message-title").textContent, "This unlock link cannot be used");
+});
+
+test("unlock page preselects admin default, allows overriding duration on approval, and validates custom minutes", async () => {
+  const posts = [];
+  let defaultTtl = 45;
+  const fetchMock = async (_url, init = {}) => {
+    if (!init.method || init.method === "GET") {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map(),
+        json: async () => ({
+          agent: "codex",
+          ttl_minutes: defaultTtl,
+          min_ttl_minutes: 1,
+          max_ttl_minutes: 10080,
+          expires_in_secs: 600,
+          recaptcha_site_key: null,
+        }),
+      };
+    }
+    const payload = JSON.parse(init.body);
+    posts.push(payload);
+    return {
+      ok: true,
+      status: 200,
+      headers: new Map(),
+      json: async () => ({ ok: true, agent: "codex", ttl_minutes: payload.ttl_minutes }),
+    };
+  };
+
+  const { nodes, context } = loadController("challenge_token_duration_12345", fetchMock);
+  await context.init();
+
+  // Non-preset admin default (45 min) falls back cleanly to custom input.
+  assert.equal(nodes.get("unlock-duration").value, "custom");
+  assert.equal(nodes.get("unlock-custom-wrap").hidden, false);
+  assert.equal(nodes.get("unlock-custom-minutes").value, "45");
+  assert.match(nodes.get("unlock-ttl-line").textContent, /45 minute/);
+
+  // Invalid custom minutes fail before clearing the password or posting.
+  nodes.get("unlock-key").value = "good-secret";
+  nodes.get("unlock-custom-minutes").value = "20000";
+  await nodes.get("unlock-form").listeners.submit({ preventDefault() {} });
+  assert.equal(posts.length, 0);
+  assert.equal(nodes.get("unlock-key").value, "good-secret");
+  assert.match(nodes.get("unlock-error").textContent, /1 and 10080/);
+
+  // Selecting a preset (e.g. 4 hours = 240 min) hides custom wrap, updates text, and posts ttl_minutes: 240.
+  nodes.get("unlock-duration").value = "240";
+  nodes.get("unlock-duration").listeners.change();
+  assert.equal(nodes.get("unlock-custom-wrap").hidden, true);
+  assert.match(nodes.get("unlock-ttl-line").textContent, /240 minute/);
+  await nodes.get("unlock-form").listeners.submit({ preventDefault() {} });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].ttl_minutes, 240);
+  assert.match(nodes.get("unlock-message-text").textContent, /240 minute/);
 });

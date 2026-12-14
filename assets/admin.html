@@ -654,12 +654,12 @@
               <h3 id="agent-unlock-title">Agent security key</h3>
               <span id="agent-unlock-badge" class="pill closed">Off</span>
             </div>
-            <p class="muted small-text">When enabled, every external Agent must be unlocked via a browser link before using Lore. The security key is entered out of band so it never stays in chat.</p>
+            <p class="muted small-text">When enabled, every external Agent must be unlocked via a browser link before using Lore. The security key and access duration are chosen on that page; the duration below sets only the default.</p>
             <p id="agent-unlock-meta" class="board-meta"></p>
             <form id="agent-unlock-form" class="board-form" autocomplete="off" hidden>
               <div class="board-form-row even">
                 <label class="choice"><input id="agent-unlock-enabled" type="checkbox"> <span>Require security key for external agents</span></label>
-                <label class="board-field"><span>Unlock duration (minutes, default 60)</span>
+                <label class="board-field"><span>Default unlock duration (minutes, default 60)</span>
                   <input id="agent-unlock-ttl" type="number" min="1" max="10080" value="60" required>
                 </label>
               </div>

@@ -81,6 +81,8 @@ struct UnlockForm {
     key: String,
     #[serde(default)]
     captcha: String,
+    #[serde(default)]
+    ttl_minutes: Option<i64>,
 }
 
 impl std::fmt::Debug for UnlockForm {
@@ -358,6 +360,8 @@ async fn unlock_info(
             "project": item.project,
             "title": item.title,
             "ttl_minutes": config.ttl_minutes,
+            "min_ttl_minutes": crate::db::MIN_UNLOCK_TTL_MINUTES,
+            "max_ttl_minutes": crate::db::MAX_UNLOCK_TTL_MINUTES,
             "expires_in_secs": remaining,
             "recaptcha_site_key": hub.recaptcha.as_ref().map(|r| r.site_key.as_str()),
         }),
@@ -439,6 +443,18 @@ async fn unlock_submit(
         );
     };
 
+    if let Some(requested) = form.ttl_minutes
+        && !(crate::db::MIN_UNLOCK_TTL_MINUTES..=crate::db::MAX_UNLOCK_TTL_MINUTES)
+            .contains(&requested)
+    {
+        return api_json(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "Unlock duration must be between 1 and 10080 minutes."
+            }),
+        );
+    }
+
     let Ok(permit) = hub.argon.clone().try_acquire_owned() else {
         return too_many_requests(2);
     };
@@ -456,7 +472,7 @@ async fn unlock_submit(
     })
     .await;
 
-    let (matched, ttl_minutes) = match check {
+    let (matched, default_ttl_minutes) = match check {
         Ok(Ok(Some(res))) => res,
         Ok(Ok(None)) => {
             return api_json(
@@ -472,6 +488,7 @@ async fn unlock_submit(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    let ttl_minutes = form.ttl_minutes.unwrap_or(default_ttl_minutes);
 
     if !matched {
         let burned = {
@@ -775,6 +792,44 @@ mod tests {
             .unwrap();
         assert_eq!(ok.status(), StatusCode::OK);
         assert_eq!(hub.db.agent_unlock_required("claude").unwrap(), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn custom_duration_on_unlock_overrides_admin_default_and_rejects_out_of_range() {
+        let (dir, hub) = test_hub("custom-ttl", None).await;
+        let (id, _) = hub
+            .create_challenge("codex", "hello", "project-lore", "Test")
+            .unwrap();
+        let base = serve(hub.clone()).await;
+        let client = reqwest::Client::new();
+
+        for bad_ttl in [0_i64, 10081_i64] {
+            let bad = client
+                .post(format!("{base}/unlock/api/{id}"))
+                .json(&json!({ "key": "secret-unlock-key", "captcha": "", "ttl_minutes": bad_ttl }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(hub.db.agent_unlock_required("codex").unwrap(), Some(60));
+
+        let before = crate::db::unix_now();
+        let ok = client
+            .post(format!("{base}/unlock/api/{id}"))
+            .json(&json!({ "key": "secret-unlock-key", "captcha": "", "ttl_minutes": 180 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body: serde_json::Value = ok.json().await.unwrap();
+        assert_eq!(body["ttl_minutes"], 180);
+        assert_eq!(hub.db.agent_unlock_required("codex").unwrap(), None);
+        let until = body["unlocked_until"].as_i64().unwrap();
+        assert!(until >= before + 175 * 60 && until <= before + 185 * 60);
+        assert_eq!(hub.db.agent_unlock_config().unwrap().ttl_minutes, 60);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -5701,7 +5701,7 @@ impl Lore {
                 format!(
                     "Lore security key required for agent `{agent}`.\n\
                      Do NOT ask the user for the security key in chat.\n\
-                     Ask the user to open this link in a browser to unlock `{agent}` for {ttl_minutes} minute(s) (link expires in {link_mins} minutes):\n\
+                     Ask the user to open this link in a browser to unlock `{agent}` (default {ttl_minutes} minute(s); link expires in {link_mins} minutes):\n\
                      {url}\n\n\
                      Once the user confirms they entered the security key, retry `{tool}`."
                 )

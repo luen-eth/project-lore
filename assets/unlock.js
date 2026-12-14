@@ -6,7 +6,8 @@
 
 const $ = (id) => document.getElementById(id);
 const CHALLENGE = (document.querySelector('meta[name="lore-challenge"]') || {}).content || "";
-const state = { siteKey: null, data: null };
+const PRESET_MINUTES = [15, 30, 60, 120, 240, 480, 720, 1440, 4320, 10080];
+const state = { siteKey: null, data: null, minTtl: 1, maxTtl: 10080 };
 
 function show(id) {
   for (const section of ["unlock-loading", "unlock-form", "unlock-message"]) {
@@ -51,9 +52,41 @@ function captchaToken() {
   });
 }
 
+function selectedDuration() {
+  const select = $("unlock-duration");
+  if (!select) return Number(state.data?.ttl_minutes) || 60;
+  if (select.value === "custom") {
+    const raw = ($("unlock-custom-minutes")?.value || "").trim();
+    if (!/^\d+$/.test(raw)) return NaN;
+    return Number(raw);
+  }
+  return /^\d+$/.test(select.value) ? Number(select.value) : NaN;
+}
+
+function syncCustomVisibility() {
+  const wrap = $("unlock-custom-wrap");
+  const select = $("unlock-duration");
+  if (wrap && select) wrap.hidden = select.value !== "custom";
+}
+
+function updateTtlLine() {
+  if (!state.data) return;
+  const chosen = selectedDuration();
+  const valid = Number.isInteger(chosen) && chosen >= state.minTtl && chosen <= state.maxTtl;
+  const shownMins = valid ? chosen : (Number(state.data.ttl_minutes) || 60);
+  const linkMins = Math.max(1, Math.ceil((Number(state.data.expires_in_secs) || 60) / 60));
+  $("unlock-ttl-line").textContent = loreText(
+    "Unlocks this Agent for {0} minute(s). This link expires in {1} minute(s).",
+    shownMins,
+    linkMins,
+  );
+}
+
 function renderChallenge(data) {
   state.data = data;
   state.siteKey = data.recaptcha_site_key || null;
+  state.minTtl = Number(data.min_ttl_minutes) || 1;
+  state.maxTtl = Number(data.max_ttl_minutes) || 10080;
   if (state.siteKey) loadRecaptcha(state.siteKey);
 
   $("unlock-agent").textContent = data.agent || "";
@@ -75,8 +108,23 @@ function renderChallenge(data) {
   } else {
     $("unlock-title-row").hidden = true;
   }
-  const linkMins = Math.max(1, Math.ceil((Number(data.expires_in_secs) || 60) / 60));
-  $("unlock-ttl-line").textContent = loreText("Unlocks this Agent for {0} minute(s). This link expires in {1} minute(s).", data.ttl_minutes, linkMins);
+  const defaultTtl = Number(data.ttl_minutes) || 60;
+  const durationSelect = $("unlock-duration");
+  const customInput = $("unlock-custom-minutes");
+  if (customInput) {
+    customInput.min = String(state.minTtl);
+    customInput.max = String(state.maxTtl);
+  }
+  if (durationSelect) {
+    if (PRESET_MINUTES.includes(defaultTtl)) {
+      durationSelect.value = String(defaultTtl);
+    } else {
+      durationSelect.value = "custom";
+      if (customInput) customInput.value = String(defaultTtl);
+    }
+    syncCustomVisibility();
+  }
+  updateTtlLine();
   $("unlock-error").textContent = "";
   $("unlock-key").value = "";
   show("unlock-form");
@@ -124,11 +172,32 @@ async function init() {
   renderChallenge(body);
 }
 
+if ($("unlock-duration")) {
+  $("unlock-duration").addEventListener("change", () => {
+    syncCustomVisibility();
+    const customInput = $("unlock-custom-minutes");
+    if ($("unlock-duration").value === "custom" && customInput && !customInput.value) {
+      customInput.value = String(Number(state.data?.ttl_minutes) || 60);
+    }
+    updateTtlLine();
+  });
+}
+if ($("unlock-custom-minutes")) {
+  $("unlock-custom-minutes").addEventListener("input", updateTtlLine);
+}
+
 $("unlock-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = $("unlock-submit");
   const input = $("unlock-key");
   const error = $("unlock-error");
+  const ttlMinutes = selectedDuration();
+  if (!Number.isInteger(ttlMinutes) || ttlMinutes < state.minTtl || ttlMinutes > state.maxTtl) {
+    error.textContent = loreText("Unlock duration must be between 1 and 10080 minutes.");
+    if ($("unlock-duration")?.value === "custom") $("unlock-custom-minutes")?.focus();
+    else $("unlock-duration")?.focus();
+    return;
+  }
   const key = input.value;
   input.value = "";
   error.textContent = "";
@@ -145,13 +214,13 @@ $("unlock-form").addEventListener("submit", async (event) => {
       credentials: "same-origin",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key, captcha }),
+      body: JSON.stringify({ key, captcha, ttl_minutes: ttlMinutes }),
     });
     const body = await response.json().catch(() => ({}));
     if (response.ok) {
       showMessage(
         loreText("Agent unlocked"),
-        loreText("{0} is now unlocked for {1} minute(s).", body.agent || state.data.agent, body.ttl_minutes || state.data.ttl_minutes),
+        loreText("{0} is now unlocked for {1} minute(s).", body.agent || state.data.agent, body.ttl_minutes || ttlMinutes),
         loreText("You may close this tab and continue your chat."),
       );
       return;
