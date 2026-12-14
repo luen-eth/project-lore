@@ -35,12 +35,13 @@ test("agents panel is structured as a dedicated two-column page with section tab
 test("bento.js routes agents nav to the full page and slots API keys", () => {
   assert.match(bentoJs, /agents:\s*"agents"/);
   assert.match(bentoJs, /if \(shown\("agents"\)\) return "agents";/);
-  assert.match(bentoJs, /\["files", "notes", "todo", "vault", "wallets", "agents-panel"\]/);
+  assert.match(bentoJs, /ensurePages\(/);
+  assert.match(bentoJs, /"agents-panel":\s*"agents"/);
   assert.match(bentoJs, /\$\("agents-keys-slot"\)\.append\(\$\("model-api-keys"\)\)/);
 });
 
 test("bento.css hides the bento overview when viewing agents and styles the two-column grid", () => {
-  assert.match(bentoCss, /#app\[data-view="agents"\] \.bento/);
+  assert.match(bentoCss, /#app\[data-view\]:not\(\[data-view="overview"\]\):not\(\[data-view="graph"\]\) \.bento/);
   assert.match(bentoCss, /\.agents-page-grid\s*\{[^}]*display:\s*grid;/s);
   assert.match(bentoCss, /#agents-panel\[data-agents-tab="security"\] \.agents-col-main/);
 });

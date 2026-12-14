@@ -70,7 +70,7 @@
   moreItem.setAttribute("role", "menuitem");
   if (more && more.parentNode) more.parentNode.insertBefore(moreItem, more.nextSibling);
 
-  const panel = el("div", "board vault");
+  const panel = el("div", "board as-page vault");
   panel.id = "vault";
   panel.hidden = true;
   const head = el("div", "board-head");
@@ -104,7 +104,7 @@
     render();
   };
   function open() {
-    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeTodo", "closeMore", "closeServersPanel"]) {
+    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeMore", "closeServersPanel"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* stays */ }
     }
     for (const id of ["backup", "profile"]) {
@@ -120,7 +120,7 @@
   }
   toggle.addEventListener("click", () => { if (panel.hidden) open(); else closePanel(); });
   moreItem.addEventListener("click", () => open());
-  for (const id of ["board-toggle", "files-toggle", "todo-toggle", "notes-toggle", "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle", "servers-toggle"]) {
+  for (const id of ["board-toggle", "files-toggle", "notes-toggle", "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle", "servers-toggle"]) {
     const other = $(id);
     if (other) other.addEventListener("click", () => { if (!panel.hidden) closePanel(); });
   }

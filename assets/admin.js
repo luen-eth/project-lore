@@ -2848,7 +2848,6 @@ function showLogin() {
   closeUsers();
   resetUsers();
   closeNotes();
-  closeTodo();
   closeAgentsPanel();
   resetAgentsPanel();
   closeBoard();
@@ -3922,14 +3921,12 @@ function renamedProject(from, to) {
   if (board.project === from) board.project = to;
   if (filesState.project === from) filesState.project = to;
   if (lists.notesProject === from) lists.notesProject = to;
-  if (lists.todoProject === from) lists.todoProject = to;
   const work = graph.working.get(from);
   if (work) { graph.work(from, null); graph.work(to, work); }
   refresh(false).catch(() => {});
   boardActivity();
   filesActivity();
   if (!$("notes").hidden) loadNotes();
-  if (!$("todo").hidden) loadTodo();
 }
 
 async function removeAlias(alias) {
@@ -7567,7 +7564,7 @@ function closeMore() {
 }
 
 function currentDestination() {
-  for (const name of ["gateway", "integrations", "profile", "users", "agents", "backup", "notes", "todo", "board", "files", "side", "feed", "memories", "graphview"]) {
+  for (const name of ["gateway", "integrations", "profile", "users", "agents", "backup", "notes", "board", "files", "side", "feed", "memories", "graphview"]) {
     if (DESTINATIONS[name] && DESTINATIONS[name].shown()) return name;
   }
   return "graph";
@@ -7618,7 +7615,7 @@ $("more-logout").addEventListener("click", () => { closeMore(); $("logout").clic
 /* On a phone only one panel shows at a time: whichever opened last wins,
    whatever code path opened it. */
 {
-  const panels = { side: $("side"), feed: $("feed"), board: $("board"), files: $("files"), integrations: $("integrations"), profile: $("profile"), users: $("users"), agents: $("agents-panel"), backup: $("backup"), notes: $("notes"), todo: $("todo"), gateway: $("gateway") };
+  const panels = { side: $("side"), feed: $("feed"), board: $("board"), files: $("files"), integrations: $("integrations"), profile: $("profile"), users: $("users"), agents: $("agents-panel"), backup: $("backup"), notes: $("notes"), gateway: $("gateway") };
   const observer = new MutationObserver((records) => {
     if (isPhone()) {
       // The last record is the newest change; the panel it opened stays.
@@ -7714,16 +7711,13 @@ syncTabs();
   }
 })();
 
-/* ---------- Notes and To-do ---------- */
+/* ---------- Notes ---------- */
 
 /* Notes belong to a project: the view lists the projects that have notes
-   first, then one project's notes. The to-do list is one list across
-   everything: the board's open tasks and the note-style to-dos (entries of
-   kind todo, not on the board), with the project as a small label. Adding
-   and editing need the write permission; everyone else reads. */
+   first, then one project's notes. Adding and editing need the write
+   permission; everyone else reads. */
 const lists = {
   notesProject: "", notesQuery: "", notesTimer: null, notesRequest: 0,
-  todoProject: "", todoStatus: "open", todoPage: 0, todoRequest: 0,
 };
 
 function listStatus(id, text, tone) {
@@ -7743,30 +7737,22 @@ function closeNotes() {
   $("notes-toggle").setAttribute("aria-expanded", "false");
 }
 
-function closeTodo() {
-  lists.todoRequest++;
-  $("todo").hidden = true;
-  $("todo-toggle").setAttribute("aria-expanded", "false");
-}
-
-/* Opens one of the two and closes every other panel. */
+/* Opens Notes and closes every other panel. */
 function openList(name) {
   for (const [other, destination] of Object.entries(DESTINATIONS)) {
     if (other !== name && other !== "side" && other !== "feed" && destination.shown()) destination.close();
   }
   if (isPhone()) for (const other of ["side", "feed"]) if (DESTINATIONS[other].shown()) DESTINATIONS[other].close();
-  const panel = $(name);
-  panel.hidden = false;
-  $(name + "-toggle").setAttribute("aria-expanded", "true");
-  if (name === "notes") { $("note-form").hidden = !can("write"); loadNotes(); }
-  else { $("todo-form").hidden = !can("write"); loadTodo(); }
+  $("notes").hidden = false;
+  $("notes-toggle").setAttribute("aria-expanded", "true");
+  $("note-form").hidden = !can("write");
+  loadNotes();
 }
 
 $("notes-toggle").addEventListener("click", () => { if ($("notes").hidden) openList("notes"); else closeNotes(); });
-$("todo-toggle").addEventListener("click", () => { if ($("todo").hidden) openList("todo"); else closeTodo(); });
-/* Any other panel opening closes these two. */
+/* Any other panel opening closes Notes. */
 for (const id of ["board-toggle", "files-toggle", "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle"]) {
-  $(id).addEventListener("click", () => { closeNotes(); closeTodo(); });
+  $(id).addEventListener("click", () => { closeNotes(); });
 }
 
 async function loadNotes() {
@@ -7919,158 +7905,7 @@ $("note-form").addEventListener("submit", async (event) => {
   loadNotes();
 });
 
-async function loadTodo() {
-  const request = ++lists.todoRequest;
-  const query = new URLSearchParams({ status: lists.todoStatus, page: lists.todoPage });
-  if (lists.todoProject) query.set("project", lists.todoProject);
-  let data;
-  try {
-    const response = await api("/admin/api/todos?" + query.toString());
-    if (!response.ok) throw new Error("failed");
-    data = await response.json();
-  } catch (_) {
-    if (request !== lists.todoRequest) return;
-    listStatus("todo-status-line", "The to-do list could not be loaded.", "bad");
-    return;
-  }
-  if (request !== lists.todoRequest) return;
-  listStatus("todo-status-line", "");
-  const projects = [...new Set([data.general, ...data.projects])];
-  const select = $("todo-project");
-  select.replaceChildren();
-  const any = el("option", "", loreText("Every project"));
-  any.value = "";
-  select.append(any);
-  const options = $("todo-projects");
-  options.replaceChildren();
-  for (const project of projects) {
-    const option = el("option", "", project === data.general ? loreText("general") : project);
-    option.value = project;
-    select.append(option);
-    const suggestion = el("option");
-    suggestion.value = project;
-    options.append(suggestion);
-  }
-  select.value = lists.todoProject;
-  const list = $("todo-list");
-  list.replaceChildren();
-  lists.taskNotes = data.task_notes || {};
-  const total = data.total ?? (data.tasks.length + data.entries.length);
-  if (lists.todoPage && !data.tasks.length && !data.entries.length) {
-    lists.todoPage = 0;
-    return loadTodo();
-  }
-  $("todo-count").textContent = loreCount(total, "item");
-  if (!total) list.append(el("li", "none", lists.todoStatus === "done" ? loreText("Nothing done yet.") : loreText("Nothing on the list.")));
-  for (const task of data.tasks) list.append(todoTask(task, data.general));
-  for (const entry of data.entries) list.append(todoEntry(entry));
-  if (lists.todoPage || data.more) {
-    const pager = el("li", "board-actions");
-    const page = lists.todoPage;
-    const button = (label, next, disabled) => {
-      const node = el("button", "ghost small", label);
-      node.type = "button";
-      node.disabled = disabled;
-      node.addEventListener("click", () => { lists.todoPage = next; loadTodo(); });
-      return node;
-    };
-    pager.append(button(loreText("Previous"), page - 1, !page), el("span", "small-text", loreText("Page ") + (page + 1)),
-      button(loreText("Next"), page + 1, !data.more));
-    list.append(pager);
-  }
-}
-
-function todoTask(task, general) {
-  const item = el("li", "board-item " + task.status);
-  const head = el("div", "board-item-head");
-  head.append(el("span", "pill " + task.status, loreText(task.status)), el("span", "board-title", task.title),
-    el("span", "todo-label", task.project === general ? loreText("general") : task.project), el("span", "board-id", loreText("task #") + task.id));
-  const meta = [loreText("added by {0}", displayName(task.created_by))];
-  if (task.status === "claimed" && task.claimed_by) meta.push(loreText("claimed by {0} since {1}", displayName(task.claimed_by), ago(task.updated_at)));
-  if (task.assignee) meta.push(loreText("for {0}", displayName(task.assignee)));
-  if (task.done_by) meta.push(loreText("done by {0}", displayName(task.done_by)));
-  item.append(head, el("div", "board-meta", meta.join(" · ")));
-  if (task.body) item.append(el("p", "note-body clipped", task.body));
-  taskExtras(item, task, (lists.taskNotes || {})[task.id], () => loadTodo(), (text, tone) => listStatus("todo-status-line", text, tone));
-  if (can("write") && (task.status === "open" || task.status === "claimed")) {
-    const actions = el("div", "board-actions");
-    const done = el("button", "ghost small", loreText("Mark done"));
-    done.type = "button";
-    done.addEventListener("click", async () => {
-      done.disabled = true;
-      const response = await api("/admin/api/tasks/" + task.id, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "done" }),
-      }).catch(() => null);
-      if (!response || !response.ok) {
-        done.disabled = false;
-        listStatus("todo-status-line", (response && loreText((await jsonOf(response)).error)) || loreText("It could not be marked done."), "bad");
-        return;
-      }
-      listStatus("todo-status-line", loreText("Task #{0} is done.", task.id), "ok");
-      loadTodo();
-    });
-    actions.append(done);
-    item.append(actions);
-  }
-  return item;
-}
-
-function todoEntry(entry) {
-  const item = el("li", "board-item");
-  const head = el("div", "board-item-head");
-  head.append(el("span", "todo-label note-style", loreText("note-style to-do")), el("span", "board-title", entry.title),
-    el("span", "todo-label", entry.project), el("span", "board-id", loreText("entry #") + entry.id));
-  item.append(head, el("div", "board-meta", loreText("{0}{1} · not on the board", entry.agent ? loreText("by {0} · ", displayName(entry.agent)) : "", ago(entry.created_at))));
-  if (entry.body) item.append(el("p", "note-body clipped", entry.body));
-  if (can("write")) {
-    const actions = el("div", "board-actions");
-    const move = el("button", "ghost small", loreText("Move to board"));
-    move.type = "button";
-    move.addEventListener("click", async () => {
-      move.disabled = true;
-      const response = await api(`/admin/api/todos/from-entry/${entry.id}`, { method: "POST" }).catch(() => null);
-      if (!response || !response.ok) {
-        move.disabled = false;
-        listStatus("todo-status-line", (response && loreText((await jsonOf(response)).error)) || loreText("It could not be moved."), "bad");
-        return;
-      }
-      const task = await jsonOf(response);
-      listStatus("todo-status-line", loreText("Moved to the board as task #{0}.", task.id), "ok");
-      loadTodo();
-    });
-    actions.append(move);
-    item.append(actions);
-  }
-  return item;
-}
-
-$("todo-status").addEventListener("change", () => { lists.todoStatus = $("todo-status").value; lists.todoPage = 0; loadTodo(); });
-$("todo-project").addEventListener("change", () => { lists.todoProject = $("todo-project").value; lists.todoPage = 0; loadTodo(); });
-$("todo-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const project = $("todo-new-project").value.trim().toLowerCase() || "general";
-  const response = await api("/admin/api/tasks", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project, title: $("todo-new-title").value, body: $("todo-new-body").value }),
-  }).catch(() => null);
-  if (!response || !response.ok) {
-    listStatus("todo-status-line", (response && loreText((await jsonOf(response)).error)) || loreText("It could not be added."), "bad");
-    return;
-  }
-  $("todo-new-title").value = "";
-  $("todo-new-body").value = "";
-  lists.todoPage = 0;
-  listStatus("todo-status-line", loreText("Added to the list."), "ok");
-  loadTodo();
-});
-
-/* Phones: both live behind the More tab like the other panels. */
+/* Phones: Notes lives behind the More tab like the other panels. */
 DESTINATIONS.notes = { shown: () => !$("notes").hidden, open: () => openList("notes"), close: () => closeNotes() };
-DESTINATIONS.todo = { shown: () => !$("todo").hidden, open: () => openList("todo"), close: () => closeTodo() };
 TAB_OF.notes = "more";
-TAB_OF.todo = "more";
 $("more-notes").addEventListener("click", () => showDestination("notes"));
-$("more-todo").addEventListener("click", () => showDestination("todo"));

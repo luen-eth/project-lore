@@ -505,11 +505,33 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     };
     TAB_OF.wallets = "more";
   }
+  if ($("servers-toggle") && $("servers")) {
+    DESTINATIONS.servers = {
+      shown: () => !$("servers").hidden,
+      open: () => $("servers-toggle").click(),
+      close: () => window.closeServersPanel && window.closeServersPanel(),
+    };
+    TAB_OF.servers = "more";
+  }
+  if ($("databases-toggle") && $("databases")) {
+    DESTINATIONS.databases = {
+      shown: () => !$("databases").hidden,
+      open: () => $("databases-toggle").click(),
+      close: () => window.closeDatabasesPanel && window.closeDatabasesPanel(),
+    };
+    TAB_OF.databases = "more";
+  }
+  if ($("browser-toggle") && $("browser-panel")) {
+    DESTINATIONS.browser = {
+      shown: () => !$("browser-panel").hidden,
+      open: () => $("browser-toggle").click(),
+      close: () => window.closeBrowserPanel && window.closeBrowserPanel(),
+    };
+    TAB_OF.browser = "more";
+  }
   DESTINATIONS.notes = { shown: () => !$("notes").hidden, open: () => $("notes-toggle").click(), close: () => window.closeNotes() };
-  DESTINATIONS.todo = { shown: () => !$("todo").hidden, open: () => $("todo-toggle").click(), close: () => window.closeTodo() };
   TAB_OF.notes = "more";
-  TAB_OF.todo = "more";
-  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", notes: "notes", todo: "todo", vaults: "vault", wallets: "wallets", agents: "agents" };
+  const VIEW_DESTINATION = { overview: "graph", memories: "memories", graph: "graphview", projects: "side", board: "board", files: "files", notes: "notes", vaults: "vault", wallets: "wallets", agents: "agents" };
   function openView(name) {
     closeMenus();
     if (name === "agents" && !can("agents")) {
@@ -520,8 +542,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     if (name === "board") board.tab = "tasks";
     const destination = VIEW_DESTINATION[name] || "graph";
     if (destination !== "graph" && !DESTINATIONS[destination]) return;
-    // A popup's own tab closes it again.
-    if (name !== "overview" && name !== "memories" && destination !== "graph" && DESTINATIONS[destination].shown()) { showDestination("graph"); syncNav(); return; }
+    if (name === "board" && DESTINATIONS.board.shown()) renderBoard();
     showDestination(destination);
     syncNav();
   }
@@ -533,13 +554,40 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     if (shown("board")) return "board";
     if (shown("files")) return "files";
     if (shown("notes")) return "notes";
-    if (shown("todo")) return "todo";
     if (shown("vault")) return "vaults";
     if (shown("wallets")) return "wallets";
+    if (shown("integrations")) return "integrations";
+    if (shown("users")) return "users";
+    if (shown("profile")) return "profile";
+    if (shown("backup")) return "backup";
+    if (shown("servers")) return "servers";
+    if (shown("databases")) return "databases";
+    if (shown("browser")) return "browser";
+    if (shown("whatsapp")) return "whatsapp";
+    if (shown("searchmodel")) return "searchmodel";
     if (shown("memories")) return "memories";
     if (shown("graphview")) return "graph";
     if (shown("side")) return "projects";
     return "overview";
+  }
+
+  function pageTitleFor(view) {
+    const label = document.querySelector(`#nav [data-view="${view}"] > span`);
+    if (label?.textContent) return label.textContent;
+    switch (view) {
+      case "projects": return loreText("Projects");
+      case "integrations": return loreText("Integrations");
+      case "users": return loreText("Users");
+      case "profile": return loreText("Profile and rules");
+      case "backup": return loreText("Backup and restore");
+      case "servers": return loreText("Servers");
+      case "databases": return loreText("Databases");
+      case "browser": return loreText("Browser");
+      case "searchmodel": return loreText("Search model");
+      case "gateway": return "Lore Gateway";
+      case "whatsapp": return "WhatsApp";
+      default: return "Lore";
+    }
   }
 
   function syncNav() {
@@ -549,8 +597,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       else pill.removeAttribute("aria-current");
     }
     app.dataset.view = view;
-    const label = document.querySelector(`#nav [data-view="${view}"] > span`);
-    $("page-title").textContent = label?.textContent || (view === "projects" ? loreText("Projects") : "Lore");
+    $("page-title").textContent = pageTitleFor(view);
     const full = view === "graph";
     $("graph-full").title = full ? loreText("Back to overview") : loreText("Expand graph");
     $("graph-full").setAttribute("aria-label", $("graph-full").title);
@@ -561,15 +608,9 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     pill.addEventListener("click", () => openView(pill.dataset.view));
   }
   $("graph-full").addEventListener("click", () => openView(currentView() === "graph" ? "overview" : "graph"));
-  {
-    const watch = new MutationObserver(syncNav);
-    for (const node of [$("side"), $("board"), $("files"), $("notes"), $("todo"), $("vault"), $("wallets"), $("agents-panel"), $("gateway"), memoriesView].filter(Boolean)) {
-      watch.observe(node, { attributes: true, attributeFilter: ["hidden", "class"] });
-    }
-  }
-  // Notes, To-do and Vaults tabs only when their section is offered to
+  // Notes, Vaults and Wallets tabs only when their section is offered to
   // this user (the Settings menu's own toggles decide).
-  for (const [view, id] of [["vaults", "vault-toggle"], ["wallets", "wallets-toggle"], ["notes", "notes-toggle"], ["todo", "todo-toggle"]]) {
+  for (const [view, id] of [["vaults", "vault-toggle"], ["wallets", "wallets-toggle"], ["notes", "notes-toggle"]]) {
     const pill = document.querySelector(`#nav [data-view="${view}"]`);
     const toggle = $(id);
     const sync = () => { pill.hidden = !toggle || toggle.hidden; };
@@ -577,52 +618,73 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     sync();
   }
 
-  /* ---------- Panels open as popups in the middle ----------
-     Board, Files, Vault, Browser, Settings panels and the rest are the
-     page's own panels; on a wide screen CSS centres them over a dimmed
-     page. Clicking the dimmed page is Escape: the panels' own handlers
-     close the one on top. */
-  const scrim = el("div", "panel-scrim");
-  scrim.hidden = true;
-  app.append(scrim);
-  // Files, the file vault and Agents are pages, like Memories: no scrim, no ×.
-  for (const id of ["files", "notes", "todo", "vault", "wallets", "agents-panel"]) if ($(id)) $(id).classList.add("as-page");
-  const POPUPS = "#app > .board:not(.as-page), #app > .profile, #app > .backup";
-  function syncScrim() {
-    const hide = isPhone() || ![...document.querySelectorAll(POPUPS)].some((node) => !node.hidden);
-    if (scrim.hidden !== hide) scrim.hidden = hide;
-  }
-  new MutationObserver(syncScrim).observe(app, { attributes: true, attributeFilter: ["hidden"], subtree: true, childList: true });
-  PHONE.addEventListener("change", syncScrim);
-  // Every popup gets a close (×) button in its top-right corner.
-  function addCloseButtons() {
-    for (const popup of document.querySelectorAll(POPUPS)) {
-      if (popup.querySelector(":scope > .popup-close")) continue;
-      const close = el("button", "popup-close");
-      close.type = "button";
-      close.title = loreText("Close");
-      close.setAttribute("aria-label", loreText("Close"));
-      close.append(icon(["M6 6l12 12M18 6 6 18"], 18));
-      close.addEventListener("click", closePopups);
-      popup.prepend(close);
-      popup.classList.add("popup");
+  /* ---------- Every sidebar and settings panel is a dedicated page ----------
+     No centered popups, dimmed scrims or × close buttons: every panel fills
+     the workspace sheet (.as-page) and only one page is visible at a time. */
+  const PAGE_SELECTOR = ":scope > .board, :scope > .profile, :scope > .backup";
+  const PANEL_DESTINATION = {
+    gateway: "gateway",
+    "agents-panel": "agents",
+    board: "board",
+    files: "files",
+    notes: "notes",
+    vault: "vault",
+    wallets: "wallets",
+    integrations: "integrations",
+    users: "users",
+    profile: "profile",
+    backup: "backup",
+    servers: "servers",
+    databases: "databases",
+    "browser-panel": "browser",
+    whatsapp: "whatsapp",
+    "search-model": "searchmodel",
+    "memories-view": "memories",
+    side: "side",
+  };
+  function ensurePages() {
+    for (const page of app.querySelectorAll(PAGE_SELECTOR)) {
+      page.classList.add("as-page");
     }
   }
-  new MutationObserver(addCloseButtons).observe(app, { childList: true });
-  addCloseButtons();
-
-  // Clicking the dimmed page (or a popup's ×) closes whichever popup is open.
-  scrim.addEventListener("click", closePopups);
-  function closePopups() {
-    for (const name of ["closeBoard", "closeFiles", "closeIntegrations", "closeUsers", "closeAgentsPanel", "closeNotes", "closeTodo",
-      "closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeWalletsPanel", "closeSearchModelPanel", "closeGatewayPanel"]) {
-      try { if (typeof window[name] === "function") window[name](); } catch (_) { /* the next one */ }
-    }
-    for (const name of ["backup", "profile"]) {
-      if (DESTINATIONS[name] && DESTINATIONS[name].shown()) DESTINATIONS[name].close();
+  ensurePages();
+  let syncingPages = false;
+  function handleAppMutation(records) {
+    ensurePages();
+    if (!syncingPages) {
+      const opened = [];
+      for (const record of records) {
+        const target = record.type === "childList" ? null : record.target;
+        if (!target || target.parentElement !== app) continue;
+        if (!target.matches(".as-page, #side, #memories-view")) continue;
+        const shown = target.id === "side" ? target.classList.contains("open") : !target.hidden;
+        if (shown) opened.push(target);
+      }
+      if (opened.length) {
+        const latest = opened[opened.length - 1];
+        if (!(latest.id === "profile" && latest.classList.contains("reauth-front"))) {
+          const keepDest = PANEL_DESTINATION[latest.id];
+          syncingPages = true;
+          try {
+            for (const [name, destination] of Object.entries(DESTINATIONS)) {
+              if (name === keepDest || name === "graphview") continue;
+              if (name === "profile" && $("profile")?.classList.contains("reauth-front")) continue;
+              if (destination.shown()) destination.close();
+            }
+          } finally {
+            syncingPages = false;
+          }
+        }
+      }
     }
     syncNav();
   }
+  new MutationObserver(handleAppMutation).observe(app, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["hidden", "class"],
+  });
   // Projects left the top bar (Files and Vaults took its place); the
   // Settings menu keeps it, first among the sections.
   {
@@ -631,7 +693,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     projects.type = "button";
     projects.setAttribute("role", "menuitem");
     projects.addEventListener("click", () => { closeMenus(); openView("projects"); });
-    $("todo-toggle").before(projects);
+    ($("notes-toggle") || $("files-toggle")).before(projects);
   }
   $("more-memories").addEventListener("click", () => showDestination("memories"));
   $("more-graph").addEventListener("click", () => showDestination("graphview"));
@@ -800,7 +862,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
      note, status and model list move out of the Backup panel (app.js keeps
      filling them by id). The Settings menu offers it next to Servers, Vault
      and Databases, with the Backup panel's gate (an admin's). */
-  const searchPanel = el("div", "board search-model-panel");
+  const searchPanel = el("div", "board as-page search-model-panel");
   searchPanel.id = "search-model";
   searchPanel.hidden = true;
   {
@@ -819,7 +881,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     for (const [name, destination] of Object.entries(DESTINATIONS)) {
       if (name !== "searchmodel" && destination.shown()) destination.close();
     }
-    for (const name of ["closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeWalletsPanel", "closeNotes", "closeTodo"]) {
+    for (const name of ["closeVaultPanel", "closeServersPanel", "closeBrowserPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeWalletsPanel", "closeNotes"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* the next one */ }
     }
     searchPanel.hidden = false;
@@ -979,6 +1041,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     $("add-project").title = $("add-project").getAttribute("aria-label");
     $("graph-project").setAttribute("aria-label", loreText("Filter graph by project"));
     $("rail").querySelector("summary").setAttribute("aria-label", loreText("More"));
+    $("rail").querySelector("summary").title = loreText("More");
     if (!can("write")) $("composer").close();
   }
 

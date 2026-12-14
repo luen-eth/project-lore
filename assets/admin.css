@@ -587,7 +587,7 @@ button:focus-visible, [tabindex]:focus-visible {
 .list-status:empty { display: none; }
 .list-status.ok { color: var(--ok); }
 .list-status.bad { color: var(--danger); }
-#notes-project, #todo-project, #todo-status { padding: 5px 9px; font-size: 13px; max-width: 220px; }
+#notes-project { padding: 5px 9px; font-size: 13px; max-width: 220px; }
 #notes-search { flex: 1; min-width: 140px; padding: 6px 12px; font-size: 13px; }
 .list-pick { cursor: pointer; }
 .list-pick:hover { background: rgba(255, 255, 255, 0.05); }

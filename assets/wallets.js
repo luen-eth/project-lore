@@ -89,7 +89,7 @@
   const anchor = $("vault-toggle") || $("servers-toggle") || $("integrations-toggle");
   if (anchor && anchor.nextSibling) actions.insertBefore(toggle, anchor.nextSibling); else actions.append(toggle);
 
-  const panel = el("div", "board wallets");
+  const panel = el("div", "board as-page wallets");
   panel.id = "wallets";
   panel.hidden = true;
   const head = el("div", "board-head");
@@ -122,7 +122,7 @@
   }
   window.closeWalletsPanel = closePanel;
   function open() {
-    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeTodo", "closeMore", "closeVaultPanel", "closeServersPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeBrowserPanel"]) {
+    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeMore", "closeVaultPanel", "closeServersPanel", "closeDatabasesPanel", "closeWhatsappPanel", "closeBrowserPanel"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* stays */ }
     }
     for (const id of ["backup", "profile"]) {
@@ -137,7 +137,7 @@
     load();
   }
   toggle.addEventListener("click", () => { if (panel.hidden) open(); else closePanel(); });
-  for (const id of ["board-toggle", "files-toggle", "todo-toggle", "notes-toggle", "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle", "servers-toggle", "vault-toggle", "databases-toggle"]) {
+  for (const id of ["board-toggle", "files-toggle", "notes-toggle", "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle", "servers-toggle", "vault-toggle", "databases-toggle"]) {
     const other = $(id);
     if (other) other.addEventListener("click", () => { if (!panel.hidden) closePanel(); });
   }

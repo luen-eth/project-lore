@@ -126,7 +126,7 @@
   moreItem.setAttribute("role", "menuitem");
   if (more && more.parentNode) more.parentNode.insertBefore(moreItem, more.nextSibling);
 
-  const panel = el("div", "board servers whatsapp");
+  const panel = el("div", "board as-page servers whatsapp");
   panel.id = "whatsapp";
   panel.hidden = true;
   const head = el("div", "board-head");
@@ -183,7 +183,6 @@
       "closeBoard",
       "closeFiles",
       "closeNotes",
-      "closeTodo",
       "closeMore",
       "closeVaultPanel",
       "closeServersPanel",
@@ -216,7 +215,6 @@
   const OTHER_TOGGLES = [
     "board-toggle",
     "files-toggle",
-    "todo-toggle",
     "notes-toggle",
     "integrations-toggle",
     "profile-toggle",

@@ -67,7 +67,7 @@
   chip.title = loreText("Show the agent browser");
   actions.insertBefore(chip, actions.firstChild);
 
-  const panel = el("div", "board browser-panel");
+  const panel = el("div", "board as-page browser-panel");
   panel.id = "browser-panel";
   panel.hidden = true;
   const head = el("div", "board-head");
@@ -83,13 +83,13 @@
     status.className = "small-text" + (tone ? " " + tone : "");
   }
 
-  const OTHER_TOGGLES = ["board-toggle", "files-toggle", "todo-toggle", "notes-toggle", "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle", "vault-toggle", "servers-toggle"];
+  const OTHER_TOGGLES = ["board-toggle", "files-toggle", "notes-toggle", "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle", "vault-toggle", "servers-toggle"];
   function closePanel() {
     panel.hidden = true;
     toggle.setAttribute("aria-expanded", "false");
   }
   function openPanel() {
-    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeTodo", "closeMore", "closeVaultPanel", "closeServersPanel"]) {
+    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeMore", "closeVaultPanel", "closeServersPanel"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* stays */ }
     }
     for (const id of ["backup", "profile"]) {

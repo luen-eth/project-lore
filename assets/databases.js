@@ -75,7 +75,7 @@
   moreItem.setAttribute("role", "menuitem");
   if (more && more.parentNode) more.parentNode.insertBefore(moreItem, more.nextSibling);
 
-  const panel = el("div", "board servers databases");
+  const panel = el("div", "board as-page servers databases");
   panel.id = "databases";
   panel.hidden = true;
   const head = el("div", "board-head");
@@ -95,14 +95,14 @@
     status.className = "small-text" + (tone ? " " + tone : "");
   }
 
-  const OTHER_TOGGLES = ["board-toggle", "files-toggle", "todo-toggle", "notes-toggle", "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle", "vault-toggle", "servers-toggle"];
+  const OTHER_TOGGLES = ["board-toggle", "files-toggle", "notes-toggle", "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle", "vault-toggle", "servers-toggle"];
   function closePanel() {
     panel.hidden = true;
     toggle.setAttribute("aria-expanded", "false");
     ui.adding = false; ui.editing = null;
   }
   function closeOthers() {
-    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeTodo", "closeMore", "closeVaultPanel", "closeServersPanel", "closeWhatsappPanel"]) {
+    for (const name of ["closeIntegrations", "closeUsers", "closeAgentsPanel", "closeBoard", "closeFiles", "closeNotes", "closeMore", "closeVaultPanel", "closeServersPanel", "closeWhatsappPanel"]) {
       try { if (typeof window[name] === "function") window[name](); } catch (_) { /* a panel that cannot close stays */ }
     }
     for (const id of ["backup", "profile"]) {

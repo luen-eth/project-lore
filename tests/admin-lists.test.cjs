@@ -30,7 +30,7 @@ function fixture() {
   const context = vm.createContext({
     ...require("../assets/i18n.js"),
     state, $: (id) => dom[id] ??= element(), el: element, URLSearchParams,
-    noteItem: (item) => item.title, todoTask: (item) => item.title, todoEntry: (item) => item.title,
+    noteItem: (item) => item.title,
     TOOLS: {}, agentColor: () => "", avatarNode: element, displayName: (agent) => agent,
     relative: () => "", secondsSince: () => 0, notifyPage() {},
   });
@@ -38,55 +38,33 @@ function fixture() {
     source.match(/^const FEED_MAX = .+;$/m)[0],
     section("const lists = {", "async function jsonOf"),
     section("async function loadNotes()", "function noteItem("),
-    section("async function loadTodo()", "function todoTask("),
     section("const activityKey =", "/* ---------- Panels"),
     "this.lists = lists;",
   ].join("\n"), context);
   return context;
 }
 
-for (const kind of ["notes", "todo"]) {
-  test(kind + " ignores late results and errors from a previous project", async () => {
-    const ctx = fixture();
-    const load = kind === "notes" ? ctx.loadNotes : ctx.loadTodo;
-    const pending = [];
-    ctx.api = (url) => new Promise((resolve) => pending.push((ok) => {
-      const project = new URL(url, "https://example.invalid").searchParams.get("project");
-      resolve({ ok, json: async () => ({
-        projects: [], tasks: [{ title: project }], entries: [], notes: [{ title: project }], general: "general",
-      }) });
-    }));
-    for (const success of [true, false]) {
-      ctx.lists[kind + "Project"] = "first";
-      const first = load();
-      ctx.lists[kind + "Project"] = "second";
-      const second = load();
-      pending.pop()(true);
-      await second;
-      pending.pop()(success);
-      await first;
-      assert.equal(ctx.$(kind + "-list").children[0], "second");
-      assert.equal(ctx.$(kind === "notes" ? "notes-status" : "todo-status-line").textContent, "");
-    }
-  });
-}
-
-test("manual filter and paging are sent to the server", async () => {
+test("notes ignores late results and errors from a previous project", async () => {
   const ctx = fixture();
-  ctx.lists.todoStatus = "manual";
-  const requests = [];
-  ctx.api = async (url) => {
-    const query = new URL(url, "https://example.invalid").searchParams;
-    requests.push([query.get("status"), query.get("page")]);
-    return { ok: true, json: async () => ({
-      projects: [], tasks: [{ title: "manual" }], entries: [], general: "general", total: 201, more: true,
-    }) };
-  };
-  await ctx.loadTodo();
-  assert.equal(ctx.$("todo-count").textContent, "201 items");
-  ctx.$("todo-list").children.at(-1).children.at(-1).click();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(requests, [["manual", "0"], ["manual", "1"]]);
+  const pending = [];
+  ctx.api = (url) => new Promise((resolve) => pending.push((ok) => {
+    const project = new URL(url, "https://example.invalid").searchParams.get("project");
+    resolve({ ok, json: async () => ({
+      projects: [], notes: [{ title: project }],
+    }) });
+  }));
+  for (const success of [true, false]) {
+    ctx.lists.notesProject = "first";
+    const first = ctx.loadNotes();
+    ctx.lists.notesProject = "second";
+    const second = ctx.loadNotes();
+    pending.pop()(true);
+    await second;
+    pending.pop()(success);
+    await first;
+    assert.equal(ctx.$("notes-list").children[0], "second");
+    assert.equal(ctx.$("notes-status").textContent, "");
+  }
 });
 
 const event = (id) => ({ id, at: String(id), agent: "a", tool: "log", targets: [], project: "p" + id });

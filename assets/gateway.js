@@ -282,7 +282,7 @@
   });
   // Legacy Settings toggles open their panels directly rather than through
   // showDestination. They must also dismiss Gateway on desktop.
-  for (const id of ["side-toggle", "feed-toggle", "board-toggle", "files-toggle", "notes-toggle", "todo-toggle",
+  for (const id of ["side-toggle", "feed-toggle", "board-toggle", "files-toggle", "notes-toggle",
     "integrations-toggle", "profile-toggle", "agents-toggle", "users-toggle", "backup-toggle",
     "servers-toggle", "vault-toggle", "databases-toggle", "whatsapp-toggle", "wallets-toggle", "browser-toggle"]) {
     $(id)?.addEventListener("click", () => { if (!panel.hidden) closePanel(); });

@@ -94,9 +94,8 @@
         <button type="button" class="nav-pill" data-view="board" aria-label="Tasks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.801 10A10 10 0 1 1 17 3.335"/><path d="m9 11 3 3L22 4"/></svg><span>Tasks</span></button>
         <button type="button" class="nav-pill" data-view="files" aria-label="Files"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>Files</span></button>
         <details class="nav-more">
-          <summary><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg><span>More</span></summary>
+          <summary aria-label="More" title="More"><svg class="nav-more-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
           <button class="nav-pill" type="button" data-view="notes" title="Notes kept for the projects"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5h9l4 4v13h-13z"/><path d="M14.5 3.5v4h4M8.5 12h7M8.5 15.5h7M8.5 8.5h3"/></svg><span>Notes</span></button>
-          <button class="nav-pill" type="button" data-view="todo" title="The to-do list"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="5" height="5" rx="1"/><path d="M4.8 15.8l1.4 1.4 2.6-2.8M11.5 7h9M11.5 16.5h9"/></svg><span>To-do</span></button>
           <button class="nav-pill" type="button" data-view="vaults" title="The file vault (encrypted)"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="12" cy="12" r="3.2"/><path d="M12 8.8v1M12 14.2v1M8.8 12h1M14.2 12h1M6.5 19.5v1.5M17.5 19.5v1.5"/></svg><span>Vaults</span></button>
           <button class="nav-pill" type="button" data-view="wallets" title="Wallets: lore signs for the agents, never handing out a key" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H17v3"/><rect x="4" y="8" width="16" height="11" rx="2"/><path d="M15 13.5h5"/><circle cx="16" cy="13.5" r=".6"/></svg><span>Wallets</span></button>
         </details>
@@ -153,7 +152,6 @@
       <button id="side-toggle" class="ghost only-narrow" type="button" aria-expanded="false">Overview</button>
       <button id="feed-toggle" class="ghost only-medium" type="button" aria-expanded="false">Activity</button>
       <button id="board-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="board">Board</button>
-      <button id="todo-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="todo">To-do</button>
       <button id="notes-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="notes">Notes</button>
       <button id="files-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="files">Files</button>
       <button id="integrations-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="integrations">Integrations</button>
@@ -366,9 +364,8 @@
 
 
 
-  <!-- Notes: per project. To-do: one list across everything (the board's
-       open tasks and the note-style to-dos). -->
-  <div id="notes" class="board notes-panel" role="region" aria-labelledby="notes-title" hidden>
+  <!-- Notes: per project. -->
+  <div id="notes" class="board as-page notes-panel" role="region" aria-labelledby="notes-title" hidden>
     <div class="board-head">
       <h2 id="notes-title">Notes</h2>
       <span id="notes-count" class="muted small-text"></span>
@@ -398,43 +395,7 @@
     </div>
   </div>
 
-  <div id="todo" class="board todo-panel" role="region" aria-labelledby="todo-title" hidden>
-    <div class="board-head">
-      <h2 id="todo-title">To-do</h2>
-      <span id="todo-count" class="muted small-text"></span>
-    </div>
-    <div class="board-filters">
-      <select id="todo-status" aria-label="Status">
-        <option value="open" selected>Open</option>
-        <option value="done">Done</option>
-        <option value="all">All</option>
-        <option value="manual">Manual only</option>
-      </select>
-      <select id="todo-project" aria-label="Project"></select>
-    </div>
-    <p id="todo-status-line" class="small-text list-status" role="status"></p>
-    <div class="board-scroll">
-      <section>
-        <form id="todo-form" class="board-form" autocomplete="off" hidden>
-          <h4>Add to the list</h4>
-          <label class="board-field"><span>What needs doing</span>
-            <input id="todo-new-title" type="text" maxlength="200" required>
-          </label>
-          <label class="board-field"><span>Details (optional)</span>
-            <textarea id="todo-new-body" maxlength="20000"></textarea>
-          </label>
-          <label class="board-field"><span>Project (optional; empty for general)</span>
-            <input id="todo-new-project" type="text" maxlength="100" list="todo-projects" placeholder="general" spellcheck="false">
-          </label>
-          <datalist id="todo-projects"></datalist>
-          <div class="board-form-actions"><button class="ghost small" type="submit">Add</button></div>
-        </form>
-        <ul id="todo-list" class="board-list"></ul>
-      </section>
-    </div>
-  </div>
-
-  <div id="backup" class="backup" hidden>
+  <div id="backup" class="backup as-page" hidden>
     <h2>Backup and restore</h2>
     <p class="muted small-text backup-note">JSON holds the memories, the board, the files and the profile: portable, and it can be merged into another lore. The full database is everything, an exact copy.</p>
     <h4>JSON backup</h4>
@@ -473,7 +434,7 @@
     <input id="full-file" type="file" accept=".sqlite,.db,application/vnd.sqlite3,application/x-sqlite3,application/octet-stream" hidden>
   </div>
 
-  <div id="profile" class="profile" hidden>
+  <div id="profile" class="profile as-page" hidden>
     <h2>Profile and rules</h2>
     <p id="profile-status" class="small-text" role="status"></p>
     <div class="profile-fields">
@@ -593,7 +554,7 @@
     </form>
   </div>
 
-  <div id="users" class="board users" hidden>
+  <div id="users" class="board as-page users" hidden>
     <div class="board-head">
       <h2>Users</h2>
       <span id="users-count" class="muted small-text"></span>
@@ -723,7 +684,7 @@
     </div>
   </div>
 
-  <div id="board" class="board" hidden>
+  <div id="board" class="board as-page" hidden>
     <div class="board-head">
       <h2>Board</h2>
       <div class="board-tabs" role="tablist" aria-label="Board sections">
@@ -805,7 +766,7 @@
     <datalist id="board-projects"></datalist>
   </div>
 
-  <div id="files" class="board files" hidden>
+  <div id="files" class="board as-page files" hidden>
     <div class="board-head">
       <h2>Files</h2>
       <span id="files-count" class="muted small-text"></span>
@@ -863,7 +824,7 @@
     <datalist id="files-projects"></datalist>
   </div>
 
-  <div id="integrations" class="board integrations" hidden>
+  <div id="integrations" class="board as-page integrations" hidden>
     <div class="board-head">
       <h2>Integrations</h2>
       <span id="integrations-count" class="muted small-text"></span>
@@ -1082,7 +1043,6 @@
     <button id="more-graph" class="ghost" type="button" role="menuitem">Memory graph</button>
     <button id="more-agents-menu" class="ghost" type="button" role="menuitem">Agents and terminals</button>
     <button id="more-settings" class="ghost" type="button" role="menuitem">Graph mode</button>
-    <button id="more-todo" class="ghost" type="button" role="menuitem">To-do list</button>
     <button id="more-notes" class="ghost" type="button" role="menuitem">Notes</button>
     <button id="more-integrations" class="ghost" type="button" role="menuitem">Integrations</button>
     <a class="ghost" role="menuitem" href="/admin/gateway" data-gateway-manage aria-controls="gateway" aria-expanded="false" hidden>Lore Gateway</a>
