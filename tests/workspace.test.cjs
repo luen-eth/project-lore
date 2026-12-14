@@ -4,7 +4,60 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const vm = require("node:vm");
-const { workspaceHistory } = require("../assets/bento.js");
+const { workspaceHistory, waitingMessages, createGatewayInbox } = require("../assets/bento.js");
+
+test("the bell keeps unread messages and undelivered handoffs in board order", () => {
+  const messages = [
+    { id: 4, kind: "message", read_by: [] },
+    { id: 3, kind: "message", read_by: ["reader"] },
+    { id: 2, kind: "handoff", delivered_at: null, read_by: [] },
+    { id: 1, kind: "handoff", delivered_at: "2026-01-01", read_by: [] },
+  ];
+  assert.deepEqual(waitingMessages(messages).map(m => m.id), [4, 2]);
+  assert.deepEqual(waitingMessages([]), []);
+});
+
+test("a session change discards the old Gateway inbox even during a response", async () => {
+  let manager = true, finish, signal;
+  const inbox = createGatewayInbox(async (path, options) => {
+    assert.equal(path, "/admin/api/gateway/notifications");
+    signal = options.signal;
+    return { ok: true, json: () => new Promise(resolve => { finish = resolve; }) };
+  }, () => manager, () => {});
+  const pending = inbox.load();
+  await Promise.resolve();
+  manager = false;
+  inbox.reset();
+  finish([{ id: "old" }]);
+  await pending;
+  assert.equal(signal.aborted, true);
+  assert.equal(inbox.items, null);
+  await inbox.load();
+  assert.equal(signal.aborted, true);
+});
+
+test("a Gateway action supersedes polling and only revocation clears cached requests on failure", async () => {
+  const calls = [];
+  const inbox = createGatewayInbox(() => new Promise(resolve => calls.push(resolve)), () => true, () => {});
+  const poll = inbox.load();
+  await inbox.load();
+  assert.equal(calls.length, 1);
+  const afterAction = inbox.load(true);
+  calls[1]({ ok: true, json: async () => [{ id: "new" }] });
+  await afterAction;
+  calls[0]({ ok: true, json: async () => [{ id: "stale" }] });
+  await poll;
+  assert.deepEqual(inbox.items, [{ id: "new" }]);
+  const failure = inbox.load();
+  calls[2]({ ok: false, status: 503 });
+  await failure;
+  assert.equal(inbox.failed, true);
+  assert.deepEqual(inbox.items, [{ id: "new" }]);
+  const revoked = inbox.load();
+  calls[3]({ ok: false, status: 403 });
+  await revoked;
+  assert.deepEqual(inbox.items, []);
+});
 
 test("dashboard history uses UTC dates, distinct authors and both ends of a link", () => {
   const created_at = "2026-01-01T00:03:00Z";

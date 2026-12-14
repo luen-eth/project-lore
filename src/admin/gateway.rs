@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 
 const PAGE: &str = "/admin/gateway";
 const MAP: &str = "/admin/gateway/map";
+const NOTIFICATIONS: &str = "/admin/api/gateway/notifications";
 const ACTION: &str = "/admin/gateway/action";
 const STYLE_PATH: &str = "/admin/gateway.css";
 const SCRIPT_PATH: &str = "/admin/gateway.js";
@@ -19,6 +20,7 @@ pub(super) const MAP_SCRIPT: &str = include_str!("../../assets/gateway-map.js");
 
 pub(super) const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", PAGE, Access::Everything),
+    ("GET", NOTIFICATIONS, Access::Everything),
     ("GET", MAP, Access::SignedIn),
     // Static shell assets contain no Gateway data, like the other admin assets.
     ("GET", STYLE_PATH, Access::Public),
@@ -30,6 +32,7 @@ pub(super) const ROUTES: &[(&str, &str, Access)] = &[
 pub(super) fn routes() -> Router<Arc<Admin>> {
     Router::new()
         .route(PAGE, get(settings))
+        .route(NOTIFICATIONS, get(notifications))
         .route(MAP, get(map))
         .route(
             STYLE_PATH,
@@ -111,6 +114,36 @@ async fn settings(State(admin): State<Arc<Admin>>, Query(query): Query<PageQuery
     match render_settings(node, query.peer.as_deref(), admin.task_runner.as_ref()).await {
         Ok(html) => page("Lore Gateway", &html),
         Err(_) => page("Lore Gateway", "<p>Gateway data is unavailable.</p>"),
+    }
+}
+
+// Read the local inbox only. The bell never needs the directory, exported
+// records, resource names, approval forms or operation results.
+async fn notifications(State(admin): State<Arc<Admin>>) -> Response {
+    let Some(node) = admin.gateway.clone() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let result = tokio::task::spawn_blocking(move || -> lore_gateway::Result<_> {
+        let mut pending = Vec::new();
+        for notice in node.capability_notices()? {
+            if notice.inbound && notice.state == "pending" {
+                pending.push(json!({
+                    "id": notice.id, "alias": notice.alias, "hours": notice.hours, "kind": "access"
+                }));
+            }
+        }
+        for notice in node.notifications()? {
+            if notice.inbound && notice.state == "pending" {
+                pending.push(json!({
+                    "id": notice.id, "alias": notice.alias, "hours": notice.hours, "kind": "text"
+                }));
+            }
+        }
+        Ok(pending)
+    }).await;
+    match result {
+        Ok(Ok(pending)) => Json(pending).into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 
@@ -310,7 +343,8 @@ async fn render_settings(node: &Node, peer: Option<&str>, runner: Option<&Arc<cr
         let scopes: Vec<&str> = notice.scopes.iter().map(|s| s.label()).collect();
         let _ = write!(
             out,
-            "<article><h3>{}</h3><p>{direction} · {} · {label}</p><p>{}</p>",
+            r#"<article id="notifications-text-{}"><h3>{}</h3><p>{direction} · {} · {label}</p><p>{}</p>"#,
+            escaped(&notice.id),
             escaped(&notice.alias),
             escaped(&notice.state),
             scopes.join(", ")
@@ -583,7 +617,7 @@ fn render_capabilities(out:&mut String,node:&Node,runner:Option<&Arc<crate::task
     if notices.is_empty(){out.push_str("<p>No capability permission requests yet. Select a Lore in Discover Lore to request access.</p>");}
     for notice in notices {
         let label=notice.package.map(Package::label).unwrap_or("Custom");
-        let _=write!(out,"<article><h3>{}</h3><p>{} · {label} · {}</p><p>{}</p>",escaped(&notice.alias),if notice.inbound{"Incoming"}else{"Sent"},escaped(&notice.state),notice.capabilities.iter().map(|c|c.label()).collect::<Vec<_>>().join(", "));
+        let _=write!(out,r#"<article id="notifications-access-{}"><h3>{}</h3><p>{} · {label} · {}</p><p>{}</p>"#,escaped(&notice.id),escaped(&notice.alias),if notice.inbound{"Incoming"}else{"Sent"},escaped(&notice.state),notice.capabilities.iter().map(|c|c.label()).collect::<Vec<_>>().join(", "));
         if notice.state=="approved"{let _=write!(out,"<p>{} minutes remaining</p>",((notice.until-now()).max(0)+59)/60);}
         if notice.inbound&&notice.state=="pending" {
             out.push_str(&form("capability_approve"));out.push_str(&hidden("id",&notice.id));

@@ -96,5 +96,5 @@ test("closing the top-bar menu keeps the last known update indicator", () => {
   assert.equal(elements["update-toggle"].expanded, "false");
   // Only sign-out and permission loss may clear the badge outside renderSelfUpdate.
   assert.equal(adminJs.match(/classList\.remove\("has-update"\)/g).length, 2);
-  assert.match(bentoCss, /\.menu:not\(#update-menu\)\s*\{\s*left: var\(--gutter-l\)/);
+  assert.match(bentoCss, /\.menu:not\(#update-menu, #alerts-menu\)\s*\{\s*left: var\(--gutter-l\)/);
 });

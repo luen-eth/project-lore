@@ -120,7 +120,7 @@
     for (const link of panel.querySelectorAll(".gateway-tabs a")) {
       const url = gatewayTarget(link.href, location.origin);
       const active = current && url && url.pathname === current.pathname &&
-        (url.hash === "#notifications") === (current.hash === "#notifications");
+        (url.hash === "#notifications") === current.hash.startsWith("#notifications");
       link.classList.toggle("active", !!active);
       if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
     }
@@ -138,8 +138,16 @@
     try { target = current?.hash && document.getElementById(decodeURIComponent(current.hash.slice(1))); }
     catch (_) { /* An invalid fragment falls back to the section heading. */ }
     title.focus({ preventScroll: true });
-    if (target && content.contains(target)) target.scrollIntoView({ block: "start" });
-    else $("gateway-scroll").scrollTop = 0;
+    if (!target && current?.hash.startsWith("#notifications-")) target = $("notifications");
+    if (target && content.contains(target)) {
+      const details = target.closest("details");
+      if (details) details.open = true;
+      if (target.matches("article")) {
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+      }
+      target.scrollIntoView({ block: "start" });
+    } else $("gateway-scroll").scrollTop = 0;
   }
 
   function syncCapabilityForm(form) {
@@ -210,6 +218,7 @@
         address(current, true);
       }
       showContent(content.firstElementChild);
+      if (options.method === "POST") notifyPage("gateway");
     },
   });
 

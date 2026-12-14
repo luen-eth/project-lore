@@ -2853,7 +2853,7 @@ function showLogin() {
   closeAgentsPanel();
   resetAgentsPanel();
   closeBoard();
-  Object.assign(board, { data: null, tab: "tasks", filter: "open", project: "" });
+  Object.assign(board, { data: null, failed: false, tab: "tasks", filter: "open", project: "" });
   closeFiles();
   resetFiles();
   closeRename();
@@ -4448,7 +4448,7 @@ $("profile-save").addEventListener("click", async () => {
    admin is typing only replaces the lists and the select options. */
 const board = {
   tab: "tasks", filter: "open", project: "",
-  data: null, loading: null, again: false, timer: null,
+  data: null, failed: false, loading: null, again: false, timer: null,
 };
 const TASK_FILTERS = [["open", loreText("Open")], ["done", loreText("Done")], ["all", loreText("All")], ["manual", loreText("Manual")]];
 const TASK_ACTIONS = {
@@ -4509,13 +4509,18 @@ function loadBoard() {
         board.again = false;
         const response = await api("/admin/api/board?limit=300");
         if (!response.ok) throw new Error("failed");
-        board.data = await response.json();
+        const data = await response.json();
+        if ($("app").hidden) return;
+        board.data = data;
+        board.failed = false;
         state.openTasks = board.data.counts.open_tasks;
         renderStats();
         notifyPage("board");
         if (!$("board").hidden) renderBoard();
       } while (board.again);
     } catch (_) {
+      board.failed = true;
+      notifyPage("board-error");
       if (!$("board").hidden) boardStatus(loreText("The board could not be loaded."), "bad");
     } finally {
       board.loading = null;
@@ -4859,6 +4864,7 @@ async function updateTask(task, action, row) {
 
 function renderMessages() {
   const list = $("message-list");
+  const focused = list.contains(document.activeElement) && document.activeElement.id;
   list.replaceChildren();
   const messages = board.data.messages.filter((m) => !board.project || m.project === board.project);
   if (!messages.length) {
@@ -4868,11 +4874,14 @@ function renderMessages() {
     return;
   }
   for (const message of messages) list.append(messageItem(message));
+  if (focused) $(focused)?.focus({ preventScroll: true });
 }
 
 function messageItem(message) {
   const handoff = message.kind === "handoff";
   const item = el("li", "board-item " + message.kind);
+  item.id = "board-message-" + message.id;
+  item.tabIndex = -1;
   const head = el("div", "board-item-head");
   const to = handoff ? loreText("next agent on {0}", message.project) : message.to_agent || "everyone";
   const when = el("span", "board-id", ago(message.created_at));

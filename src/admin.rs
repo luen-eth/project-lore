@@ -1527,6 +1527,7 @@ async fn guard(State(admin): State<Arc<Admin>>, mut request: Request, next: Next
     }
     if access == Access::Everything && !user.perms.is_all() {
         if pattern.starts_with("/admin/gateway")
+            || pattern.starts_with("/admin/api/gateway/")
             || pattern.starts_with("/admin/api/security-update")
             || pattern.starts_with("/admin/api/self-update")
         {
@@ -10245,6 +10246,54 @@ mod tests {
                 .unwrap()
                 .contains("cannot be checked at this address")
         );
+    }
+
+    #[tokio::test]
+    async fn gateway_bell_only_returns_actionable_requests_to_managers() {
+        let (base, admin) = serve_configured(
+            None,
+            Router::new(),
+            SignInOptions::default(),
+            None,
+            Admin::with_gateway,
+        )
+        .await;
+        let path = "/admin/api/gateway/notifications";
+        assert_eq!(
+            get_as(&base, path, "").await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            get_as(&base, path, "viewer-token").await.status(),
+            StatusCode::FORBIDDEN
+        );
+        // Exercise the two local inboxes without needing a relay or live peers.
+        let db = rusqlite::Connection::open(admin.db.data_dir().join("gateway-node.sqlite")).unwrap();
+        db.execute_batch(
+            "INSERT INTO capability_notices
+                (id,peer,alias,inbound,package,capabilities,hours,state,until) VALUES
+                ('one','peer','First',1,'null','[]',2,'pending',unixepoch()+3600),
+                ('sent','peer','Sent',0,'null','[]',1,'pending',unixepoch()+3600),
+                ('old','peer','Expired',1,'null','[]',1,'pending',unixepoch()-60);
+             INSERT INTO notifications
+                (id,peer,alias,inbound,template,scopes,hours,state,until) VALUES
+                ('two','peer','Second',1,'null','[]',1,'pending',unixepoch()+3600),
+                ('done','peer','Approved',1,'null','[]',1,'approved',unixepoch()+3600);",
+        )
+        .unwrap();
+        drop(db);
+        let response = get_as(&base, path, "admin-token").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!([
+                {"id":"one","kind":"access","alias":"First","hours":2},
+                {"id":"two","kind":"text","alias":"Second","hours":1}
+            ])
+        );
+        let page = get_as(&base, "/admin/gateway", "admin-token").await.text().await.unwrap();
+        assert!(page.contains(r#"id="notifications-access-one""#));
+        assert!(page.contains(r#"id="notifications-text-two""#));
     }
 
     #[tokio::test]

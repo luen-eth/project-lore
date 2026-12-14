@@ -1466,7 +1466,8 @@ memories, terminal output and the reply language in **Profile and rules** intact
 | Explore a project | Select a recent project in the sidebar. Choose **Projects** for the full list, sessions and project management. |
 | Inspect connections | **Graph** in the sidebar or the expand button on the Overview graph. |
 | Check an agent | **Agents** for recent activity, available terminals and the agent management panel. |
-| Assign work or read a handoff | **Tasks** opens the board. Switch between **Tasks** and **Messages**. The bell also opens board messages. |
+| Assign work or read a handoff | **Tasks** opens the board. Switch between **Tasks** and **Messages**. |
+| Check notifications | The bell shows unread messages and undelivered handoff notes. Users with all permissions also see incoming Lore Gateway requests awaiting review. Select a row to open it or choose **All messages** for the full board inbox. |
 | Browse project files | **Files** for the folder tree, search and previous versions. |
 | Open notes, personal tasks or vaults | **More** contains **Notes**, **To-do**, **Vaults** and **Wallets** when available. |
 | Manage services or backups | **Settings** near the bottom of the sidebar. The menu depends on your permissions. |

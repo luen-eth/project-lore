@@ -40,7 +40,50 @@ function workspaceHistory(brain, tasks, now = Date.now()) {
     tasks: days.map((day) => opened.get(day) || 0),
   };
 }
-if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreUsage, workspaceHistory };
+
+function waitingMessages(messages) {
+  return messages.filter((message) =>
+    message.kind === "handoff" ? !message.delivered_at : !message.read_by.length);
+}
+
+// A completed Gateway action or a new session supersedes a slow poll.
+function createGatewayInbox(api, mayManage, changed) {
+  let request = null;
+  return {
+    items: null, failed: false,
+    reset() {
+      request?.abort();
+      request = null;
+      this.items = null;
+      this.failed = false;
+      changed();
+    },
+    async load(force = false) {
+      if (!mayManage() || (request && !force)) return;
+      request?.abort();
+      request = new AbortController();
+      const { signal } = request;
+      try {
+        const response = await api("/admin/api/gateway/notifications", { signal });
+        if (signal.aborted) return;
+        if (response.status === 403) this.items = [];
+        const items = response.ok ? await response.json() : null;
+        if (signal.aborted) return;
+        if (!Array.isArray(items)) throw new Error("gateway");
+        this.items = items;
+        this.failed = false;
+      } catch (_) {
+        if (signal.aborted) return;
+        this.failed = true;
+      }
+      request = null;
+      changed();
+    },
+  };
+}
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { ...LoreUsage, workspaceHistory, waitingMessages, createGatewayInbox };
+}
 
 (() => {
   "use strict";
@@ -698,11 +741,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   $("more-memories").addEventListener("click", () => showDestination("memories"));
   $("more-graph").addEventListener("click", () => showDestination("graphview"));
 
-  /* ---------- Menus: Agents and Settings ---------- */
+  /* ---------- Rail and top-bar menus ---------- */
 
   const menus = {
     agents: { button: $("agents-page-menu"), menu: $("agents-menu") },
     settings: { button: $("settings-open"), menu: $("settings-menu") },
+    alerts: { button: $("alerts"), menu: $("alerts-menu"), drop: true },
     update: { button: $("update-toggle"), menu: $("update-menu"), drop: true },
   };
   function closeMenus(except) {
@@ -721,6 +765,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     if (wasOpen) { closeMenus(); return false; }
     menu.hidden = false;
     button.setAttribute("aria-expanded", "true");
+    if (name === "alerts") {
+      renderBell();
+      $("alerts-list").scrollTop = 0;
+    }
     // Anchor beside the rail or below a top-bar button, keeping the menu in the viewport.
     const anchor = (from || button).getBoundingClientRect();
     const box = menu.getBoundingClientRect();
@@ -732,7 +780,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       : Math.max(8, Math.min(anchor.top, window.innerHeight - box.height - 16));
     menu.style.setProperty("--menu-left", Math.round(left) + "px");
     menu.style.setProperty("--menu-top", Math.round(top) + "px");
-    const first = menu.querySelector("button:not([hidden]):not([disabled])");
+    const first = menu.querySelector(name === "alerts"
+      ? '[role="menuitem"]:not([hidden])' : "button:not([hidden]):not([disabled])");
     if (first) first.focus({ preventScroll: true });
     return true;
   }
@@ -1092,7 +1141,6 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   }, true);
   $("workspace-profile").addEventListener("click", () => showDestination("profile"));
   $("all-projects").addEventListener("click", () => openView("projects"));
-  $("alerts").addEventListener("click", () => openBoard("messages"));
   $("tasks-all").addEventListener("click", () => {
     board.filter = "all";
     $("board-project").value = "";
@@ -1475,19 +1523,101 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     });
   }
 
-  /* ---------- Unread board messages ---------- */
+  /* ---------- Notifications ---------- */
 
-  function waitingMessages() {
-    if (!board.data) return [];
-    return board.data.messages.filter((message) => (message.kind === "handoff" ? !message.delivered_at : !message.read_by.length));
+  const mayManageGateway = () => ALL_PERMISSIONS.every(can);
+  const gatewayAlerts = createGatewayInbox(api, mayManageGateway, renderBell);
+
+  function alertRow(tag, id, image, title, detail) {
+    const row = el(tag, "alert-row");
+    row.id = id;
+    row.setAttribute("role", "menuitem");
+    const copy = el("span", "alert-copy");
+    copy.append(el("strong", "", title), el("small", "", detail));
+    row.append(image, copy);
+    return row;
   }
   function renderBell() {
-    const waiting = waitingMessages().length;
+    const manage = mayManageGateway();
+    const requests = manage ? gatewayAlerts.items || [] : [];
+    const messages = waitingMessages(board.data?.messages || []);
+    const waiting = requests.length + messages.length;
     const bell = $("alerts");
     bell.classList.toggle("unread", waiting > 0);
-    bell.title = loreText("Board messages") + (waiting ? ` (${waiting})` : "");
+    bell.title = loreText("Notifications") + (waiting ? ` (${waiting})` : "");
     bell.setAttribute("aria-label", bell.title);
+    $("alerts-count").textContent = String(waiting);
+    $("alerts-count").hidden = !waiting;
+    const list = $("alerts-list");
+    if (menus.alerts.menu.hidden) {
+      list.replaceChildren();
+      return;
+    }
+    const focused = list.contains(document.activeElement) && document.activeElement.id;
+    const rows = document.createDocumentFragment();
+    if (requests.length) rows.append(el("div", "menu-head", "Lore Gateway"));
+    for (const request of requests) {
+      const target = `notifications-${request.kind}-${request.id}`;
+      const title = request.kind === "text" ? loreText("{0} requested text sharing", request.alias)
+        : loreText("{0} requested access", request.alias);
+      const shield = icon(["M12 3 4.5 6v5c0 5 3 8 7.5 10 4.5-2 7.5-5 7.5-10V6z", "M12 8v4m0 3h.01"], 18);
+      const row = alertRow("a", "alert-" + target, shield, title, loreText("Requested duration {0} hour(s)", request.hours));
+      row.href = "/admin/gateway#" + encodeURIComponent(target);
+      rows.append(row);
+    }
+    if (messages.length) rows.append(el("div", "menu-head", loreText("Agent messages")));
+    for (const message of messages) {
+      const name = displayName(message.from_agent);
+      const title = message.kind === "handoff" ? loreText("{0} left a handoff note", name) : loreText("{0} left a message", name);
+      const row = alertRow("button", "alert-message-" + message.id, avatarNode(message.from_agent, "small"),
+        title, message.body.trim().slice(0, 180));
+      row.type = "button";
+      row.dataset.message = message.id;
+      row.append(el("span", "alert-time", since(message.created_at)));
+      row.title = [message.project, shortDate(message.created_at)].filter(Boolean).join(" · ");
+      rows.append(row);
+    }
+    list.replaceChildren(rows);
+    if (focused) ($(focused) || $("alerts-messages")).focus({ preventScroll: true });
+    const status = $("alerts-status");
+    const errors = [];
+    if (manage && gatewayAlerts.failed) errors.push(loreText("Could not refresh Gateway notifications."));
+    if (board.failed) errors.push(loreText("The board could not be loaded."));
+    const loading = !board.data || (manage && !gatewayAlerts.items);
+    status.textContent = errors.join(" ") || (waiting ? "" : loading ? loreText("Loading…") : loreText("No new notifications."));
+    status.hidden = !status.textContent;
   }
+
+  menus.alerts.button.addEventListener("click", () => {
+    if (!openMenu("alerts")) return;
+    gatewayAlerts.load();
+    if (!board.loading) loadBoard();
+  });
+  menus.alerts.menu.addEventListener("click", (event) => {
+    const item = event.target.closest('[role="menuitem"]');
+    if (!item) return;
+    closeMenus();
+    if (item.tagName === "A") return; // Gateway handles its own links.
+    board.project = "";
+    $("board-project").value = "";
+    openBoard("messages");
+    const message = $("board-message-" + item.dataset.message);
+    if (message) {
+      message.focus({ preventScroll: true });
+      message.scrollIntoView({ block: "center" });
+    } else {
+      $("board-tab-messages").focus();
+    }
+  });
+  menus.alerts.menu.addEventListener("keydown", (event) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const items = [...menus.alerts.menu.querySelectorAll('[role="menuitem"]:not([hidden])')];
+    const next = items.indexOf(document.activeElement) + (event.key === "ArrowDown" ? 1 : -1);
+    if (event.key === "Home") items[0].focus();
+    else if (event.key === "End") items.at(-1).focus();
+    else items[(next + items.length) % items.length].focus();
+  });
 
   /* ---------- Files and notes card ---------- */
 
@@ -1598,6 +1728,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       renderAgentsCard();
     } else if (what === "board") {
       renderBoardCard(); renderTrends();
+    } else if (what === "board-error") {
+      renderBell();
+    } else if (what === "gateway") {
+      gatewayAlerts.load(true);
     } else if (what === "feed") {
       stampFeed();
       const latest = state.feed[0];
@@ -1607,6 +1741,8 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       if (FILE_TOOLS.has(latest.tool)) { clearTimeout(filesTimer); filesTimer = setTimeout(loadRecentFiles, 400); }
     } else if (what === "session") {
       updateProfile();
+      gatewayAlerts.reset();
+      gatewayAlerts.load();
       loadBoard();
       loadRecentFiles();
     }
@@ -1623,6 +1759,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     renderAgentsCard();
   }, 15000);
   setInterval(() => { if (!app.hidden && !document.hidden) { loadBoard(); loadRecentFiles(); } }, 60000);
+  setInterval(() => { if (!app.hidden && !document.hidden) gatewayAlerts.load(); }, 30000);
   setInterval(() => { if (!app.hidden && !document.hidden && typeof loadSelfUpdate === "function") loadSelfUpdate(); }, 300000);
 
   /* Signing out closes what this file opened. */
@@ -1632,6 +1769,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
       $("memory-notice").hidden = true;
       $("task-rows").replaceChildren(); $("bento-agents").replaceChildren(); $("recent-projects").replaceChildren();
       closeMenus(); closeAgentMenu(); app.classList.remove("view-graph"); memoriesView.hidden = true;
+      gatewayAlerts.reset();
       clearTimeout(ai.timer); ai.data = null; strip.hidden = true;
     }
   }).observe(app, { attributes: true, attributeFilter: ["hidden"] });
