@@ -5,8 +5,8 @@
 //! embedded resource, anything larger as an authenticated download URL),
 //! `vault_file_save` saves small content, `vault_file_upload_url` hands out
 //! a single-use upload URL for a larger file. `GET /vault/files/{uid}` and
-//! `PUT /vault/upload/{ticket}` serve those URLs behind the agent's own
-//! token.
+//! `PUT /vault/upload/{ticket}` require the agent's token. Only the latter
+//! also accepts a single-file proof issued to an OAuth client.
 //!
 //! Who reads: by the file's `agent_access` (`all`, `chosen` with the
 //! stricter-of rule for the token and the session agent, or `none`); an
@@ -105,7 +105,8 @@ pub struct VaultFileUploadUrlArgs {
     pub name: String,
     /// The exact size in bytes.
     pub size: u64,
-    /// Its SHA-256 (hex), checked after the upload when given.
+    /// SHA-256 (64 hex digits). Include this for an OAuth upload without
+    /// a local token. Compute it from the exact file bytes before calling.
     pub sha256: Option<String>,
     /// The folder; default `agents/<you>` (in a run `runs/<task>-<project>`).
     pub folder: Option<String>,
@@ -951,6 +952,17 @@ impl Lore {
             let (name, notice) = place(&this.db, &this.file_vault, &caller, &folder, &name).map_err(internal)?;
             let token = crate::db::random_hex(32).map_err(internal)?;
             let expires = crate::db::unix_now() + TICKET_SECONDS;
+            // Hosted MCP clients cannot export their OAuth bearer to a shell.
+            // Bind the upload proof to these exact bytes and to the original
+            // grant. A URL on its own is still insufficient.
+            let proof = if caller.via == "oauth" && !internal_listener && args.sha256.is_some() {
+                let access = parts.extensions.get::<crate::auth::OAuthAccessHash>()
+                    .ok_or("missing OAuth authorization for this upload")?;
+                let secret = crate::db::random_hex(32).map_err(internal)?;
+                Some((secret, access.0.clone()))
+            } else {
+                None
+            };
             let ticket = Ticket {
                 token_agent: caller.agent.clone(),
                 label: caller.label.clone(),
@@ -965,6 +977,10 @@ impl Lore {
                 content_type: args.content_type.clone().unwrap_or_default(),
                 size: args.size,
                 sha256: args.sha256.as_ref().map(|s| s.trim().to_ascii_lowercase()),
+                oauth: proof.as_ref().map(|(secret, access_hash)| filevault::UploadProof {
+                    proof_hash: crate::oauth::token_hash(secret),
+                    access_hash: access_hash.clone(),
+                }),
                 expires,
             };
             {
@@ -981,16 +997,37 @@ impl Lore {
                 out.push_str(&notice);
                 out.push_str(".\n");
             }
-            out.push_str(&format!(
-                "Upload URL for {path} ({} bytes), valid for 15 minutes, once, and only with your own lore token:\n{url}\n\n\
-                 curl -fsS -X PUT -H \"Authorization: Bearer ${variable}\" --data-binary @./FILE '{url}'\n\
-                 python3 - <<'EOF'\nimport os, urllib.request as u\nr = u.Request('{url}', data=open('FILE','rb').read(), method='PUT', headers={{'Authorization': 'Bearer ' + os.environ['{variable}']}})\nprint(u.urlopen(r).read().decode())\nEOF\n\
-                 node -e 'const fs=require(\"fs\");fetch(\"{url}\",{{method:\"PUT\",headers:{{authorization:\"Bearer \"+process.env.{variable}}},body:fs.readFileSync(\"FILE\")}}).then(r=>r.text()).then(console.log)'\n\n\
-                 Replace FILE with the file's path. The upload must be exactly {} bytes{}.",
-                args.size,
-                args.size,
-                if args.sha256.is_some() { " with the SHA-256 you gave" } else { "" }
-            ));
+            if let Some((secret, _)) = proof {
+                out.push_str(&format!(
+                    "Upload URL for {path} ({} bytes). Replace ./FILE with the local file path. \
+                     Run this command on the machine holding the file. No local Lore token is needed. \
+                     Keep the URL and header private. They work together once, for up to 15 minutes, \
+                     only for the size and SHA-256 you gave.\n{url}\n\n\
+                     curl -fsS --upload-file ./FILE --header @- '{url}' <<'LORE_UPLOAD'\n\
+                     Authorization: LoreUpload {secret}\nLORE_UPLOAD\n",
+                    args.size
+                ));
+            } else if caller.via == "oauth" && !internal_listener {
+                out.push_str(&format!(
+                    "For a file on disk, call vault_file_upload_url again with sha256 \
+                     (the first field of `shasum -a 256 ./FILE` or `sha256sum ./FILE`). \
+                     No local token is needed. Do not ask for or extract one.\n\n\
+                     Only for clients that already send an authenticated PUT, this URL for \
+                     {path} ({} bytes) works once for up to 15 minutes:\n{url}",
+                    args.size
+                ));
+            } else {
+                out.push_str(&format!(
+                    "Upload URL for {path} ({} bytes), valid for 15 minutes, once, and only with your own lore token:\n{url}\n\n\
+                     curl -fsS -X PUT -H \"Authorization: Bearer ${variable}\" --data-binary @./FILE '{url}'\n\
+                     python3 - <<'EOF'\nimport os, urllib.request as u\nr = u.Request('{url}', data=open('FILE','rb').read(), method='PUT', headers={{'Authorization': 'Bearer ' + os.environ['{variable}']}})\nprint(u.urlopen(r).read().decode())\nEOF\n\
+                     node -e 'const fs=require(\"fs\");fetch(\"{url}\",{{method:\"PUT\",headers:{{authorization:\"Bearer \"+process.env.{variable}}},body:fs.readFileSync(\"FILE\")}}).then(r=>r.text()).then(console.log)'\n\n\
+                     Replace FILE with the file's path. The upload must be exactly {} bytes{}.",
+                    args.size,
+                    args.size,
+                    if args.sha256.is_some() { " with the SHA-256 you gave" } else { "" }
+                ));
+            }
             this.note(&caller.actor, "vault_file_upload_url", "", caller.session_id.as_deref(), None, &[], &format!("upload URL for {path} ({})", human_size(args.size as i64)));
             Ok(out)
         })
@@ -1124,23 +1161,26 @@ struct VaultHttp {
 }
 
 impl Lore {
-    /// The file vault's routes for agents, to mount behind
-    /// `auth::require_token` on the public and the internal router.
-    pub fn vault_routes(&self) -> Router {
-        router(self.clone())
+    /// Only the upload method accepts a per-file proof. Downloads always
+    /// require a regular bearer token.
+    pub fn vault_routes(&self, auth: std::sync::Arc<crate::auth::McpAuth>) -> Router {
+        use axum::middleware::from_fn_with_state;
+        Router::new()
+            .route(
+                "/vault/files/{uid}",
+                get(download).layer(from_fn_with_state(auth.clone(), crate::auth::require_token)),
+            )
+            .route(
+                "/vault/upload/{ticket}",
+                put(upload)
+                    .layer(axum::extract::DefaultBodyLimit::disable())
+                    .layer(from_fn_with_state(
+                        (auth, self.file_vault.clone()),
+                        crate::auth::require_upload,
+                    )),
+            )
+            .with_state(VaultHttp { lore: self.clone() })
     }
-}
-
-/// `GET /vault/files/{uid}` and `PUT /vault/upload/{ticket}`, for the
-/// public and the internal router (both behind `auth::require_token`).
-fn router(lore: Lore) -> Router {
-    Router::new()
-        .route("/vault/files/{uid}", get(download))
-        .route(
-            "/vault/upload/{ticket}",
-            put(upload).layer(axum::extract::DefaultBodyLimit::disable()),
-        )
-        .with_state(VaultHttp { lore })
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
@@ -1982,12 +2022,7 @@ pub(crate) mod tests {
             lore.db.clone(),
             false,
         ));
-        let mut app = lore
-            .vault_routes()
-            .layer(axum::middleware::from_fn_with_state(
-                auth,
-                crate::auth::require_token,
-            ));
+        let mut app = lore.vault_routes(auth);
         if internal {
             app = app.layer(axum::Extension(InternalListener));
         }

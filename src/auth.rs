@@ -47,6 +47,10 @@ pub struct TerminalCaller;
 #[derive(Clone, Copy, Debug)]
 pub struct AuthVia(pub &'static str);
 
+/// A lookup key for rechecking an OAuth grant without retaining its bearer.
+#[derive(Clone)]
+pub(crate) struct OAuthAccessHash(pub String);
+
 /// A bearer token and the agent it was issued to.
 pub struct Token {
     pub agent: String,
@@ -804,8 +808,12 @@ impl McpAuth {
         if !crate::oauth::looks_like_token(presented) {
             return Err(Refused::Invalid);
         }
+        self.authenticate_oauth_hash(crate::oauth::token_hash(presented))
+            .await
+    }
+
+    async fn authenticate_oauth_hash(&self, hash: String) -> Result<Authenticated, Refused> {
         let db = self.db.clone();
-        let hash = crate::oauth::token_hash(presented);
         match tokio::task::spawn_blocking(move || db.access_token_agent(&hash)).await {
             Ok(Ok(Some(found))) if found.disabled => Err(Refused::Disabled {
                 agent: found.agent,
@@ -957,6 +965,47 @@ pub async fn require_token(
     } else {
         auth.authenticate_on(&presented, internal).await
     };
+    if matches!(found, Ok(Authenticated::OAuth(_))) {
+        request
+            .extensions_mut()
+            .insert(OAuthAccessHash(crate::oauth::token_hash(&presented)));
+    }
+    finish_auth(auth, request, next, found).await
+}
+
+/// Only mounted on PUT /vault/upload/{ticket}. Managed OAuth clients can
+/// present a single-file proof instead of exporting their access token.
+pub(crate) async fn require_upload(
+    State((auth, files)): State<(Arc<McpAuth>, Arc<crate::filevault::FileVault>)>,
+    axum::extract::Path(ticket): axum::extract::Path<String>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(proof) = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("LoreUpload "))
+    else {
+        return require_token(State(auth), request, next).await;
+    };
+    let found = if request.extensions().get::<InternalListener>().is_some() {
+        Err(Refused::Invalid)
+    } else if let Some(hash) = files.upload_access_hash(&ticket, proof) {
+        auth.authenticate_oauth_hash(hash).await
+    } else {
+        Err(Refused::Invalid)
+    };
+    finish_auth(auth, request, next, found).await
+}
+
+async fn finish_auth(
+    auth: Arc<McpAuth>,
+    mut request: Request,
+    next: Next,
+    found: Result<Authenticated, Refused>,
+) -> Response {
+    let internal = request.extensions().get::<InternalListener>().is_some();
     let terminal = matches!(found, Ok(Authenticated::Terminal(_)));
     let via = match &found {
         Ok(Authenticated::Env(_)) => "env",

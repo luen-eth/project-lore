@@ -859,10 +859,8 @@ fn app_and_agents(
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .disable_allowed_hosts();
-    // The file vault's download and upload URLs for agents: behind the
-    // agent's own token, on both listeners (run and terminal tokens only
-    // on the internal one, as everywhere).
-    let vault_routes = lore.vault_routes();
+    let auth = Arc::new(auth);
+    let vault_routes = lore.vault_routes(auth.clone());
     // The owner's public links: no token, the public listener only.
     let public_links = lore.public_link_routes();
     let unlock_routes = lore.unlock_hub().map(unlock::router);
@@ -878,15 +876,10 @@ fn app_and_agents(
         config,
     );
 
-    let auth = Arc::new(auth);
     // Plain `git` speaks to /git: lore authenticates the agent with its
     // own lore token and adds the stored credential upstream, where the
     // agent's machine never sees it.
     let git = gitproxy::router(Arc::new(GitProxy::new(auth.clone(), vault, events, guard)));
-    let vault_routes = vault_routes.layer(middleware::from_fn_with_state(
-        auth.clone(),
-        auth::require_token,
-    ));
     let agents = Router::new()
         .nest_service("/mcp", internal_mcp)
         .layer(middleware::from_fn_with_state(
@@ -1288,6 +1281,10 @@ mod tests {
     /// Like `serve`; with `trust_proxy`, `X-Forwarded-For` is believed
     /// (from any peer), so a request can come from any address.
     async fn serve_trusting(trust_proxy: bool) -> Server {
+        serve_with_vault(trust_proxy, None).await
+    }
+
+    async fn serve_with_vault(trust_proxy: bool, vault: Option<VaultKey>) -> Server {
         static SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = crate::testdir::temp(format!(
             "lore-app-test-{}-{}",
@@ -1312,7 +1309,7 @@ mod tests {
             Embedder::disabled(),
             events.clone(),
             12,
-            None,
+            vault.clone(),
             ops::Guard::default(),
         )
         .with_unlock(unlock_hub.clone());
@@ -1330,7 +1327,7 @@ mod tests {
             ops::Guard::default(),
         )
         .with_unlock(unlock_hub);
-        let router = app(auth, lore, None, events, Some(admin));
+        let router = app(auth, lore, vault, events, Some(admin));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -1661,6 +1658,112 @@ mod tests {
         let body: Value = response.json().await.unwrap();
         let name = body["client_name"].as_str().unwrap();
         assert!(name.starts_with("<img src=x>y") && name.chars().count() == 100);
+    }
+
+    #[tokio::test]
+    async fn oauth_upload_from_disk_uses_only_a_single_file_proof() {
+        let key = VaultKey::from_env_value(&db::random_hex(32).unwrap()).unwrap();
+        let server = serve_with_vault(false, key).await;
+        let agent = "hosted-client";
+        let (client_id, verifier, code) = code_for(&server, agent).await;
+        let (status, tokens) = exchange(&server, &client_id, &verifier, &code).await;
+        assert_eq!(status, 200);
+        let access = tokens["access_token"].as_str().unwrap();
+        // Only the MCP client has the bearer. The file sender sees the tool result.
+        let call = async |name: &str, arguments: Value| {
+            let result: Value = server
+                .http
+                .post(format!("{}/mcp", server.base))
+                .bearer_auth(access)
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", "2025-06-18")
+                .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":name,"arguments":arguments}}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_ne!(result["result"]["isError"], true);
+            result["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let hello = call(
+            "hello",
+            json!({"project":"shop","path":"/work","repo":"none",
+            "commit":"none","title":"Upload the complete history"}),
+        )
+        .await;
+        let session = hello.split_whitespace().nth(1).unwrap();
+        let data = vec![0x42u8; 2_500_000];
+        let digest = format!("{:x}", Sha256::digest(&data));
+        let args = json!({"session_id":session,"name":"history.bin","size":data.len()});
+        let hint = call("vault_file_upload_url", args.clone()).await;
+        assert!(hint.contains("sha256") && !hint.contains("LoreUpload "));
+        let issue = async || {
+            let mut arguments = args.clone();
+            arguments["sha256"] = json!(digest);
+            let response = call("vault_file_upload_url", arguments).await;
+            assert!(!response.contains(access) && !response.contains("LORE_TOKEN"));
+            let url = response
+                .lines()
+                .find(|s| s.starts_with(&server.base))
+                .unwrap();
+            let proof = response
+                .lines()
+                .find_map(|s| s.strip_prefix("Authorization: "))
+                .unwrap();
+            assert!(proof.starts_with("LoreUpload "));
+            (url.to_owned(), proof.to_owned())
+        };
+        let (url, proof) = issue().await;
+        let (second, other) = issue().await;
+        let put =
+            |url: &str, proof: &str| server.http.put(url).header(header::AUTHORIZATION, proof);
+        assert_eq!(server.http.put(&url).send().await.unwrap().status(), 401);
+        assert_eq!(put(&url, &other).send().await.unwrap().status(), 401);
+        assert_eq!(
+            put(&second, &other)
+                .body(vec![0; data.len()])
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            409
+        );
+        let response = put(&url, &proof).body(data.clone()).send().await.unwrap();
+        assert_eq!(response.status(), 201);
+        let saved: Value = response.json().await.unwrap();
+        assert_eq!(saved["sha256"], digest);
+        assert_eq!(saved["size"], data.len());
+        let id = saved["id"].as_i64().unwrap();
+        let version = server.db.vault_version(id, Some(1)).unwrap().unwrap();
+        assert_eq!(version.token_agent, agent);
+        assert_eq!(version.via, "oauth");
+        assert_eq!(put(&url, &proof).send().await.unwrap().status(), 401);
+
+        let (url, proof) = issue().await;
+        server
+            .db
+            .save_agent_unlock_config(true, Some("fixture"), 60, "admin")
+            .unwrap();
+        assert_eq!(put(&url, &proof).send().await.unwrap().status(), 403);
+        server
+            .db
+            .grant_agent_unlock(agent, 60, "127.0.0.1")
+            .unwrap();
+        assert!(
+            server
+                .db
+                .revoke_token(&oauth::token_hash(access), None)
+                .unwrap()
+        );
+        assert_eq!(put(&url, &proof).send().await.unwrap().status(), 401);
     }
 
     #[tokio::test]

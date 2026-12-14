@@ -4380,7 +4380,7 @@ impl Lore {
         title = "Get an upload URL",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
         meta = crate::toolui::meta("vault_file_upload_url"),
-        description = "Get a one-time URL (15 minutes) to upload a file you produced (a build, an archive, an image) to lore's file vault with an HTTP PUT of its raw bytes, sent with your own lore token. Give its exact `size` in bytes (and `sha256` to have it checked). The answer has ready curl, python and node commands and the final name. The same naming rules as `vault_file_save` apply."
+        description = "Upload a file from disk to lore's file vault using a single-use PUT (15 minutes). Give its exact `size` in bytes. With OAuth, include `sha256` (64 hex digits from sha256sum or shasum -a 256) and run the returned curl command directly on the file. No local token is needed. Never ask the user for a token. Other clients use their own Lore bearer. The naming rules of `vault_file_save` apply."
     )]
     async fn vault_file_upload_url(
         &self,

@@ -159,11 +159,38 @@ pub struct Ticket {
     pub content_type: String,
     pub size: u64,
     pub sha256: Option<String>,
+    /// Only set for a digest-bound upload issued over external OAuth.
+    pub oauth: Option<UploadProof>,
     /// Unix seconds.
     pub expires: i64,
 }
 
+#[derive(Debug, Clone)]
+pub struct UploadProof {
+    pub access_hash: String,
+    pub proof_hash: String,
+}
+
 impl FileVault {
+    /// Check the URL and separate proof together. The upload handler still
+    /// has to check the identity and atomically consume this exact ticket.
+    pub(crate) fn upload_access_hash(&self, ticket: &str, proof: &str) -> Option<String> {
+        use subtle::ConstantTimeEq;
+        if ticket.len() != 64 || proof.len() != 64 {
+            return None;
+        }
+        let ticket_hash = crate::oauth::token_hash(ticket);
+        let proof_hash = crate::oauth::token_hash(proof);
+        let tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = tickets.get(&ticket_hash)?;
+        if entry.expires <= crate::db::unix_now() || entry.sha256.is_none() {
+            return None;
+        }
+        let binding = entry.oauth.as_ref()?;
+        bool::from(binding.proof_hash.as_bytes().ct_eq(proof_hash.as_bytes()))
+            .then(|| binding.access_hash.clone())
+    }
+
     pub fn new(config: FileConfig) -> Self {
         Self {
             config,

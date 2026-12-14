@@ -126,7 +126,7 @@ Queries take a few tens of milliseconds because everything happens in one proces
 | `servers`, `ssh` | The servers the owner opened to you, and one command on one of them over SSH (see [Servers](#servers-running-commands-through-lore)) |
 | `server_upload`, `server_download` | Copy a file from the vault to a server, or from a server into the vault |
 | `vault_files`, `vault_file_get` | The files of the file vault you may read, and one of them (inline, or an authenticated download URL; see [The file vault](#the-file-vault)) |
-| `vault_file_save`, `vault_file_upload_url` | Save a file to the vault permanently: small content directly, larger files through a one-time upload URL |
+| `vault_file_save`, `vault_file_upload_url` | Save small files inline or upload larger files from disk. OAuth clients can send the exact size and SHA-256 to get a single-use upload command without a local Lore token |
 | `wallets`, `wallet_sign` | The wallets you may sign with, and one signature: an EVM transaction, an EIP-191 message, EIP-712 typed data, a Solana transaction or message; never a key, and lore does not broadcast (see [Wallets](#wallets-signing-through-lore)) |
 | `wallet_balance`, `wallet_nonce` | A wallet's native balance (EVM chains through chainlist, Solana clusters), and an EVM wallet's nonces (the chain's and lore's record) |
 | `assistants`, `delegate`, `ask` | Only with built-in agents: see them, hand one a task, or ask one a question (see [Asking a built-in agent for help](#asking-a-built-in-agent-for-help)) |
@@ -435,10 +435,31 @@ line, or a file's **Attach to a task**; also `task_add`/`task_update` with
 saved itself; an `ask` conversation reads and saves nothing. The kill switch does not
 apply: the vault is lore's own data.
 
-**Agents saving.** `vault_file_save` saves up to `LORE_VAULT_INLINE_MAX_KIB` (1 MiB)
-given as text or base64, into `agents/<agent>` by default. For larger files
-`vault_file_upload_url` returns a URL valid for 15 minutes, once, and only with the
-same agent's own token (a leaked URL alone is useless):
+**Saving files from an Agent.** `vault_file_save` accepts text or base64 up to
+`LORE_VAULT_INLINE_MAX_KIB` (1 MiB by default). The default folder is
+`agents/<agent>`. For a file on disk, use `vault_file_upload_url`.
+
+**Hosted OAuth clients.** If your MCP client handles the OAuth sign-in, you
+can upload the original file without copying a token or sending its contents
+through the chat.
+
+1. On the machine holding the file, run `wc -c < ./history.json` and
+   `shasum -a 256 ./history.json` (or `sha256sum ./history.json`).
+2. Call `vault_file_upload_url` over MCP with the `session_id` from `hello`,
+   `name`, the exact byte count as `size`, and the 64 hex digits as `sha256`.
+3. Use the returned curl command on that machine, replacing `./FILE` with
+   the quoted file path. Keep the URL and the `LoreUpload` header together
+   and private. The machine must be able to reach the Lore server.
+4. Compare the returned `size` and `sha256` with the original. Repeat for
+   each file. If an upload fails, request a fresh command.
+
+The proof works once for up to 15 minutes and only for the specified bytes.
+Lore rechecks the issuing OAuth access token and the Agent's access at upload
+time. If the client refreshed an expired token, request a new upload command.
+The proof grants no download or MCP access.
+
+**Clients with their own bearer token.** These can still PUT to the one-time
+URL with the same Agent's bearer token. The SHA-256 is optional for this flow.
 
 ```bash
 curl -fsS -X PUT -H "Authorization: Bearer $LORE_AGENT_TOKEN" --data-binary @./dist/app.tar.gz '<url>'
@@ -4410,8 +4431,9 @@ simple page open
   answer. A prompt-injected agent can read what `agent_access` allows (a run only its
   task's files and its own), save junk up to its quotas (attributed, flagged as
   agent-written, removable by hand), and never overwrite, delete or publish; nothing it
-  writes can run script on lore's origin. An upload URL is useless without the same
-  agent's token, single-use and expires in 15 minutes.
+  writes can run script on lore's origin. An upload URL is single-use and expires
+  in 15 minutes. It also requires the same Agent's bearer token or the separate
+  file-specific proof issued over OAuth.
 - **A public link** gives exactly one version of one file until it expires, is used
   up or revoked: the 256-bit token cannot be guessed, is stored only as a hash, gives
   no access to lore and is never indexed; probing is rate-limited. The file's name and
