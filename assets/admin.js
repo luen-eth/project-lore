@@ -2838,11 +2838,8 @@ function showLogin() {
   // Panels keep their rendered state; a fresh sign-in must not inherit it.
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
-  if ($("update-menu")) $("update-menu").hidden = true;
-  if ($("update-toggle")) {
-    $("update-toggle").setAttribute("aria-expanded", "false");
-    $("update-toggle").classList.remove("has-update");
-  }
+  closeUpdateMenu();
+  $("update-toggle").classList.remove("has-update");
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   resetOwnPassword();
@@ -3044,8 +3041,7 @@ function applySession(session) {
     updateToggle.hidden = !canUpdate;
     if (!canUpdate) {
       updateToggle.classList.remove("has-update");
-      updateToggle.setAttribute("aria-expanded", "false");
-      if ($("update-menu")) $("update-menu").hidden = true;
+      closeUpdateMenu();
     }
   }
   // Every user changes their own password; the built-in ones need 12
@@ -4490,11 +4486,7 @@ $("board-toggle").addEventListener("click", () => {
   closeAgentsPanel();
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
-  if ($("update-menu")) $("update-menu").hidden = true;
-  if ($("update-toggle")) {
-    $("update-toggle").setAttribute("aria-expanded", "false");
-    $("update-toggle").classList.remove("has-update");
-  }
+  closeUpdateMenu();
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   closeFiles();
@@ -5041,11 +5033,7 @@ $("files-toggle").addEventListener("click", () => {
   closeAgentsPanel();
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
-  if ($("update-menu")) $("update-menu").hidden = true;
-  if ($("update-toggle")) {
-    $("update-toggle").setAttribute("aria-expanded", "false");
-    $("update-toggle").classList.remove("has-update");
-  }
+  closeUpdateMenu();
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   closeBoard();
@@ -5484,11 +5472,7 @@ $("integrations-toggle").addEventListener("click", () => {
   closeAgentsPanel();
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
-  if ($("update-menu")) $("update-menu").hidden = true;
-  if ($("update-toggle")) {
-    $("update-toggle").setAttribute("aria-expanded", "false");
-    $("update-toggle").classList.remove("has-update");
-  }
+  closeUpdateMenu();
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   closeBoard();
@@ -6120,6 +6104,12 @@ async function deleteCachedModel(model) {
   loadEmbeddings();
 }
 
+// Navigating away dismisses the menu without changing the last release check.
+function closeUpdateMenu() {
+  $("update-menu").hidden = true;
+  $("update-toggle").setAttribute("aria-expanded", "false");
+}
+
 function setSelfUpdateStatus(text, tone) {
   const node = $("self-update-status");
   if (!node) return;
@@ -6654,11 +6644,7 @@ $("users-toggle").addEventListener("click", () => {
   closeAgentsPanel();
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
-  if ($("update-menu")) $("update-menu").hidden = true;
-  if ($("update-toggle")) {
-    $("update-toggle").setAttribute("aria-expanded", "false");
-    $("update-toggle").classList.remove("has-update");
-  }
+  closeUpdateMenu();
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   closeBoard();
@@ -7020,11 +7006,7 @@ $("agents-toggle").addEventListener("click", () => {
   $("agents-toggle").setAttribute("aria-expanded", "true");
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
-  if ($("update-menu")) $("update-menu").hidden = true;
-  if ($("update-toggle")) {
-    $("update-toggle").setAttribute("aria-expanded", "false");
-    $("update-toggle").classList.remove("has-update");
-  }
+  closeUpdateMenu();
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   closeUsers();

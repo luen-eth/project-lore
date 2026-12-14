@@ -73,3 +73,28 @@ test("self-updater enforces GitHub Release integrity, ELF arch checks, and crash
   assert.match(dockerfile, /\/usr\/local\/share\/lore\/release\.json/);
   assert.match(dockerfile, /COPY build\.rs \.\//);
 });
+
+test("closing the top-bar menu keeps the last known update indicator", () => {
+  const { runInNewContext } = require("node:vm");
+  const elements = {
+    "update-menu": { hidden: false },
+    "update-toggle": {
+      expanded: "true",
+      setAttribute(name, value) {
+        assert.equal(name, "aria-expanded");
+        this.expanded = value;
+      },
+    },
+  };
+  const start = adminJs.indexOf("function closeUpdateMenu()");
+  const end = adminJs.indexOf("function setSelfUpdateStatus(", start);
+  assert.ok(start >= 0 && end > start);
+  runInNewContext(adminJs.slice(start, end) + "\ncloseUpdateMenu();", {
+    $: (id) => elements[id],
+  });
+  assert.equal(elements["update-menu"].hidden, true);
+  assert.equal(elements["update-toggle"].expanded, "false");
+  // Only sign-out and permission loss may clear the badge outside renderSelfUpdate.
+  assert.equal(adminJs.match(/classList\.remove\("has-update"\)/g).length, 2);
+  assert.match(bentoCss, /\.menu:not\(#update-menu\)\s*\{\s*left: var\(--gutter-l\)/);
+});

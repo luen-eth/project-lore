@@ -254,7 +254,7 @@ button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
 
 @media (max-width: 760px) {
 
-  .menu {
+  .menu:not(#update-menu) {
     left: var(--gutter-l); right: var(--gutter-r); top: auto; bottom: calc(var(--tab-h) + 10px);
     width: auto; max-height: calc(100vh - var(--top-h) - var(--tab-h) - 20px); z-index: 21;
   }
