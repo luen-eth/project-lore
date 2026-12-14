@@ -588,12 +588,12 @@ body, input, textarea, select, button { font-family: var(--font); }
 body:has(#app:not([hidden])) .scene { display: none; }
 body { background: var(--bg); }
 .lore-brand { margin: 0 auto 14px; }
-#rail button, #rail summary, #recent-projects li, #alerts, #rail-open, .table-card button, #memory-close {
+#rail button, #rail summary, #recent-projects li, #alerts, #update-toggle, #rail-open, .table-card button, #memory-close {
   display: flex; align-items: center; justify-content: flex-start; gap: 12px;
   font-weight: 400; color: #c2c7d2; border: 0; background: transparent; border-radius: 8px;
   padding: 0; min-width: 0; text-align: left; cursor: pointer; letter-spacing: normal;
 }
-#rail button:hover, #rail summary:hover, #recent-projects li:hover, #alerts:hover, #rail-open:hover,
+#rail button:hover, #rail summary:hover, #recent-projects li:hover, #alerts:hover, #update-toggle:hover, #rail-open:hover,
 .table-card button:hover, #memory-close:hover { color: white; background: #1d2026; }
 .feed-hide, .term-launch-float, #app .tabbar, #card-files, #rail-open { display: none; }
 #rail {
@@ -645,11 +645,18 @@ body { background: var(--bg); }
 #search { background: #101216; border: 1px solid #2d313b; height: 37px; border-radius: 9px; font-size: 13px; }
 .search-key { font-weight: 420; right: 9px; }
 .top-tools { gap: 15px; }
-#alerts, #memory-close { width: 36px; height: 36px; justify-content: center; position: relative; }
+#alerts, #update-toggle, #memory-close { width: 36px; height: 36px; justify-content: center; position: relative; }
+#update-toggle[hidden] { display: none; }
 #alerts.unread::after { content: ""; position: absolute; top: 6px; right: 7px; background: var(--accent); border: 1px solid var(--bg); width: 6px; height: 6px; border-radius: 50%; }
+#update-toggle.has-update { color: var(--ok); }
+#update-toggle.has-update:hover { color: var(--ok); background: rgba(95, 211, 154, 0.14); }
+#update-toggle.has-update::after { content: ""; position: absolute; top: 6px; right: 7px; background: var(--ok); border: 1px solid var(--bg); width: 6px; height: 6px; border-radius: 50%; }
 #new-memory, #memory-save { display: flex; align-items: center; justify-content: center; padding: 0 14px; gap: 7px; height: 37px; border: 0; border-radius: 9px; font-weight: 560; color: #0d1a2c; background: var(--accent); font-size: 13px; }
 #new-memory:hover, #memory-save:hover { background: #c0d9ff; }
-.menu, #settings-menu.menu, #app > .as-page, .view-sheet, #side.open { background: #15171e; }
+.menu, #settings-menu.menu, #update-menu.menu, #app > .as-page, .view-sheet, #side.open { background: #15171e; }
+#update-menu.menu { width: min(360px, calc(100vw - 16px)); padding: 12px; }
+#update-menu .self-update { background: transparent; border: 0; padding: 2px; gap: 10px; }
+#update-menu .self-update p, #update-menu .self-update .backup-note { margin: 0; }
 #app .menu { max-height: calc(100dvh - 32px); }
 #composer {
   background: #15171e; color: var(--text); border: 1px solid #353944; width: min(460px, 92vw); max-height: 92dvh;
@@ -838,7 +845,7 @@ body { background: var(--bg); }
   #rail-mask { position: fixed; inset: 0; background: #030409aa; z-index: 15; border: 0; border-radius: 0; }
   #app.rail-open #rail { display: flex; }
   #app .top { gap: 5px; padding: env(safe-area-inset-top) var(--pad) 0; z-index: 8; }
-  #rail-open, #new-memory, #alerts, .search-box button.icon { width: 36px; height: 36px; justify-content: center; padding: 0; }
+  #rail-open, #new-memory, #alerts, #update-toggle, .search-box button.icon { width: 36px; height: 36px; justify-content: center; padding: 0; }
   #rail-open { display: flex; }
   #page-title { font-size: 21px; margin-right: auto; }
   #new-memory span, .search-icon, .top.searching :is(#page-title,#rail-open,.top-tools) { display: none; }
@@ -852,7 +859,7 @@ body { background: var(--bg); }
   .card-head, #feed .feed-head { height: 50px; }
   #card-graph .card-head { gap: 4px; }
   #app #graph-project { padding: 0 3px; font-size: 12px; min-height: 36px; }
-  #app #card-graph button.tool, #app #rail #all-projects, #app .table-card button, #app #new-memory, #app #alerts { min-height: 0; }
+  #app #card-graph button.tool, #app #rail #all-projects, #app .table-card button, #app #new-memory, #app #alerts, #app #update-toggle { min-height: 0; }
   #app .table-card button.task-name { min-height: 40px; }
   #app #card-graph button.tool { height: 36px; }
   #app #card-graph #graph-labels { left: 128px; }
