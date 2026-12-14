@@ -2838,6 +2838,11 @@ function showLogin() {
   // Panels keep their rendered state; a fresh sign-in must not inherit it.
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
+  if ($("update-menu")) $("update-menu").hidden = true;
+  if ($("update-toggle")) {
+    $("update-toggle").setAttribute("aria-expanded", "false");
+    $("update-toggle").classList.remove("has-update");
+  }
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   resetOwnPassword();
@@ -3031,8 +3036,18 @@ function applySession(session) {
   $("backup-restore").hidden = !can("restore");
   // A full database brings its own users and tokens: restoring one is for
   // a user holding every permission, as the server enforces.
-  $("full-restore-box").hidden = !ALL_PERMISSIONS.every(can);
-  $("self-update-box").hidden = !ALL_PERMISSIONS.every(can);
+  const canUpdate = ALL_PERMISSIONS.every(can);
+  $("full-restore-box").hidden = !canUpdate;
+  $("self-update-box").hidden = !canUpdate;
+  const updateToggle = $("update-toggle");
+  if (updateToggle) {
+    updateToggle.hidden = !canUpdate;
+    if (!canUpdate) {
+      updateToggle.classList.remove("has-update");
+      updateToggle.setAttribute("aria-expanded", "false");
+      if ($("update-menu")) $("update-menu").hidden = true;
+    }
+  }
   // Every user changes their own password; the built-in ones need 12
   // characters, like their environment variables.
   state.minPassword = state.stored ? 10 : 12;
@@ -3141,6 +3156,7 @@ async function enter(session) {
   bootDone(true);
   connectStream();
   loadWorking();
+  if (ALL_PERMISSIONS.every(can)) loadSelfUpdate();
   clearInterval(state.timer); clearInterval(state.clock);
   state.timer = setInterval(fallbackPoll, FALLBACK_POLL_MS);
   state.clock = setInterval(tickClock, 15000);
@@ -4035,7 +4051,6 @@ $("backup-toggle").addEventListener("click", () => {
   $("backup-toggle").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) {
     backupStatus("");
-    if (ALL_PERMISSIONS.every(can)) loadSelfUpdate();
     // The menus share a corner; only one is open at a time.
     $("profile").hidden = true;
     $("profile-toggle").setAttribute("aria-expanded", "false");
@@ -4475,6 +4490,11 @@ $("board-toggle").addEventListener("click", () => {
   closeAgentsPanel();
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
+  if ($("update-menu")) $("update-menu").hidden = true;
+  if ($("update-toggle")) {
+    $("update-toggle").setAttribute("aria-expanded", "false");
+    $("update-toggle").classList.remove("has-update");
+  }
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   closeFiles();
@@ -5021,6 +5041,11 @@ $("files-toggle").addEventListener("click", () => {
   closeAgentsPanel();
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
+  if ($("update-menu")) $("update-menu").hidden = true;
+  if ($("update-toggle")) {
+    $("update-toggle").setAttribute("aria-expanded", "false");
+    $("update-toggle").classList.remove("has-update");
+  }
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   closeBoard();
@@ -5459,6 +5484,11 @@ $("integrations-toggle").addEventListener("click", () => {
   closeAgentsPanel();
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
+  if ($("update-menu")) $("update-menu").hidden = true;
+  if ($("update-toggle")) {
+    $("update-toggle").setAttribute("aria-expanded", "false");
+    $("update-toggle").classList.remove("has-update");
+  }
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   closeBoard();
@@ -6122,15 +6152,27 @@ function renderSelfUpdate(data) {
   applyBtn.hidden = !(data.supported && data.manage && data.update_available && data.latest && !data.restarting);
   applyBtn.disabled = !!data.applying || !!data.restarting;
 
+  const published = data.latest ? (data.latest.published_at ? shortDate(data.latest.published_at) : data.latest.published_at || "") : "";
+  const hasUpdate = !!(data.supported && data.update_available && data.latest && !data.restarting);
+  const updateDetail = data.update_available && data.latest
+    ? loreText("Update available: {0} ({1}).", data.latest.tag, published || data.latest.archive_name)
+    : "";
+  const toggle = $("update-toggle");
+  if (toggle) {
+    toggle.classList.toggle("has-update", hasUpdate);
+    const tip = hasUpdate ? updateDetail : loreText("Lore updates");
+    toggle.title = tip;
+    toggle.setAttribute("aria-label", tip);
+  }
+
   if (data.restarting) {
     setSelfUpdateStatus(loreText("Switching to the new release…"), "ok");
   } else if (data.disabled_reason) {
     setSelfUpdateStatus(data.disabled_reason, "muted");
   } else if (data.last_error || data.error) {
     setSelfUpdateStatus(data.last_error || data.error, "bad");
-  } else if (data.update_available && data.latest) {
-    const published = data.latest.published_at ? shortDate(data.latest.published_at) : data.latest.published_at || "";
-    setSelfUpdateStatus(loreText("Update available: {0} ({1}).", data.latest.tag, published || data.latest.archive_name), "ok");
+  } else if (updateDetail) {
+    setSelfUpdateStatus(updateDetail, "ok");
   } else if (data.last_checked_at) {
     setSelfUpdateStatus(loreText("Up to date ({0}).", label), "ok");
   } else {
@@ -6612,6 +6654,11 @@ $("users-toggle").addEventListener("click", () => {
   closeAgentsPanel();
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
+  if ($("update-menu")) $("update-menu").hidden = true;
+  if ($("update-toggle")) {
+    $("update-toggle").setAttribute("aria-expanded", "false");
+    $("update-toggle").classList.remove("has-update");
+  }
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   closeBoard();
@@ -6973,6 +7020,11 @@ $("agents-toggle").addEventListener("click", () => {
   $("agents-toggle").setAttribute("aria-expanded", "true");
   $("backup").hidden = true;
   $("backup-toggle").setAttribute("aria-expanded", "false");
+  if ($("update-menu")) $("update-menu").hidden = true;
+  if ($("update-toggle")) {
+    $("update-toggle").setAttribute("aria-expanded", "false");
+    $("update-toggle").classList.remove("has-update");
+  }
   $("profile").hidden = true;
   $("profile-toggle").setAttribute("aria-expanded", "false");
   closeUsers();

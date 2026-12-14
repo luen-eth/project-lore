@@ -703,43 +703,58 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
   const menus = {
     agents: { button: $("agents-page-menu"), menu: $("agents-menu") },
     settings: { button: $("settings-open"), menu: $("settings-menu") },
+    update: { button: $("update-toggle"), menu: $("update-menu"), drop: true },
   };
   function closeMenus(except) {
     for (const [name, { button, menu }] of Object.entries(menus)) {
-      if (name === except || menu.hidden) continue;
+      if (name === except || !button || !menu || menu.hidden) continue;
       menu.hidden = true;
       button.setAttribute("aria-expanded", "false");
     }
   }
   function openMenu(name, from) {
-    const { button, menu } = menus[name];
+    const entry = menus[name];
+    if (!entry || !entry.button || !entry.menu) return false;
+    const { button, menu, drop } = entry;
+    const wasOpen = !menu.hidden;
     closeMenus(name);
-    if (!menu.hidden) { closeMenus(); return; }
+    if (wasOpen) { closeMenus(); return false; }
     menu.hidden = false;
     button.setAttribute("aria-expanded", "true");
-    // Anchor beside the rail, keeping the whole menu in the viewport.
+    // Anchor beside the rail or below a top-bar button, keeping the menu in the viewport.
     const anchor = (from || button).getBoundingClientRect();
     const box = menu.getBoundingClientRect();
-    const left = Math.max(8, Math.min(anchor.right + 14, window.innerWidth - box.width - 8));
+    const left = drop
+      ? Math.max(8, Math.min(anchor.right - box.width, window.innerWidth - box.width - 8))
+      : Math.max(8, Math.min(anchor.right + 14, window.innerWidth - box.width - 8));
+    const top = drop
+      ? Math.max(8, Math.min(anchor.bottom + 8, window.innerHeight - box.height - 12))
+      : Math.max(8, Math.min(anchor.top, window.innerHeight - box.height - 16));
     menu.style.setProperty("--menu-left", Math.round(left) + "px");
-    menu.style.setProperty("--menu-top", Math.max(8, Math.min(anchor.top, window.innerHeight - box.height - 16)) + "px");
+    menu.style.setProperty("--menu-top", Math.round(top) + "px");
     const first = menu.querySelector("button:not([hidden]):not([disabled])");
     if (first) first.focus({ preventScroll: true });
+    return true;
   }
   if (menus.agents.button) {
     menus.agents.button.addEventListener("click", () => { fillAgentsMenu(); openMenu("agents"); });
   }
   menus.settings.button.addEventListener("click", () => openMenu("settings"));
+  if (menus.update.button) {
+    menus.update.button.addEventListener("click", () => {
+      if (openMenu("update") && typeof loadSelfUpdate === "function") loadSelfUpdate();
+    });
+  }
   $("more-agents-menu").addEventListener("click", () => { closeMore(); fillAgentsMenu(); openMenu("agents", $("settings-open")); });
   $("more-settings").addEventListener("click", () => { closeMore(); openMenu("settings"); });
   document.addEventListener("pointerdown", (event) => {
     for (const { button, menu } of Object.values(menus)) {
-      if (!menu.hidden && !menu.contains(event.target) && !button.contains(event.target)) closeMenus();
+      if (button && menu && !menu.hidden && !menu.contains(event.target) && !button.contains(event.target)) closeMenus();
     }
   });
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    const open = Object.values(menus).find(({ menu }) => !menu.hidden);
+    const open = Object.values(menus).find(({ menu }) => menu && !menu.hidden);
     if (!open) return;
     event.stopPropagation();
     closeMenus();
@@ -1608,6 +1623,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { ...LoreU
     renderAgentsCard();
   }, 15000);
   setInterval(() => { if (!app.hidden && !document.hidden) { loadBoard(); loadRecentFiles(); } }, 60000);
+  setInterval(() => { if (!app.hidden && !document.hidden && typeof loadSelfUpdate === "function") loadSelfUpdate(); }, 300000);
 
   /* Signing out closes what this file opened. */
   new MutationObserver(() => {
