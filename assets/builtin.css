@@ -8,6 +8,10 @@
 #builtin-status.ok { color: var(--ok); }
 #builtin-status.bad { color: var(--danger); }
 .builtin-card.offline { opacity: 0.85; }
+.builtin-card .agent-head { flex-wrap: wrap; }
+/* Reserve the first row for the name beside the 32px avatar and 8px gap. */
+.builtin-card .board-title { flex-basis: calc(100% - 40px); }
+.builtin-card .agent-head .pill { max-width: 100%; white-space: normal; }
 .builtin-avatar { width: 32px; height: 32px; flex: none; align-self: center; }
 .builtin-detail {
   margin: 2px 0 0; padding: 6px 8px; border-radius: 8px; background: rgba(0, 0, 0, 0.18);
