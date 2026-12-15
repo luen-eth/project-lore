@@ -195,3 +195,48 @@ test("runner labels and queue explanations respect language and preserve names a
     }
   }
 });
+
+test("sign-in flags are outside the cards and cover every workspace language", () => {
+  for (const [file, container] of [["admin.html", '<section id="login"'], ["consent.html", '<main class="consent"']]) {
+    const html = read(file);
+    const picker = html.match(/<details class="login-language">[\s\S]*?<\/details>/);
+    assert(picker && picker.index + picker[0].length < html.indexOf(container), file);
+    assert.match(picker[0], /<summary aria-label="Language">/);
+    assert.doesNotMatch(html.match(/<form id="(?:consent-login|login-form)"[\s\S]*?<\/form>/)[0], /data-language|language-choice/);
+  }
+  assert.match(read("admin.html"), /<select data-language id="workspace-language">/);
+  const flags = [...read("bento.css").matchAll(/\[data-flag="([a-z]+)"\]/g)].map(match => match[1]);
+  assert.deepEqual(flags.sort(), ["en", "fr", "ru", "tr"]);
+});
+
+test("the active flag and its alternatives use the saved language and persist changes", () => {
+  const names = { en: "English", tr: "Türkçe", fr: "Français", ru: "Русский" };
+  for (const language of Object.keys(names)) {
+    const element = () => ({
+      dataset: {}, setAttribute(k, v) { this[k] = v; }, addEventListener(k, fn) { this[k] = fn; },
+    });
+    const summary = element(), choices = [];
+    const picker = {
+      ...element(),
+      querySelector: selector => selector === "summary" ? summary : { append: node => choices.push(node) },
+    };
+    const saved = {};
+    let reloaded = false;
+    vm.runInNewContext(read("i18n.js"), {
+      LORE_MESSAGES: messages, window: {}, navigator: {},
+      history: { replaceState() {} }, location: { reload() { reloaded = true; } },
+      localStorage: { getItem: () => language, setItem: (key, value) => { saved[key] = value; } },
+      document: {
+        documentElement: {}, createElement: element, addEventListener() {},
+        querySelectorAll: selector => selector === ".login-language" ? [picker] : [],
+      },
+    });
+    assert.equal(summary.dataset.flag, language);
+    assert(summary["aria-label"].includes(names[language]));
+    assert.deepEqual(choices.map(button => button.dataset.flag), Object.keys(names).filter(code => code !== language));
+    for (const button of choices) assert.equal(button["aria-label"], names[button.lang]);
+    choices[0].click();
+    assert.equal(saved["lore.workspace.language"], choices[0].lang);
+    assert(reloaded);
+  }
+});

@@ -139,23 +139,54 @@
   translateMarkup(document);
   window.localizeGateway = fragment => translateMarkup(fragment, true);
 
+  function chooseLanguage(code) {
+    if (code === locale) return;
+    const state = { ...history.state };
+    try {
+      localStorage.setItem(key, code);
+      delete state.loreLanguage;
+    } catch {
+      state.loreLanguage = code;
+    }
+    history.replaceState(state, "");
+    location.reload();
+  }
+
   for (const select of document.querySelectorAll("select[data-language]")) {
     for (const [code, name] of Object.entries(languages)) {
       const option = new Option(name, code, code === locale, code === locale);
       option.lang = code;
       select.add(option);
     }
-    select.addEventListener("change", () => {
-      if (select.value === locale) return;
-      const state = { ...history.state };
-      try {
-        localStorage.setItem(key, select.value);
-        delete state.loreLanguage;
-      } catch {
-        state.loreLanguage = select.value;
+    select.addEventListener("change", () => chooseLanguage(select.value));
+  }
+
+  for (const picker of document.querySelectorAll(".login-language")) {
+    const current = picker.querySelector("summary");
+    current.dataset.flag = locale;
+    current.setAttribute("aria-label", loreText("Language") + " · " + languages[locale]);
+    const choices = picker.querySelector(".login-flags");
+    for (const [code, name] of Object.entries(languages)) {
+      if (code === locale) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.lang = code;
+      button.dataset.flag = code;
+      button.title = name;
+      button.setAttribute("aria-label", name);
+      button.addEventListener("click", () => chooseLanguage(code));
+      choices.append(button);
+    }
+    function closeOutside(event) {
+      if (picker.open && !picker.contains(event.target)) picker.open = false;
+    }
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    picker.addEventListener("keydown", event => {
+      if (event.key === "Escape" && picker.open) {
+        picker.open = false;
+        current.focus();
       }
-      history.replaceState(state, "");
-      location.reload();
     });
   }
 })();

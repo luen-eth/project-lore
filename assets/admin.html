@@ -32,6 +32,11 @@
   </div>
 </div>
 
+<details class="login-language">
+  <summary aria-label="Language"></summary>
+  <div class="login-flags"></div>
+</details>
+
 <section id="login" class="login" hidden>
   <form id="login-form" class="login-card" autocomplete="off">
     <img class="lore-brand" src="/admin/icon.svg" alt="" width="52" height="52">
@@ -47,7 +52,6 @@
     <button id="login-button" type="submit">Enter</button>
     <div class="login-or" id="passkey-or" hidden><span>or</span></div>
     <button id="passkey-button" class="ghost" type="button" hidden>Sign in with a passkey</button>
-    <label class="language-choice">Language<select data-language></select></label>
     <p id="login-error" class="error" role="alert"></p>
     <p id="captcha-note" class="fine" hidden>Protected by reCAPTCHA. Google's
       <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and

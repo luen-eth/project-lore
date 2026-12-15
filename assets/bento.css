@@ -920,7 +920,78 @@ body { background: var(--bg); }
   #memory-form .form-pair { grid-template-columns: 1fr; }
 }
 
-/* Language names stay in their own script, even on the sign-in page. */
+/* Keep the language picker separate from both sign-in forms. */
+.login-language {
+  display: none;
+  position: fixed;
+  top: calc(16px + env(safe-area-inset-top));
+  right: calc(16px + env(safe-area-inset-right));
+  z-index: 3;
+}
+body:has(#login:not([hidden]) #login-form:not([hidden])) > .login-language,
+body:has(#consent-login:not([hidden])) > .login-language { display: block; }
+.login-language summary, .login-flags {
+  background: rgba(17, 22, 32, 0.92);
+  border: 1px solid rgba(200, 215, 250, 0.14);
+  border-radius: 13px;
+  box-shadow: 0 4px 18px #0003;
+}
+.login-language summary {
+  list-style: none;
+  cursor: pointer;
+}
+.login-language summary::-webkit-details-marker { display: none; }
+.login-language summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.login-language[open] summary { border-color: var(--accent); }
+.login-flags {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 8px);
+  display: flex;
+  gap: 2px;
+}
+.login-language [data-flag] {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+}
+.login-language .login-flags button { height: 44px; background: transparent; border: none; }
+.login-language [data-flag]:hover { background-color: #283042; }
+.login-language [data-flag]::before {
+  content: "";
+  width: 27px;
+  height: 18px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px #fff2;
+  background: var(--flag) center / cover no-repeat;
+}
+.login-language [data-flag="en"] {
+  --flag: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 40'%3E%3Cpath fill='%23012169' d='M0 0h60v40H0z'/%3E%3Cpath stroke='white' stroke-width='8' d='M0 0l60 40M60 0L0 40'/%3E%3Cpath fill='%23c8102e' d='M0 0l30 20h-5.4L0 3.6zM60 0L30 20v-3.6L54.6 0zM60 40L30 20h5.4L60 36.4zM0 40l30-20v3.6L5.4 40z'/%3E%3Cpath stroke='white' stroke-width='13.3' d='M30 0v40M0 20h60'/%3E%3Cpath stroke='%23c8102e' stroke-width='8' d='M30 0v40M0 20h60'/%3E%3C/svg%3E");
+}
+.login-language [data-flag="tr"] {
+  --flag: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 20'%3E%3Cpath fill='%23e30a17' d='M0 0h30v20H0z'/%3E%3Ccircle fill='white' cx='10' cy='10' r='5'/%3E%3Ccircle fill='%23e30a17' cx='11.25' cy='10' r='4'/%3E%3Cpath fill='white' d='M13.9 10l4.52-1.47-2.79 3.85V7.62l2.79 3.85z'/%3E%3C/svg%3E");
+}
+.login-language [data-flag="fr"] { --flag: linear-gradient(to right, #002654 33.33%, white 33.33% 66.67%, #ed2939 66.67%); }
+.login-language [data-flag="ru"] { --flag: linear-gradient(white 33.33%, #0039a6 33.33% 66.67%, #d52b1e 66.67%); }
+#login-error:empty { display: none; }
+.login { overflow-y: auto; grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 840px) and (max-height: 760px) {
+  .login:has(#login-form:not([hidden])) {
+    top: calc(64px + env(safe-area-inset-top));
+    padding-top: 12px;
+  }
+}
+@media (max-width: 840px) {
+  body.consent-page > .login-language { position: absolute; }
+  .consent:has(#consent-login:not([hidden])) {
+    place-items: center;
+    padding-block: calc(76px + env(safe-area-inset-top)) calc(76px + env(safe-area-inset-bottom));
+  }
+}
+
+/* Workspace and unlock settings use language names in their own script. */
 .language-choice {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   font-size: 13px; color: var(--muted); font-weight: 500;
