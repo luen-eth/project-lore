@@ -394,9 +394,9 @@ if (typeof module !== "undefined" && module.exports) {
   function aiDuration(seconds) {
     const s = Math.max(0, Math.round(seconds));
     const days = Math.floor(s / 86400), hours = Math.floor((s % 86400) / 3600), minutes = Math.floor((s % 3600) / 60);
-    if (days) return `${days}d ${hours}h`;
-    if (hours) return `${hours}h ${minutes}m`;
-    return `${Math.max(1, minutes)}m`;
+    if (days) return [loreTime(days, "day"), loreTime(hours, "hour")].join(" ");
+    if (hours) return [loreTime(hours, "hour"), loreTime(minutes, "minute")].join(" ");
+    return loreTime(Math.max(1, minutes), "minute");
   }
 
   function aiClock(unix, far) {
@@ -488,7 +488,7 @@ if (typeof module !== "undefined" && module.exports) {
         rates.append(el("span", "ai-extra-chip", `${rate.label}: ${count}${rate.limit == null ? "" : ` / ${rate.limit}`}${freshness === "stale" ? " (stale)" : ""}`));
       }
       if (!(limits.api_rate_limits || []).length) rates.append(el("span", "muted small-text", loreText("data unavailable")));
-      const note = agent.error || limits.error || limits.note || "";
+      const note = loreText(agent.error || limits.error || limits.note || "");
       if (note) chips.append(el("span", "muted small-text ai-note", note));
       if (limits.fetched_at) {
         const elapsed = ago(new Date(limits.fetched_at * 1000).toISOString());
@@ -1561,7 +1561,7 @@ if (typeof module !== "undefined" && module.exports) {
       const title = request.kind === "text" ? loreText("{0} requested text sharing", request.alias)
         : loreText("{0} requested access", request.alias);
       const shield = icon(["M12 3 4.5 6v5c0 5 3 8 7.5 10 4.5-2 7.5-5 7.5-10V6z", "M12 8v4m0 3h.01"], 18);
-      const row = alertRow("a", "alert-" + target, shield, title, loreText("Requested duration {0} hour(s)", request.hours));
+      const row = alertRow("a", "alert-" + target, shield, title, loreText("Requested duration {0}", loreCount(request.hours, "hour")));
       row.href = "/admin/gateway#" + encodeURIComponent(target);
       rows.append(row);
     }

@@ -471,7 +471,7 @@
       if (typeof event.data === "string") {
         let value;
         try { value = JSON.parse(event.data); } catch { return; }
-        if (value.type === "error") { showNotice(value.message); return; }
+        if (value.type === "error") { showNotice(loreText(value.message)); return; }
         if (value.type === "detached") { hideWindow(); return; }
         renderLive(value);
         return;

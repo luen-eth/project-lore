@@ -690,7 +690,11 @@ fn error_page(status: StatusCode, message: &str) -> Response {
          </head><body class=\"consent-page\"><main class=\"consent\"><section class=\"login-card consent-card\">\
          <h1>Authorization refused</h1><p class=\"muted\">{}</p>\
          <p class=\"fine\">Nothing was sent back to the application. Close this window and connect again \
-         from the client.</p></section></main></body></html>\n",
+         from the client.</p>\
+         <label class=\"language-choice\">Language<select data-language></select></label>\
+         </section></main>\
+         <script src=\"/admin/locales.js\"></script><script src=\"/admin/i18n.js\"></script>\
+         </body></html>\n",
         escape_html(message)
     );
     (

@@ -75,7 +75,7 @@
         body.append(card(server, policy, data.agents));
       }
       if (!data.servers.length) body.append(el("p", "muted", loreText("Add a server and verify its SSH host key first.")));
-    } catch (error) { notice.textContent = error.message; }
+    } catch (error) { notice.textContent = loreText(error.message); }
     finally { loading = false; }
   }
   function card(server, policy, agents) {
@@ -115,7 +115,7 @@
           services: services.value, agent: agent.value, whatsapp: whatsapp.checked, reviewed: reviewed.checked }, pilot);
         await send(`/admin/api/security-updates/${server.id}`, payload, "PUT");
         await load();
-      } catch (error) { message.textContent = error.message; }
+      } catch (error) { message.textContent = loreText(error.message); }
       finally { save.disabled = false; }
     });
     for (const [button, reportOnly] of [[report, true], [apply, false]]) button.addEventListener("click", async () => {
@@ -124,7 +124,7 @@
         const result = await send(`/admin/api/security-updates/${server.id}/run`, { report_only: reportOnly }, "POST");
         message.textContent = loreText("Run #{0} started. The saved policy controls this job.", result.run_id);
         hasRunning = true; await poll();
-      } catch (error) { message.textContent = error.message; }
+      } catch (error) { message.textContent = loreText(error.message); }
       finally { button.disabled = false; }
     });
     item.append(form);
@@ -149,8 +149,8 @@
       });
       target.append(show);
     }
-    if (data.error) target.append(el("p", "bad small-text", data.error));
-    if (data.update && data.update.error) target.append(el("p", "bad small-text", data.update.error));
+    if (data.error) target.append(el("p", "bad small-text", loreText(data.error)));
+    if (data.update && data.update.error) target.append(el("p", "bad small-text", loreText(data.update.error)));
     if (data.package_count !== undefined) target.append(el("p", "muted small-text", loreText("{0} packages · {1} · {2}", data.package_count, data.system && data.system.ecosystem || "", data.system?.backend === "rpm" ? loreText("Approved local RPM bundle") : loreText("OSV distribution records"))));
     if (data.reboot_required || run.status === "reboot_required") target.append(el("p", "small-text", loreText("The server reports that a restart is required. Lore does not reboot it automatically.")));
     if (data.services) target.append(el("p", "small-text", loreText("Services: ") + Object.entries(data.services).map(([name, healthy]) => `${name}: ${healthy ? "active" : loreText("not active")}`).join(" · ")));

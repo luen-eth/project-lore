@@ -39,6 +39,9 @@
     let text = source;
     if (column >= 0) {
       const id = source.trim().replace(/\s+/g, " ");
+      // Keep the argument (and the permission identifier on the wire) intact.
+      const permission = /^this needs the (write|backup|restore|settings|integrations|agents|users) permission$/.exec(id);
+      if (permission) return loreText("This action requires the {0} permission.", loreText(permission[1]));
       const translated = Object.hasOwn(messages, id) && messages[id][column];
       if (translated) text = source.replace(/\S[\s\S]*\S|\S/, () => translated);
     }
@@ -48,6 +51,8 @@
   // Each row contains English, Turkish, French and Russian forms. Russian
   // distinguishes one, few and many. Turkish uses a singular after a number.
   const nouns = {
+    hour: ["hours", "saat", "heure", "heures", "час", "часа", "часов"],
+    minute: ["minutes", "dakika", "minute", "minutes", "минута", "минуты", "минут"],
     memory: ["memories", "kayıt", "mémoire", "mémoires", "запись", "записи", "записей"],
     project: ["projects", "proje", "projet", "projets", "проект", "проекта", "проектов"],
     task: ["tasks", "görev", "tâche", "tâches", "задача", "задачи", "задач"],
@@ -96,13 +101,14 @@
   // navigation. Only translate controls and known summaries. Record bodies,
   // server aliases, shared resources and operation output are server data.
   function gatewayText(text) {
+    const hours = /^Requested duration (\d+) hour\(s\)$/.exec(text);
+    if (hours) return loreText("Requested duration {0}", loreCount(Number(hours[1]), "hour"));
+    const minutes = /^(\d+) (?:minutes|min) remaining$/.exec(text);
+    if (minutes) return loreText("{0} left", loreCount(Number(minutes[1]), "minute"));
     const patterns = [
       [/^Your Lore and (\d+) other visible server\(s\)$/, "Your Lore and {0} other visible server(s)"],
       [/^Permission notifications \((\d+) pending\)$/, "Permission notifications ({0} pending)"],
       [/^Text-sharing notifications \((\d+) pending\)$/, "Text-sharing notifications ({0} pending)"],
-      [/^(\d+) minutes remaining$/, "{0} minutes remaining"],
-      [/^(\d+) min remaining$/, "{0} min remaining"],
-      [/^Requested duration (\d+) hour\(s\)$/, "Requested duration {0} hour(s)"],
       [/^Request access to (.+)$/, "Request access to {0}"],
     ];
     for (const [pattern, key] of patterns) {

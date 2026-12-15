@@ -82,7 +82,7 @@ $("consent-login").addEventListener("submit", async (event) => {
       error.textContent = loreText(body.error) || loreText("Sign-in failed.");
     }
   } catch (problem) {
-    error.textContent = problem.message || loreText("Sign-in failed.");
+    error.textContent = loreText(problem.message) || loreText("Sign-in failed.");
   } finally {
     button.disabled = false;
   }

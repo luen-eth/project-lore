@@ -77,6 +77,7 @@ function loadController(challenge, fetchImpl, recaptchaToken = "rc-token") {
   const context = vm.createContext({
     document,
     fetch: fetchImpl,
+    loreCount: require("../assets/i18n.js").loreCount,
     loreText: (text, ...vals) => vals.reduce((acc, v, i) => acc.replace(`{${i}}`, String(v)), text),
     encodeURIComponent,
     Number,

@@ -89,7 +89,7 @@
     if (name === "InvalidStateError" && creating) return loreText("This authenticator already holds a passkey for you here.");
     if (name === "SecurityError") return loreText("Passkeys do not work on this address.");
     if (name === "NotSupportedError") return loreText("This browser or authenticator does not support what lore asks for.");
-    return (problem && problem.message) || loreText("The passkey did not work.");
+    return loreText(problem && problem.message) || loreText("The passkey did not work.");
   }
 
   /* POSTs JSON; returns { response, body }. */

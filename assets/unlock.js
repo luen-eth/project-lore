@@ -76,9 +76,9 @@ function updateTtlLine() {
   const shownMins = valid ? chosen : (Number(state.data.ttl_minutes) || 60);
   const linkMins = Math.max(1, Math.ceil((Number(state.data.expires_in_secs) || 60) / 60));
   $("unlock-ttl-line").textContent = loreText(
-    "Unlocks this Agent for {0} minute(s). This link expires in {1} minute(s).",
-    shownMins,
-    linkMins,
+    "This Agent will stay unlocked for {0}. The link expires in {1}.",
+    loreCount(shownMins, "minute"),
+    loreCount(linkMins, "minute"),
   );
 }
 
@@ -220,7 +220,7 @@ $("unlock-form").addEventListener("submit", async (event) => {
     if (response.ok) {
       showMessage(
         loreText("Agent unlocked"),
-        loreText("{0} is now unlocked for {1} minute(s).", body.agent || state.data.agent, body.ttl_minutes || ttlMinutes),
+        loreText("{0} is now unlocked for {1}.", body.agent || state.data.agent, loreCount(body.ttl_minutes || ttlMinutes, "minute")),
         loreText("You may close this tab and continue your chat."),
       );
       return;
@@ -238,7 +238,7 @@ $("unlock-form").addEventListener("submit", async (event) => {
       input.focus();
     }
   } catch (problem) {
-    error.textContent = (problem && problem.message) || loreText("Unlock failed.");
+    error.textContent = loreText(problem && problem.message) || loreText("Unlock failed.");
     input.focus();
   } finally {
     button.disabled = false;

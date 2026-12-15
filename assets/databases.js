@@ -353,7 +353,7 @@
       const { response, body } = await send("/admin/api/databases/dokploy/import", { items }, "POST");
       if (!response.ok) { say(loreText(body.error) || loreText("The import failed ({0}).", response.status), "bad"); return; }
       const failed = (body.results || []).filter((r) => !r.ok);
-      say(failed.length ? loreText("Imported {0}; failed: ", (body.results || []).length - failed.length) + failed.map((r) => r.error).join("; ") : loreText("Imported {0}.", (body.results || []).length), failed.length ? "bad" : "ok");
+      say(failed.length ? loreText("Imported {0}; failed: ", (body.results || []).length - failed.length) + failed.map((r) => loreText(r.error)).join("; ") : loreText("Imported {0}.", (body.results || []).length), failed.length ? "bad" : "ok");
       ui.dokploy = null;
       load();
     }));

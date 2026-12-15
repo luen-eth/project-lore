@@ -2572,11 +2572,80 @@ function createGraph(canvas, mode) {
 
 /* ---------- Data shaping ---------- */
 
-// Keep free-form session summaries, paths and message bodies verbatim.
+// Only parse formats emitted by the corresponding tool. User-supplied
+// names, titles, search terms, file paths and excerpts are arguments.
+const activityPatterns = {
+  recent: [[/^(\d+) newest entries$/, "{0} newest entries"]],
+  inbox: [[/^(\d+) unread, (\d+) read$/, "{0} unread, {1} read"]],
+  todos: [[/^(\d+) tasks, (\d+) note-style to-dos$/, "{0} tasks, {1} note-style to-dos"]],
+  file_save: [[/^(.+ v\d+) \(unchanged\)$/, "{0} (unchanged)"]],
+  task_add: [[/^task #(\d+): ([\s\S]*)$/, "task #{0} · {1}"]],
+  send: [[/^message #(\d+): ([\s\S]*)$/, "message #{0} · {1}"]],
+  self_update: [[/^(\S+) updated Lore to (.+)$/, "{0} updated Lore to {1}"]],
+  unlock: [
+    [/^(\S+) locked all Agents \((\d+) active\)$/, "{0} locked all Agents ({1} active)"],
+    [/^(\S+) locked (.+)$/, "{0} locked {1}"],
+    [/^(\S+) enabled the Agent security key \((\d+) min\)$/, "{0} enabled the Agent security key ({1} min)"],
+    [/^(\S+) disabled the Agent security key$/, "{0} disabled the Agent security key"],
+  ],
+  users: [
+    [/^(\S+) changed their password$/, "{0} changed their password"],
+    [/^(\S+) added a passkey \((.+)\)$/, "{0} added a passkey ({1})"],
+    [/^(\S+) removed a passkey \((.+)\)$/, "{0} removed a passkey ({1})"],
+    [/^(\S+) set up an authenticator app$/, "{0} set up an authenticator app"],
+    [/^(\S+) removed their authenticator app$/, "{0} removed their authenticator app"],
+    [/^(\S+) made new recovery codes$/, "{0} made new recovery codes"],
+    [/^(\S+) reset the second factors of (.+)$/, "{0} reset the second factors of {1}"],
+    [/^(\S+) went back to the password set in the server environment$/, "{0} went back to the password set in the server environment"],
+    [/^(\S+) set the password of the built-in user (.+)$/, "{0} set the password of the built-in user {1}"],
+    [/^(\S+) deleted the user (.+)$/, "{0} deleted the user {1}"],
+    [/^(\S+) added the user (\S+) \((.+)\)$/, "{0} added the user {1} ({2})"],
+    [/^(\S+) changed the user (\S+): (.+)$/, "{0} changed the user {1} · {2}"],
+  ],
+  enable: [[/^(\S+) enabled the agent (.+)$/, "{0} enabled the agent {1}"]],
+  disable: [[/^(\S+) disabled the agent (.+) \((\d+) open sessions? closed\)$/, "{0} disabled the agent {1} ({2} sessions closed)"]],
+  authorize: [
+    [/^(\S+) authorized the new agent (\S+) for (.+)$/, "{0} authorized the new agent {1} for {2}"],
+    [/^(\S+) re-authorized (\S+) for (.+)$/, "{0} re-authorized {1} for {2}"],
+  ],
+  revoke: [
+    [/^(\S+) revoked the authorization of (\S+) \((\d+) active\)$/, "{0} revoked the authorization of {1} ({2} active)"],
+    [/^(\S+) deleted the authorization of (\S+); what it wrote stays$/, "{0} deleted the authorization of {1}. Existing entries were kept."],
+  ],
+  restore: [[/^(\S+) restored a full database backup \((\d+) entries\)$/, "{0} restored a full database backup ({1} entries)"]],
+  reindex: [[/^(\d+) entries searchable by meaning again$/, "{0} entries searchable by meaning again"]],
+};
+
 function activitySummary(activity) {
   const text = activity?.summary || "";
-  if (activity?.tool !== "github" && activity?.tool !== "github_org") return text;
-  return text.replace(/^GET account owners( → \d+)$/, (_, status) => "GET " + loreText("account owners") + status);
+  const tool = activity?.tool;
+  if (Object.hasOwn(activityPatterns, tool)) {
+    for (const [pattern, key] of activityPatterns[tool]) {
+      const match = text.match(pattern);
+      if (match) return loreText(key, ...match.slice(1));
+    }
+  }
+  if (tool === "restore") return loreText(text);
+  if (tool === "github" || tool === "github_org") {
+    return text.replace(/^GET account owners( → \d+)$/, (_, status) => "GET " + loreText("account owners") + status);
+  }
+  if (tool === "log") {
+    return text.replace(/^\[(update|decision|bug|note|todo)\] /, (_, kind) => "[" + KIND_LABEL[kind] + "] ");
+  }
+  if (tool === "recall" || tool === "files") {
+    const match = /^"([\s\S]*)" → (\d+) found$/.exec(text);
+    if (match) return loreText("“{0}” → {1} found", match[1], match[2]);
+  }
+  if (tool === "notes" && text === "projects with notes") return loreText("projects with notes");
+  if (["projects", "tasks", "files", "notes"].includes(tool)) {
+    const count = /^(\d+) (projects|tasks|files|notes)$/.exec(text);
+    if (count && count[2] === tool) return loreCount(Number(count[1]), tool.slice(0, -1));
+  }
+  if (tool === "task_update") {
+    const match = /^task #(\d+) (claimed|released|marked done|cancelled|reopened|manual|automatic|targets set|marked done at (\S+))$/.exec(text);
+    if (match) return loreText("task #{0} · {1}", match[1], match[3] ? loreText("marked done at {0}", match[3]) : loreText(match[2]));
+  }
+  return text;
 }
 
 function secondsSince(iso) {
@@ -2924,7 +2993,7 @@ $("login-form").addEventListener("submit", async (event) => {
       error.textContent = loreText(body.error) || loreText("Sign-in failed.");
     }
   } catch (problem) {
-    error.textContent = problem.message || loreText("Sign-in failed.");
+    error.textContent = loreText(problem.message) || loreText("Sign-in failed.");
   } finally {
     button.disabled = false;
   }
@@ -4851,7 +4920,7 @@ async function updateTask(task, action, row) {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      boardStatus(result.error || (response.status === 404
+      boardStatus(loreText(result.error) || (response.status === 404
         ? loreText("Task #{0} no longer exists.", task.id) : loreText("The task could not be updated.")), "bad");
     } else {
       boardStatus(loreText("Task #{0} {1}.", task.id, ACTION_DONE[action]), "ok");
@@ -5274,7 +5343,7 @@ async function deleteFile(file, versions, all, row) {
       { method: "DELETE" });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      filesStatus(result.error || (response.status === 404
+      filesStatus(loreText(result.error) || (response.status === 404
         ? loreText("That file version no longer exists.") : loreText("The file could not be deleted.")), "bad");
     } else {
       filesStatus(all ? loreText("Deleted every version of {0}.", file.path) : loreText("Deleted {0} v{1}.", file.path, file.version), "ok");
@@ -5400,7 +5469,7 @@ $("file-form").addEventListener("submit", async (event) => {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      filesStatus(result.error || (response.status === 413
+      filesStatus(loreText(result.error) || (response.status === 413
         ? loreText("That file is too large.") : loreText("The file could not be saved.")), "bad");
       return;
     }
@@ -5852,7 +5921,7 @@ async function testIntegration(provider, form) {
       result.className = "int-result small-text bad";
       return;
     }
-    result.textContent = data.message;
+    result.textContent = loreText(data.message);
     result.className = "int-result small-text " + (data.ok ? "ok" : "bad");
   } catch (_) {
     result.textContent = loreText("The test could not run.");
@@ -6100,7 +6169,7 @@ async function chooseEmbeddingModel(model, data) {
   if (!confirm(warning)) return;
   const { response, body } = await sendFresh("/admin/api/embeddings/model", { model: model.name }, "PUT");
   if (!response.ok) {
-    renderEmbeddingStatus({ phase: "failed", error: body.error || `HTTP ${response.status}` });
+    renderEmbeddingStatus({ phase: "failed", error: loreText(body.error) || `HTTP ${response.status}` });
     return;
   }
   loadEmbeddings();
@@ -6169,7 +6238,7 @@ function renderSelfUpdate(data) {
   } else if (data.disabled_reason) {
     setSelfUpdateStatus(data.disabled_reason, "muted");
   } else if (data.last_error || data.error) {
-    setSelfUpdateStatus(data.last_error || data.error, "bad");
+    setSelfUpdateStatus(loreText(data.last_error || data.error), "bad");
   } else if (updateDetail) {
     setSelfUpdateStatus(updateDetail, "ok");
   } else if (data.last_checked_at) {
@@ -6216,7 +6285,7 @@ $("self-update-check").addEventListener("click", async () => {
     const response = await api("/admin/api/self-update/check", { method: "POST" });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
-      setSelfUpdateStatus(loreText("Update check failed ({0}).", body.error || response.status), "bad");
+      setSelfUpdateStatus(loreText("Update check failed ({0}).", loreText(body.error) || response.status), "bad");
       return;
     }
     renderSelfUpdate(body);
@@ -6231,7 +6300,7 @@ $("self-update-apply").addEventListener("click", async () => {
   try {
     const { response, body } = await sendFresh("/admin/api/self-update/apply", {}, "POST");
     if (!response.ok) {
-      setSelfUpdateStatus(loreText("Update failed ({0}).", body.error || response.status), "bad");
+      setSelfUpdateStatus(loreText("Update failed ({0}).", loreText(body.error) || response.status), "bad");
       $("self-update-apply").disabled = false;
       return;
     }
@@ -7333,7 +7402,7 @@ async function changeAgent(agent, payload) {
 async function setAgentDisabled(agent, disabled) {
   if (disabled && !window.confirm(loreText("Disable {0}?\n\nIts tokens are refused and its open sessions are closed until it is enabled again.", agent.name))) return;
   if (await changeAgent(agent, { disabled })) {
-    agentsStatus(loreText("{0} is {1}.", agent.name, disabled ? "disabled" : "enabled"), "ok");
+    agentsStatus(loreText("{0} is {1}.", agent.name, disabled ? loreText("disabled") : loreText("enabled")), "ok");
     await loadAgentsPanel();
   }
 }

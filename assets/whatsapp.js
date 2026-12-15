@@ -267,13 +267,13 @@
     if (options && options.method && options.method !== "GET" && typeof sendFresh === "function") {
       const payload = options.body ? JSON.parse(options.body) : {};
       const { response, body } = await sendFresh(url, payload, options.method);
-      if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+      if (!response.ok) throw new Error(loreText(body.error) || `HTTP ${response.status}`);
       return body;
     }
     const fn = typeof api === "function" ? api : fetch;
     const res = await fn(url, options);
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    if (!res.ok) throw new Error(loreText(body.error) || `HTTP ${res.status}`);
     return body;
   }
 
@@ -429,7 +429,7 @@
     }
 
     if (b.last_error) {
-      card.append(el("p", "small-text bad", visible(b.last_error)));
+      card.append(el("p", "small-text bad", visible(loreText(b.last_error))));
     }
 
     if (b.qr_svg && !b.logged_in) {
@@ -463,7 +463,7 @@
             say(loreText("Waiting for QR code…"), "ok");
             setTimeout(load, 600);
           } catch (err) {
-            say(err.message, "bad");
+            say(loreText(err.message), "bad");
           }
         })
       );
@@ -475,7 +475,7 @@
               say(loreText("Disconnected."), "ok");
               load();
             } catch (err) {
-              say(err.message, "bad");
+              say(loreText(err.message), "bad");
             }
           })
         );
@@ -489,7 +489,7 @@
               say(loreText("Logged out of WhatsApp."), "ok");
               load();
             } catch (err) {
-              say(err.message, "bad");
+              say(loreText(err.message), "bad");
             }
           })
         );
@@ -508,7 +508,7 @@
             say(loreText("Enter the phone number with `+` country code first."), "bad");
             return;
           }
-          say("Requesting 8-character pairing code from WhatsApp…");
+          say(loreText("Requesting 8-character pairing code from WhatsApp…"));
           try {
             const res = await requestJson("/admin/api/whatsapp/pair", {
               method: "POST",
@@ -519,7 +519,7 @@
             say(loreText("Pairing code ready — enter it in WhatsApp on your phone."), "ok");
             render();
           } catch (err) {
-            say(err.message, "bad");
+            say(loreText(err.message), "bad");
           }
         });
         pairWrap.append(field(loreText("Or pair with phone number (+country)"), phoneField), pairBtn);
@@ -705,7 +705,7 @@
         say(loreText("Saved WhatsApp assistant configuration."), "ok");
         await load();
       } catch (err) {
-        if (!closed) say(err.message, "bad");
+        if (!closed) say(loreText(err.message), "bad");
       } finally {
         saving = false;
         busy();
@@ -726,7 +726,7 @@
         say(loreText("Disconnected the provider key. The shared API Keys record is kept."), "ok");
         await load();
       } catch (err) {
-        if (!closed) say(err.message, "bad");
+        if (!closed) say(loreText(err.message), "bad");
       } finally {
         saving = false;
         busy();
@@ -815,7 +815,7 @@
         say(done, "ok");
         load();
       } catch (err) {
-        say(err.message, "bad");
+        say(loreText(err.message), "bad");
       }
     };
     row.append(
@@ -864,7 +864,7 @@
           say(loreText("Saved which reports go to WhatsApp."), "ok");
           load();
         } catch (err) {
-          say(err.message, "bad");
+          say(loreText(err.message), "bad");
         }
       })
     );
@@ -902,7 +902,7 @@
             say(loreText("Saved contact to Rehber."), "ok");
             load();
           } catch (err) {
-            say(err.message, "bad");
+            say(loreText(err.message), "bad");
           }
         })
       );
@@ -967,7 +967,7 @@
               say(loreText("Removed {0}.", c.phone), "ok");
               load();
             } catch (err) {
-              say(err.message, "bad");
+              say(loreText(err.message), "bad");
             }
           })
         );
@@ -1003,7 +1003,7 @@
           say(loreText("Sent to {0}.", res.recipient), "ok");
           load();
         } catch (err) {
-          say(err.message, "bad");
+          say(loreText(err.message), "bad");
         }
       });
       sendBox.append(field(loreText("To (+phone or Rehber name)"), toIn), field(loreText("Message"), bodyIn), sendBtn);
@@ -1086,7 +1086,7 @@
               say(loreText("Saved: the assistant now answers this sender's messages."), "ok");
               load();
             } catch (err) {
-              say(err.message, "bad");
+              say(loreText(err.message), "bad");
             }
           })
         );

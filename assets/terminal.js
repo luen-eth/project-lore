@@ -156,7 +156,7 @@
       } else if (message.type === "exit" || message.type === "ended") {
         const code = message.code === null || message.code === undefined ? "" : loreText(" (exit {0})", message.code);
         const at = message.at ? loreText(" at {0}", clock(message.at)) : "";
-        const text = loreText("The session ended{0}{1}{2}", at, code, message.message ? ": " + message.message : "");
+        const text = loreText("The session ended{0}{1}{2}", at, code, message.message ? ": " + loreText(message.message) : "");
         setState("ended", text);
         say(text);
         if (message.type === "ended") say(loreText("Press New session to start another."), 90);
@@ -174,11 +174,11 @@
         setState("taken", text);
         say(text, 33);
       } else if (message.type === "detached") {
-        const text = message.message || loreText("This window was detached; the session goes on");
+        const text = loreText(message.message) || loreText("This window was detached; the session goes on");
         setState("detached", text);
         say(text, 33);
       } else if (message.type === "error") {
-        const text = message.message || loreText("The terminal could not be opened");
+        const text = loreText(message.message) || loreText("The terminal could not be opened");
         setState("detached", text);
         say(text);
       }

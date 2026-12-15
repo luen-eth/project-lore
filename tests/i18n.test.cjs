@@ -56,8 +56,16 @@ test("the settings menu, dashboard and live feed follow the same language", () =
     assert.equal(loreText("Projects"), projects);
     assert.equal(loreText("Active agents"), active);
     const code = read("admin.js");
-    const summary = vm.runInNewContext(code.slice(code.indexOf("function activitySummary("),
-      code.indexOf("function secondsSince(")) + "\nactivitySummary", { loreText });
+    const summary = vm.runInNewContext(code.slice(code.indexOf("const activityPatterns ="),
+      code.indexOf("function secondsSince(")) + "\nactivitySummary", {
+        loreText, loreCount: page(lang).loreCount, KIND_LABEL: { note: loreText("Note") },
+      });
+    const title = "Projects $& {1}";
+    assert.equal(summary({ tool: "log", summary: "[note] " + title }), "[" + loreText("Note") + "] " + title);
+    assert.equal(summary({ tool: "tasks", summary: "13 tasks" }), page(lang).loreCount(13, "task"));
+    assert.equal(summary({ tool: "send", summary: "message #1: " + title }), loreText("message #{0} · {1}", 1, title));
+    assert.equal(summary({ tool: "hello", summary: "13 tasks" }), "13 tasks");
+    assert.equal(summary({ tool: "users", summary: "Alex changed their password" }), loreText("{0} changed their password", "Alex"));
     const raw = "GET account owners → 200";
     assert.equal(summary({ tool: "log", summary: raw }), raw);
     assert.equal(summary({ tool: "github", summary: raw }), "GET " + loreText("account owners") + " → 200");
@@ -109,5 +117,81 @@ test("all literal UI calls have entries and all registered tools have feed descr
   const tools = read("admin.js");
   for (const [, name] of read("../src/toolui.rs").matchAll(/tool: "(\w+)"/g)) {
     assert(tools.includes(name + ": { verb: loreText("), name);
+  }
+});
+
+test("known server errors and permission messages are covered in every language", () => {
+  const rust = join(__dirname, "../src/admin");
+  const files = ["admin.rs", "unlock.rs", ...readdirSync(rust).filter(f => f.endsWith(".rs")).map(f => "admin/" + f)];
+  for (const file of files) {
+    const content = readFileSync(join(__dirname, "../src", file), "utf8").split("#[cfg(test)]\nmod tests")[0].replace(/\\\n\s*/g, "");
+    for (const match of content.matchAll(/(?:\b\w+\(\s*StatusCode::[A-Z_]+,\s*|"(?:message|error)"\s*:\s*|\b(?:bad_request|forbidden|bail!|denied|error)\(\s*)"([^"\n\\]{4,240})"/g)) {
+      const source = id(match[1]);
+      if (!/[{}]/.test(source)) assert(Object.hasOwn(messages, source), file + " – " + source);
+    }
+  }
+  for (const language of ["en", "tr", "fr", "ru"]) {
+    const { loreText } = page(language);
+    for (const phrase of ["sign in first", "this needs the write permission"]) {
+      if (language === "en") assert.equal(loreText(phrase), phrase);
+      else assert.notEqual(loreText(phrase), phrase);
+    }
+    const input = "Projects {0} $&";
+    assert(loreText("Revoke the key for {0}?", input).includes(input));
+    assert.equal(loreText("GET /v1/unknown"), "GET /v1/unknown");
+  }
+});
+
+test("durations and account state have the correct meaning", () => {
+  const ru = page("ru");
+  assert.equal(ru.loreText("disabled"), "отключено");
+  assert.equal(ru.loreText("(timed out)"), "(время ожидания истекло)");
+  for (const [n, unit] of [[1, "час"], [2, "часа"], [5, "часов"], [11, "часов"], [21, "час"]]) {
+    assert.equal(ru.loreCount(n, "hour"), n + " " + unit);
+  }
+  assert.equal(page("tr").loreCount(3, "hour"), "3 saat");
+  assert.equal(page("fr").loreCount(1, "minute"), "1 minute");
+  assert.equal(page("fr").loreText("no"), "non");
+  assert.equal(page("fr").loreText("disabled"), "désactivé");
+  assert.equal(page("en").loreCount(2, "hour"), "2 hours");
+});
+
+test("every structured activity pattern and OAuth refusal has a translation", () => {
+  const code = read("admin.js");
+  const formats = vm.runInNewContext(code.slice(code.indexOf("const activityPatterns ="),
+    code.indexOf("function activitySummary(")) + "\nactivityPatterns");
+  for (const [tool, patterns] of Object.entries(formats)) {
+    for (const [, key] of patterns) assert(Object.hasOwn(messages, key), tool + " – " + key);
+  }
+
+  const oauth = read("../src/oauth.rs").replace(/\\\n\s*/g, "");
+  const page = oauth.slice(oauth.indexOf("fn error_page("), oauth.indexOf("fn escape_html("));
+  assert(page.includes("/admin/locales.js") && page.includes("/admin/i18n.js"));
+  for (const [, key] of page.matchAll(/<(?:title|h1|p|label)\b[^>]*>([^<>\n{}]+)</gi)) {
+    assert(Object.hasOwn(messages, id(key)), key);
+  }
+  const errors = [...oauth.matchAll(/error_page\(\s*StatusCode::\w+,\s*"([^"]+)"/g)];
+  assert(errors.length >= 6);
+  for (const [, key] of errors) assert(Object.hasOwn(messages, id(key)), key);
+});
+
+test("runner labels and queue explanations respect language and preserve names and notes", () => {
+  const code = read("builtin.js");
+  for (const lang of ["en", "tr", "fr", "ru"]) {
+    const { loreText } = page(lang);
+    const { STATUS_LABEL, QUEUE_LABEL, queueReason } = vm.runInNewContext(
+      code.slice(code.indexOf("const STATUS_LABEL ="), code.indexOf("async function loadRunner()")) +
+        "\n({ STATUS_LABEL, QUEUE_LABEL, queueReason })", { loreText, loreLocale: lang });
+    assert.equal(STATUS_LABEL.stopped, loreText("stopped"));
+    assert.equal(QUEUE_LABEL.not_idle, loreText("not idle"));
+    const note = "Projects {0} $&";
+    const prefix = "taken or skipped since it was last touched";
+    assert.equal(queueReason(prefix + ": " + note), loreText(prefix) + ": " + note);
+    const text = queueReason("next when an agent is free; waiting: Projects: not signed in");
+    assert(text.includes("Projects: " + loreText("not signed in")));
+    if (lang !== "en") {
+      assert(!text.includes("waiting:"));
+      assert(!text.includes("not signed in"));
+    }
   }
 });

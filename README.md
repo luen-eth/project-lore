@@ -4240,7 +4240,7 @@ overwrite are marked destructive: `forget`, `note_delete`, `note_edit`, `amend`,
 default branch) and the five provider tools. A provider tool's GET only reads, but
 annotations describe a tool, not a call, so they carry the worst case. `inbox` is not
 read-only because it marks messages read. The status texts are in Turkish by default;
-`LORE_TOOL_STATUS_LANG=en` switches them to English and `off` leaves them out. ChatGPT
+set `LORE_TOOL_STATUS_LANG` to `en`, `fr` or `ru` for English, French or Russian. Use `off` to omit them. ChatGPT
 may show them only for tools that also have a widget, and lore has none yet;
 otherwise it shows its own "Calling tool" text. On a ChatGPT plan without full MCP
 (Pro: read and fetch only) the write tools may be refused whatever lore says.
@@ -4290,7 +4290,7 @@ only ask less, never more, than before.
 | `LORE_MIN_SIMILARITY` | per model | Similarity below which a meaning-only match is dropped; when set, it replaces every model's own value. |
 | `LORE_MAIL_SMTP_HOST` | the mailbox's host | SMTP server `mail_reply` and `mail_send` send through (implicit TLS), when it is not the IMAP host (for Gmail: `smtp.gmail.com`). A plain host name; it must resolve to a public address. |
 | `LORE_MAIL_SMTP_PORT` | `465` | Its port. STARTTLS (587) is not spoken. |
-| `LORE_TOOL_STATUS_LANG` | `tr` | Language of the status texts ChatGPT shows while a tool runs (see *Connecting a chat web app*): `tr`, `en` or `off`. Anything else logs a warning and uses `tr`. Read at start-up. |
+| `LORE_TOOL_STATUS_LANG` | `tr` | Language of the status texts ChatGPT shows while a tool runs (see *Connecting a chat web app*): `tr`, `en`, `fr`, `ru` or `off`. Anything else logs a warning and uses `tr`. Read at start-up. |
 | `LORE_SESSION_IDLE_HOURS` | `12` | Hours without activity after which an open session is closed. Whole number between 1 and 720. |
 | `LORE_ALLOWED_HOSTS` | any | Hostnames accepted in the `Host` header. Passkeys are bound to the host they were made at. |
 | `LORE_SESSION_IP_BIND` | `exact` | How an admin session is bound to the address it was signed in from (*Sessions are bound to the address they were signed in from*): `exact` (the same address; a phone switching networks or a rotating IPv6 privacy address signs you out, passkey sign-in makes that quick), `prefix` (the same /24 for IPv4, /64 for IPv6) or `off`. Anything else logs a warning and uses `exact`. Bearer, OAuth and agent tokens are never bound. |

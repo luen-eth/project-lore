@@ -236,7 +236,7 @@
 
   function scanBox(server, offer) {
     const box = el("div", "server-notice");
-    if (offer.error) { box.append(el("p", "small-text bad", offer.error)); return box; }
+    if (offer.error) { box.append(el("p", "small-text bad", loreText(offer.error))); return box; }
     if (offer.same_as_pinned) {
       box.append(el("p", "small-text", loreText("The server presented the pinned key {0} {1}.", offer.algorithm, offer.fingerprint)));
       return box;

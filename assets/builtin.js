@@ -127,7 +127,7 @@
 
   function day(iso) {
     const date = new Date(iso);
-    return isNaN(date) ? iso : date.toISOString().slice(0, 10);
+    return isNaN(date) ? iso : date.toLocaleDateString(loreLocale, { dateStyle: "medium", timeZone: "UTC" });
   }
 
   function bytes(value) {
@@ -208,9 +208,9 @@
     head.append(image, title);
     const kind = (KIND_LABEL[agent.kind] || loreText("unknown CLI")) + (agent.kind === "opencode" && agent.provider ? ` · ${agent.provider}` : "");
     head.append(pill(kind, "token"));
-    head.append(agent.connected ? pill("connected", "open") : pill(loreText("not connected"), "closed"));
+    head.append(agent.connected ? pill(loreText("connected"), "open") : pill(loreText("not connected"), "closed"));
     head.append(agent.signed_in ? pill(loreText("signed in"), "open") : pill(loreText("not signed in"), "implicit"));
-    if (agent.enabled) head.append(pill("enabled", "oauth"));
+    if (agent.enabled) head.append(pill(loreText("enabled"), "oauth"));
     if (agent.second_runner) head.append(pill(loreText("second runner refused"), "closed"));
     item.append(head);
     if (agent.second_runner) {
@@ -234,7 +234,7 @@
       lines.push(modelLine(agent));
     }
     if (agent.signed_in) {
-      let line = loreText("Signed in{0}", agent.login_method ? " with " + agent.login_method : "");
+      let line = agent.login_method ? loreText("Signed in with {0}", loreText(agent.login_method)) : loreText("Signed in.");
       if (agent.login_ends) line += loreText(" · ends {0}", day(agent.login_ends));
       if (agent.status_at) line += loreText(" · checked {0}", ago(agent.status_at));
       lines.push(line);
@@ -276,8 +276,8 @@
     const box = el("dl", "agent-stats");
     const stat = (label, value) => box.append(el("dt", "", label), el("dd", "", value));
     stat(loreText("Model"), agent.model || (["opencode", "gemini"].includes(agent.kind) && agent.default_model ? loreText("{0} (default)", agent.default_model) : loreText("the CLI's default")));
-    stat(loreText("Board tasks"), agent.enabled ? loreText("up to {0} a day", agent.daily_cap) + (agent.active_hours ? `, ${agent.active_hours} UTC` : "") : "off");
-    stat(loreText("Help for other agents"), agent.available ? "available" : "off");
+    stat(loreText("Board tasks"), agent.enabled ? loreText("up to {0} a day", agent.daily_cap) + (agent.active_hours ? `, ${agent.active_hours} UTC` : "") : loreText("off"));
+    stat(loreText("Help for other agents"), agent.available ? loreText("available") : loreText("off"));
     item.append(box);
 
     if (!manage) return item;
@@ -306,7 +306,7 @@
     for (const key of agent.keys || []) {
       const row = el("div", "builtin-provider");
       let state = loreText("not stored");
-      if (key.stored) state = "stored" + (key.saved ? ` ${day(key.saved)}` : "");
+      if (key.stored) state = loreText("stored") + (key.saved ? ` ${day(key.saved)}` : "");
       else if (key.from_env) state = loreText("set in the container's environment");
       row.append(el("strong", "", key.label), el("span", "muted small-text", state));
       const actions = el("span", "board-actions");
@@ -329,7 +329,7 @@
     return withBusy(agent, async () => {
       const result = await post(url(agent.name, "/key/remove"), { provider: key.provider }).catch(() => null);
       if (!result || !result.ok) {
-        status((result && result.body.error) || loreText("The key could not be removed."), "bad");
+        status((result && loreText(result.body.error)) || loreText("The key could not be removed."), "bad");
         return;
       }
       replaceAgent(result.body.agent);
@@ -342,10 +342,10 @@
       status(loreText("Asking {0} whether it takes {1}'s key…", key.label, agent.name));
       const result = await post(url(agent.name, "/key/check"), { provider: key.provider }).catch(() => null);
       if (!result || !result.ok) {
-        status((result && result.body.error) || loreText("{0} could not be asked.", key.label), "bad");
+        status((result && loreText(result.body.error)) || loreText("{0} could not be asked.", key.label), "bad");
         return;
       }
-      status(`${key.label}: ${result.body.message}`, result.body.ok ? "ok" : "bad");
+      status(`${key.label}: ${loreText(result.body.message)}`, result.body.ok ? "ok" : "bad");
     });
   }
 
@@ -405,7 +405,7 @@
           const result = await post(url(agent.name, "/login/code"), { code }).catch(() => null);
           send.disabled = false;
           if (!result || !result.ok) {
-            status((result && result.body.error) || loreText("The code could not be passed on."), "bad");
+            status((result && loreText(result.body.error)) || loreText("The code could not be passed on."), "bad");
             return;
           }
           status(loreText("Code sent; waiting for the sign-in to finish…"), "ok");
@@ -445,7 +445,7 @@
        runner has said which it offers. */
     const perProvider = agent.kind === "opencode" && (agent.keys || []).length > 0;
     for (const credential of perProvider ? [] : agent.credentials || []) {
-      add(button(loreText("Paste {0}", credential.label), "", () => {
+      add(button(loreText("Paste {0}", loreText(credential.label)), "", () => {
         ui.credential[agent.name] = ui.credential[agent.name] === credential.id ? undefined : credential.id;
         render();
       }));
@@ -475,7 +475,7 @@
       status(loreText("Starting the sign-in of {0}…", agent.name));
       const result = await post(url(agent.name, "/login"), { method }).catch(() => null);
       if (!result || !result.ok) {
-        status((result && result.body.error) || "The sign-in could not be started.", "bad");
+        status((result && loreText(result.body.error)) || loreText("The sign-in could not be started."), "bad");
         await load();
         return;
       }
@@ -489,7 +489,7 @@
       status(loreText("Asking {0}…", agent.name));
       const result = await post(url(agent.name, "/refresh")).catch(() => null);
       if (!result || !result.ok) {
-        status((result && result.body.error) || loreText("{0} did not answer.", agent.name), "bad");
+        status((result && loreText(result.body.error)) || loreText("{0} did not answer.", agent.name), "bad");
         return;
       }
       replaceAgent(result.body.agent);
@@ -502,7 +502,7 @@
     return withBusy(agent, async () => {
       const result = await post(url(agent.name, "/logout")).catch(() => null);
       if (!result || !result.ok) {
-        status((result && result.body.error) || loreText("Signing out failed."), "bad");
+        status((result && loreText(result.body.error)) || loreText("Signing out failed."), "bad");
         return;
       }
       replaceAgent(result.body.agent);
@@ -530,8 +530,8 @@
     }
     field.autocomplete = "off";
     field.spellcheck = false;
-    const what = key ? loreText("{0} API key", key.label) : credential ? credential.label : kind;
-    label.append(el("span", "", what + " for " + agent.name), field);
+    const what = key ? loreText("{0} API key", key.label) : credential ? loreText(credential.label) : kind;
+    label.append(el("span", "", loreText("{0} for {1}", what, agent.name)), field);
     const help = (provider && PROVIDER_HELP[provider]) || (KIND_CREDENTIAL_HELP[agent.kind] || {})[kind] || CREDENTIAL_HELP[kind];
     form.append(label, el("p", "muted small-text", help + (kind === "api_key" ? loreText(" It is encrypted in API Keys and selected for this agent.") : loreText(" The subscription sign-in stays in the agent's own volume."))));
     const actions = el("div", "board-actions");
@@ -551,7 +551,7 @@
       const result = await post(url(agent.name, "/credential"), payload).catch(() => null);
       save.disabled = false;
       if (!result || !result.ok) {
-        status((result && result.body.error) || loreText("The credential could not be stored."), "bad");
+        status((result && loreText(result.body.error)) || loreText("The credential could not be stored."), "bad");
         return;
       }
       ui.credential[agent.name] = undefined;
@@ -714,7 +714,7 @@
       }).catch(() => null);
       save.disabled = false;
       if (!result || !result.ok) {
-        status((result && result.body.error) || loreText("The settings could not be saved."), "bad");
+        status((result && loreText(result.body.error)) || loreText("The settings could not be saved."), "bad");
         return;
       }
       delete ui.drafts[agent.name];
@@ -1157,10 +1157,53 @@
   };
   const OUTPUT_KEEP = 400;
   const STATUS_LABEL = {
-    starting: "starting", running: "running", pushed: "pushed", done: "done", failed: "failed",
-    stopped: "stopped", timeout: loreText("timed out"), interrupted: "interrupted", answered: "answered",
+    starting: loreText("starting"), running: loreText("running"), pushed: loreText("pushed"),
+    done: loreText("done"), failed: loreText("failed"), stopped: loreText("stopped"),
+    timeout: loreText("timed out"), interrupted: loreText("interrupted"), answered: loreText("answered"),
     busy: loreText("container busy, retried later"),
   };
+
+  const QUEUE_LABEL = {
+    eligible: loreText("eligible"), manual: loreText("manual"), not_idle: loreText("not idle"),
+    waiting: loreText("waiting"), passed: loreText("passed"),
+  };
+
+  function agentReason(reason) {
+    if (!reason) return "";
+    const busy = /^busy: a terminal session is open \(since (.+)\)$/.exec(reason);
+    if (busy) {
+      const when = new Date(busy[1]);
+      return loreText("busy: a terminal session is open (since {0})",
+        isNaN(when) ? busy[1] : when.toLocaleString(loreLocale, { dateStyle: "medium", timeStyle: "short" }));
+    }
+    const hours = /^outside its active hours \((.+) UTC\)$/.exec(reason);
+    if (hours) return loreText("outside its active hours ({0} UTC)", hours[1]);
+    const cap = /^its daily cap of (\d+) is used up$/.exec(reason);
+    if (cap) return loreText("its daily cap of {0} is used up", cap[1]);
+    const translated = loreText(reason);
+    if (translated !== reason) return translated;
+    const run = /^busy with (.+)$/.exec(reason);
+    return run ? loreText("busy with {0}", run[1]) : reason;
+  }
+
+  function queueReason(reason) {
+    if (!reason) return "";
+    const recent = /^touched less than (\d+) minutes ago$/.exec(reason);
+    if (recent) return loreText("touched less than {0} minutes ago", recent[1]);
+    const owner = /^assigned to external agent (.+)$/.exec(reason);
+    if (owner) return loreText("assigned to external agent {0}", owner[1]);
+    const wait = /^waits for (\S+): (.+)$/.exec(reason);
+    if (wait) return loreText("waits for {0} · {1}", wait[1], agentReason(wait[2]));
+    const note = /^taken or skipped since it was last touched(: [\s\S]+)?$/.exec(reason);
+    if (note) return loreText("taken or skipped since it was last touched") + (note[1] || "");
+    const next = /^next when an agent is free; waiting: (.*)$/.exec(reason);
+    if (next) {
+      const waiting = next[1].split("; ").map(part =>
+        part.replace(/^(\S+): (.+)$/, (_, name, why) => name + ": " + agentReason(why)));
+      return [loreText("next when an agent is free"), ...waiting.filter(Boolean)].join(" · ");
+    }
+    return loreText(reason);
+  }
 
   async function loadRunner() {
     let result;
@@ -1224,7 +1267,7 @@
      handed over, or a question another agent asked. */
   function runWhat(run) {
     const by = run.requested_by ? loreText(" · asked by {0}", run.requested_by) : "";
-    if (run.kind === "chat") return `question${run.requested_by ? loreText(" from {0}", run.requested_by) : ""}`;
+    if (run.kind === "chat") return run.requested_by ? loreText("question from {0}", run.requested_by) : loreText("question");
     if (run.kind === "help") return loreText("task #{0} (help){1}", run.task_id, by);
     return loreText("task #{0}", run.task_id);
   }
@@ -1241,7 +1284,7 @@
       image.src = `/admin/avatars/${encodeURIComponent(run.avatar || "orbit")}.svg`;
       image.alt = "";
       head.append(image, el("span", "board-title", `${run.agent} · ${runWhat(run)}`),
-        pill(run.stopping ? "stopping" : STATUS_LABEL[run.status] || run.status, "open"));
+        pill(run.stopping ? loreText("stopping") : STATUS_LABEL[run.status] || run.status, "open"));
       item.append(head);
       item.append(el("div", "board-meta",
         [run.task_title, run.repo || (run.kind === "chat" ? loreText("no checkout, read-only") : ""),
@@ -1254,7 +1297,7 @@
       }
       active.append(item);
     }
-    const waiting = data.agents.filter((agent) => !agent.ready).map((agent) => `${agent.agent}: ${agent.why}`);
+    const waiting = data.agents.filter((agent) => !agent.ready).map((agent) => `${agent.agent}: ${agentReason(agent.why)}`);
     const ready = data.agents.filter((agent) => agent.ready).map((agent) => agent.agent);
     $("runner-summary").textContent = data.active.length
       ? loreText("{0} running", data.active.length)
@@ -1269,7 +1312,7 @@
     for (const task of data.queue) {
       const item = el("li");
       item.append(el("span", "runner-line", `#${task.id} ${task.title} · ${task.project}`),
-        el("span", "runner-why", `${task.state.replace("_", " ")}: ${task.why}`));
+        el("span", "runner-why", `${QUEUE_LABEL[task.state] || task.state}: ${queueReason(task.why)}`));
       queue.append(item);
     }
 
@@ -1303,7 +1346,7 @@
     if (!window.confirm(loreText("Stop {0}'s run ({1})?\n\nIts token stops working at once; {2}.", run.agent, runWhat(run), after))) return;
     const result = await post(url(run.agent, "/stop")).catch(() => null);
     if (!result || !result.ok) {
-      status((result && result.body.error) || loreText("The run could not be stopped."), "bad");
+      status((result && loreText(result.body.error)) || loreText("The run could not be stopped."), "bad");
       return;
     }
     status(loreText("Stopping {0}'s run…", run.agent), "ok");
