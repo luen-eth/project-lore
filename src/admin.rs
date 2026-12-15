@@ -24,6 +24,7 @@ mod builtin;
 mod databases;
 mod factors;
 mod gateway;
+mod graphql;
 mod notes;
 mod modelkeys;
 mod security;
@@ -296,6 +297,9 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/admin/api/files/{id}/download", Access::SignedIn),
     ("GET", "/admin/api/integrations", Access::SignedIn),
     ("GET", "/admin/api/agents", Access::SignedIn),
+    ("GET", "/admin/api/graphql/keys", Access::Everything),
+    ("POST", "/admin/api/graphql/keys", Access::Everything),
+    ("DELETE", "/admin/api/graphql/keys/{id}", Access::Everything),
     ("GET", "/admin/api/agent-unlock", Access::SignedIn),
     ("PUT", "/admin/api/agent-unlock", Access::Needs(Perm::Agents)),
     (
@@ -545,6 +549,9 @@ const FRESH_ROUTES: &[(&str, &str)] = &[
     ("POST", "/admin/api/browser/allow"),
     // Re-embeds every entry and changes what search finds.
     ("PUT", "/admin/api/embeddings/model"),
+    // Granting or revoking access to project data.
+    ("POST", "/admin/api/graphql/keys"),
+    ("DELETE", "/admin/api/graphql/keys/{id}"),
     // Changing the external-agent security key or lock duration.
     ("PUT", "/admin/api/agent-unlock"),
     // Self-updating Lore or changing auto-update policy.
@@ -1126,6 +1133,13 @@ fn router_with(admin: Arc<Admin>, extra: Router<Arc<Admin>>) -> Router {
             get(|| async { asset("text/css; charset=utf-8", CONSENT_STYLE) }),
         )
         .route("/admin/avatars/{file}", get(agents::avatar))
+        .route(
+            "/admin/api/graphql/keys",
+            get(graphql::list)
+                .post(graphql::create)
+                .layer(DefaultBodyLimit::max(MAX_JSON_BYTES)),
+        )
+        .route("/admin/api/graphql/keys/{id}", delete(graphql::revoke))
         .route("/admin/api/agents", get(agents::list_agents))
         .route(
             "/admin/api/agent-unlock",
@@ -1527,6 +1541,7 @@ async fn guard(State(admin): State<Arc<Admin>>, mut request: Request, next: Next
     }
     if access == Access::Everything && !user.perms.is_all() {
         if pattern.starts_with("/admin/gateway")
+            || pattern.starts_with("/admin/api/graphql/")
             || pattern.starts_with("/admin/api/gateway/")
             || pattern.starts_with("/admin/api/security-update")
             || pattern.starts_with("/admin/api/self-update")
@@ -8721,6 +8736,45 @@ mod tests {
         admin.invalidate_auth_state();
         assert!(admin.pending_map().is_empty());
         assert!(admin.ceremony_map().is_empty());
+    }
+
+    #[tokio::test]
+    async fn graphql_key_management_requires_full_access_and_discloses_a_key_once() {
+        use reqwest::Method;
+        let (base, admin) = serve().await;
+        admin
+            .db
+            .insert(&crate::db::NewEntry {
+                project: "shop".into(),
+                kind: "note".into(),
+                title: "Shop".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let path = "/admin/api/graphql/keys";
+        let input = json!({"label":"Reports","projects":["shop"],"days":30});
+        for method in [Method::GET, Method::POST] {
+            let refused = send_as(method, &base, path, "viewer-token", input.clone()).await;
+            assert_eq!(refused.status(), 403);
+        }
+        let created = send_as(Method::POST, &base, path, "admin-token", input).await;
+        assert_eq!(created.status(), 200);
+        assert_eq!(created.headers()["cache-control"], "no-store");
+        let body: serde_json::Value = created.json().await.unwrap();
+        let key = body["key"].as_str().unwrap();
+        let digest = crate::oauth::token_hash(key);
+        let (id, projects) = admin.db.graphql_grant(&digest).unwrap().unwrap();
+        assert_eq!(projects, ["shop"]);
+        let list = send_as(Method::GET, &base, path, "admin-token", json!({})).await;
+        let text = list.text().await.unwrap();
+        assert!(text.contains("Reports") && !text.contains(key) && !text.contains(&digest));
+        let delete = format!("{path}/{id}");
+        let refused = send_as(Method::DELETE, &base, &delete, "viewer-token", json!({})).await;
+        assert_eq!(refused.status(), 403);
+        assert!(admin.db.graphql_grant(&digest).unwrap().is_some());
+        let revoked = send_as(Method::DELETE, &base, &delete, "admin-token", json!({})).await;
+        assert_eq!(revoked.status(), 200);
+        assert!(admin.db.graphql_grant(&digest).unwrap().is_none());
     }
 
     /// H11: a write from another site (a sibling subdomain included) is

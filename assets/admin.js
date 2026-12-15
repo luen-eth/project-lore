@@ -40,6 +40,8 @@ const TOOLS = {
   amend: { verb: loreText("amended"), tone: "write" },
   forget: { verb: loreText("deleted"), tone: "remove" },
   recall: { verb: loreText("searched"), tone: "read" },
+  graphql_query: { verb: loreText("queried project data"), tone: "read" },
+  graphql_key: { verb: loreText("managed GraphQL access"), tone: "write" },
   recent: { verb: loreText("checked recent work"), tone: "read" },
   projects: { verb: loreText("listed projects"), tone: "read" },
   get: { verb: loreText("read"), tone: "read" },
@@ -2625,7 +2627,7 @@ function activitySummary(activity) {
       if (match) return loreText(key, ...match.slice(1));
     }
   }
-  if (tool === "restore") return loreText(text);
+  if (tool === "graphql_key" || tool === "restore") return loreText(text);
   if (tool === "github" || tool === "github_org") {
     return text.replace(/^GET account owners( → \d+)$/, (_, status) => "GET " + loreText("account owners") + status);
   }
@@ -3083,6 +3085,7 @@ function applySession(session) {
   $("more-backup").hidden = !backupMenu;
   $("users-toggle").hidden = !can("users");
   $("more-users").hidden = !can("users");
+  $("graphql-open").hidden = !ALL_PERMISSIONS.every(can);
   $("agents-toggle").hidden = !can("agents");
   $("more-agents").hidden = !can("agents");
   // The badge next to the brand names who is signed in.
@@ -7060,12 +7063,126 @@ function agentsStatus(text, tone) {
 }
 
 function closeAgentsPanel() {
+  clearGraphKeys();
   $("agents-panel").hidden = true;
   $("agents-toggle").setAttribute("aria-expanded", "false");
   agentsPanel.editing = null;
 }
 
+let graphKeySession = 0;
+let graphKeyLoad = 0;
+function hideGraphKey() {
+  $("graphql-key").value = "";
+  $("graphql-result").hidden = true;
+}
+function clearGraphKeys() {
+  ++graphKeySession;
+  ++graphKeyLoad;
+  hideGraphKey();
+  $("graphql-panel").hidden = true;
+  $("graphql-form").reset();
+  $("graphql-form").hidden = false;
+  $("graphql-create").disabled = true;
+  $("graphql-keys").replaceChildren();
+  $("graphql-projects").replaceChildren();
+  $("graphql-status").textContent = "";
+}
+const graphKeysPath = "/admin/api/graphql/keys";
+async function loadGraphKeys() {
+  if (!ALL_PERMISSIONS.every(can) || $("agents-panel").hidden) return;
+  const current = ++graphKeyLoad;
+  $("graphql-panel").hidden = false;
+  const status = $("graphql-status");
+  try {
+    const response = await api(graphKeysPath);
+    if (!response.ok) {
+      if (current === graphKeyLoad && response.status === 403) clearGraphKeys();
+      throw new Error();
+    }
+    const { projects, keys } = await response.json();
+    if (current !== graphKeyLoad) return;
+    const selected = new Set([...$("graphql-projects").querySelectorAll(":checked")].map(c => c.value));
+    $("graphql-projects").replaceChildren(...projects.map(project => {
+      const box = el("input");
+      box.type = "checkbox";
+      box.value = project;
+      box.checked = selected.has(project);
+      const label = el("label", "choice");
+      label.append(box, document.createTextNode(project));
+      return label;
+    }));
+    $("graphql-create").disabled = !projects.length;
+    status.textContent = projects.length ? "" : loreText("Add a memory or task before creating a key.");
+    $("graphql-keys").replaceChildren(...keys.map(key => {
+      const row = el("li", "board-item");
+      const expired = key.expires_at * 1000 <= Date.now();
+      const info = key.revoked_at ? loreText("Revoked") : expired ? loreText("Expired")
+        : loreText("Expires {0}", shortDate(key.expires_at * 1000));
+      row.append(el("strong", "", key.label), el("div", "board-meta", key.projects.join(", ")), el("span", "small-text muted", info));
+      if (!expired && !key.revoked_at) {
+        const revoke = el("button", "ghost small danger", loreText("Revoke key"));
+        revoke.type = "button";
+        revoke.addEventListener("click", async () => {
+          if (!window.confirm(loreText("Revoke the key for {0}?", key.label))) return;
+          const session = graphKeySession;
+          revoke.disabled = true;
+          try {
+            const { response } = await sendFresh(graphKeysPath + "/" + key.id, undefined, "DELETE");
+            if (session !== graphKeySession) return;
+            if (!response.ok) throw new Error();
+            hideGraphKey();
+            $("graphql-form").hidden = false;
+            await loadGraphKeys();
+          } catch {
+            if (session === graphKeySession) status.textContent = loreText("Could not revoke the key.");
+          } finally { revoke.disabled = false; }
+        });
+        row.append(revoke);
+      }
+      return row;
+    }));
+  } catch {
+    if (current === graphKeyLoad) status.textContent = loreText("Could not load GraphQL keys.");
+  }
+}
+$("graphql-key").addEventListener("focus", e => e.target.select());
+$("graphql-hide").addEventListener("click", () => {
+  hideGraphKey();
+  $("graphql-form").hidden = false;
+  $("graphql-label").focus();
+});
+$("graphql-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const session = graphKeySession;
+  const status = $("graphql-status");
+  const projects = [...$("graphql-projects").querySelectorAll(":checked")].map(box => box.value);
+  if (!projects.length || projects.length > 50) {
+    status.textContent = loreText("Select between 1 and 50 projects.");
+    return;
+  }
+  $("graphql-create").disabled = true;
+  try {
+    const { response, body } = await sendFresh(graphKeysPath, {
+      label: $("graphql-label").value.trim(), days: Number($("graphql-days").value), projects,
+    });
+    if (session !== graphKeySession) return;
+    if (!response.ok || !body.key) throw new Error();
+    $("graphql-form").reset();
+    $("graphql-form").hidden = true;
+    $("graphql-result").hidden = false;
+    $("graphql-key").value = body.key;
+    $("graphql-key").focus();
+    await loadGraphKeys();
+  } catch {
+    if (session === graphKeySession) status.textContent = loreText("Check the key name, selected projects and expiry.");
+  } finally {
+    if (session === graphKeySession) $("graphql-create").disabled = false;
+  }
+});
+window.addEventListener("pagehide", clearGraphKeys);
 function resetAgentsPanel() {
+  clearGraphKeys();
+  $("graphql-open").hidden = true;
   agentsPanel.data = null;
   agentsPanel.unlock = null;
   agentsPanel.editing = null;
@@ -7097,6 +7214,7 @@ $("agents-toggle").addEventListener("click", () => {
 });
 
 async function loadAgentsPanel() {
+  loadGraphKeys();
   try {
     const [agentsRes, unlockRes] = await Promise.all([
       api("/admin/api/agents"),

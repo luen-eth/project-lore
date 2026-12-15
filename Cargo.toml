@@ -12,6 +12,7 @@ path = "src/main.rs"
 lore-gateway = { git = "https://github.com/luen-eth/lore-gateway.git", rev = "f29f09d719107b94e73b772e20652b37d788cadc", default-features = false }
 anyhow = "1"
 argon2 = "0.5"
+async-graphql = { version = "7", default-features = false }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 # `stream`: the file vault encrypts large files chunk by chunk (aead/stream,

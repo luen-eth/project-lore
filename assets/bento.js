@@ -369,6 +369,10 @@ if (typeof module !== "undefined" && module.exports) {
     $("agents-keys-slot").append($("model-api-keys"));
   }
   const setAgentsTab = (name) => {
+    if (agentsPanel.dataset.agentsTab !== name && !$("graphql-result").hidden) {
+      hideGraphKey();
+      $("graphql-form").hidden = false;
+    }
     agentsPanel.dataset.agentsTab = name;
     for (const tab of agentsPanel.querySelectorAll(".agents-tabs [data-agents-tab]")) {
       const active = tab.dataset.agentsTab === name;
@@ -381,6 +385,13 @@ if (typeof module !== "undefined" && module.exports) {
   for (const tab of agentsPanel.querySelectorAll(".agents-tabs [data-agents-tab]")) {
     tab.addEventListener("click", () => setAgentsTab(tab.dataset.agentsTab));
   }
+  $("graphql-open").addEventListener("click", () => {
+    closeMenus();
+    showDestination("agents");
+    setAgentsTab("security");
+    $("graphql-panel").focus();
+    $("graphql-panel").scrollIntoView({ block: "nearest" });
+  });
   const keysMenuItem = $("agents-menu-manage")?.nextElementSibling;
   if (keysMenuItem) {
     keysMenuItem.addEventListener("click", () => {

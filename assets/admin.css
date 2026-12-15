@@ -1313,3 +1313,10 @@ button.link:hover { color: var(--text); }
   width: 220px;
   height: 220px;
 }
+
+#graphql-panel { min-width: 0; overflow-wrap: anywhere; }
+#graphql-panel fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 8px; }
+#graphql-panel input:not([type="checkbox"]) { display: block; width: 100%; margin: 5px 0 10px; }
+#graphql-projects { display: grid; gap: 6px; max-height: 180px; overflow: auto; }
+#graphql-keys .board-item { padding-block: 10px; }
+#graphql-keys button { margin-inline-start: 8px; }

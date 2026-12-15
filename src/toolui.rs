@@ -99,6 +99,13 @@ pub const STATUS: &[Status] = &[
         ru: ("Поиск в памяти…", "Поиск завершён"),
     },
     Status {
+        tool: "graphql_query",
+        tr: ("Proje verileri sorgulanıyor…", "Proje verileri sorgulandı"),
+        en: ("Querying project data…", "Project data queried"),
+        fr: ("Interrogation des données du projet…", "Données du projet consultées"),
+        ru: ("Запрос данных проекта…", "Запрос данных проекта выполнен"),
+    },
+    Status {
         tool: "recent",
         tr: ("Son çalışmalara bakılıyor…", "Son çalışmalar getirildi"),
         en: ("Checking recent work…", "Recent work loaded"),

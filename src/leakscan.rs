@@ -84,6 +84,11 @@ struct Rule {
 
 const RULES: &[Rule] = &[
     Rule {
+        name: "lore-graphql-key",
+        pattern: r"lore_gql_[A-Za-z0-9_-]{43}",
+        check: always,
+    },
+    Rule {
         name: "private-key",
         pattern: r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----",
         check: always,
@@ -1295,6 +1300,7 @@ mod tests {
         ]
         .join(" ");
         vec![
+            ("lore-graphql-key", format!("lore_gql_{}", b62(43, 24))),
             (
                 "private-key",
                 ["-----BEGIN OPENSSH ", "PRIVATE KEY-----"].concat(),

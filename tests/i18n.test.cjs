@@ -132,7 +132,7 @@ test("known server errors and permission messages are covered in every language"
   }
   for (const language of ["en", "tr", "fr", "ru"]) {
     const { loreText } = page(language);
-    for (const phrase of ["sign in first", "this needs the write permission"]) {
+    for (const phrase of ["sign in first", "this needs the write permission", "Could not load GraphQL keys."]) {
       if (language === "en") assert.equal(loreText(phrase), phrase);
       else assert.notEqual(loreText(phrase), phrase);
     }

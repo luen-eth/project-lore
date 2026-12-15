@@ -732,6 +732,11 @@ impl Db {
         if plan.back_onto.is_some() {
             delete_alias(&tx, &to)?;
         }
+        // A merge must not broaden an application's access to either project.
+        // Revoke affected keys so reusing an old name cannot revive a grant.
+        tx.execute("UPDATE graphql_keys SET revoked_at=unixepoch() WHERE revoked_at IS NULL
+                    AND EXISTS(SELECT 1 FROM json_each(graphql_keys.projects) WHERE value IN (?1,?2))",
+                   rusqlite::params![from, to])?;
         let renumbered_paths = move_rows(&tx, &from, &to)?;
         // Chains collapse: every alias of `from` now names `to`.
         let mut repointed = Vec::new();

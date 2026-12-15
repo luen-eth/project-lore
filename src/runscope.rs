@@ -147,6 +147,7 @@ pub enum Decision {
 /// lore's tools a run may call whatever its kind: reading lore and the
 /// services (the service tools check the scope themselves).
 const RUN_READ_TOOLS: &[&str] = &[
+    "graphql_query",
     "recall",
     "recent",
     "notes",

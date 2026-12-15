@@ -158,6 +158,7 @@
       <a id="gateway-toggle" role="menuitem" href="/admin/gateway" data-gateway-manage aria-controls="gateway" aria-expanded="false" hidden>Lore Gateway</a>
       <a role="menuitem" href="/admin/gateway/map" data-gateway-map aria-controls="gateway" aria-expanded="false">Discover Lore</a>
       <a role="menuitem" href="/admin/gateway#notifications" data-gateway-manage aria-controls="gateway" aria-expanded="false" hidden>Gateway notifications</a>
+      <button id="graphql-open" class="ghost" type="button" aria-controls="graphql-panel" hidden>GraphQL API</button>
       <button id="profile-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="profile">Profile and rules</button>
       <button id="agents-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="agents-panel" hidden>Agents</button>
       <button id="users-toggle" class="ghost" type="button" aria-expanded="false" aria-controls="users" hidden>Users</button>
@@ -660,6 +661,22 @@
           </section>
         </div>
         <div class="agents-col-side">
+          <section id="graphql-panel" class="builtin-section agent-unlock-section" tabindex="-1" aria-labelledby="graphql-title" hidden>
+            <div class="board-head"><h3 id="graphql-title">GraphQL API</h3><code>POST /graphql</code></div>
+            <p class="small-text muted">Give an application read-only access to memories, tasks, notes and to-dos in selected projects. Renaming or merging a project revokes affected keys.</p>
+            <form id="graphql-form" class="board-form" autocomplete="off">
+              <label>Application name<input id="graphql-label" required maxlength="80"></label>
+              <label>Valid for (days)<input id="graphql-days" type="number" min="1" max="365" required value="30"></label>
+              <fieldset><legend>Allowed projects</legend><div id="graphql-projects"></div></fieldset>
+              <button type="submit" class="ghost small" id="graphql-create" disabled>Create read-only key</button>
+            </form>
+            <div id="graphql-result" hidden>
+              <label>Copy this key now. It will only be shown once.<input id="graphql-key" readonly spellcheck="false" autocomplete="off"></label>
+              <button type="button" id="graphql-hide" class="ghost small">Hide key</button>
+            </div>
+            <p id="graphql-status" class="small-text" role="status"></p>
+            <ul id="graphql-keys" class="board-list"></ul>
+          </section>
           <section id="agent-unlock-section" class="builtin-section agent-unlock-section" aria-labelledby="agent-unlock-title">
             <div class="board-head">
               <h3 id="agent-unlock-title">Agent security key</h3>

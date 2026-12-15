@@ -35,6 +35,7 @@ mod modelkeys;
 pub use modelkeys::*;
 mod security_updates;
 mod security_candidates;
+mod graphql;
 mod unlock;
 pub use unlock::*;
 
@@ -450,7 +451,8 @@ const OPS_LOG_KEPT: i64 = 5000;
 /// pending-vector indexes and a graph revision updated on each write.
 /// Version 19 adds `agent_unlock_config` and `agent_unlocks` for the
 /// out-of-band agent security key lock.
-pub const SCHEMA_VERSION: i64 = 19;
+/// Version 20 adds project-scoped GraphQL application keys.
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// The schema version that adds the embedding switch's columns.
 pub const EMBEDDING_SWITCH_SCHEMA_VERSION: i64 = 14;
@@ -5732,6 +5734,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(security_updates::SCHEMA)?;
     conn.execute_batch(security_candidates::SCHEMA)?;
     conn.execute_batch(unlock::SCHEMA)?;
+    conn.execute_batch(graphql::SCHEMA)?;
     add_missing_columns(conn)?;
     add_columns(conn, EMBEDDING_SWITCH_COLUMNS)?;
     migrate_fts(conn)?;
@@ -6082,7 +6085,8 @@ pub fn prepare_full_backup(path: &Path) -> std::result::Result<(), Refusal> {
         conn.execute_batch(
             "UPDATE oauth_grants SET revoked_at = COALESCE(revoked_at, unixepoch());
              UPDATE oauth_tokens SET revoked = 1;
-             DELETE FROM oauth_codes;",
+             DELETE FROM oauth_codes;
+             DELETE FROM graphql_keys;",
         )?;
         check_database_integrity(&conn)?;
         check_database_relations(&conn)?;

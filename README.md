@@ -84,6 +84,7 @@ Queries take a few tens of milliseconds because everything happens in one proces
 | `hello` | Open the session for this chat, once, at the very start. Returns the briefing: how to address the user, the reply language, the user's rules, handoff notes left for this project, unread messages, open tasks, other open sessions, where the project was left off, the built-in agents (when there are any) and, last, the names of the tools lore offers now. Optional `tools`: the names the client can call, to be told which are missing |
 | `recall` | Search past work, decisions, bugs and notes by topic |
 | `log` | Record an update, decision, bug, note or todo, with the directory, repo and commit it was made at |
+| `graphql_query` | Query fields in the current session’s project using [read-only GraphQL](#read-only-graphql) |
 | `recent` | Newest entries, to see where a project was left off |
 | `projects` | Every project with its entry count, last activity, each agent's last logged commit and its old names (aliases) |
 | `get` | One entry in full |
@@ -1833,6 +1834,9 @@ Every admin route is mapped to exactly one access level in a table in
 |---|---|---|
 | `GET` | `/admin`, `/admin/app.js`, `/admin/app.css`, `/admin/icon.svg`, `/admin/backdrop.jpg`, `/admin/consent.js`, `/admin/consent.css`, `/admin/avatars/{file}` | nothing |
 | `GET` | `/admin/api/session` | nothing |
+| `GET` | `/admin/api/graphql/keys` | all permissions |
+| `POST` | `/admin/api/graphql/keys` | all permissions and fresh authentication |
+| `DELETE` | `/admin/api/graphql/keys/{id}` | all permissions and fresh authentication |
 | `POST` | `/admin/api/login`, `/admin/api/logout` | nothing |
 | `GET` | `/admin/api/brain`, `/pulse`, `/events` (`activity`, `run` and `stats` events), `/entries/{id}`, `/profile`, `/sessions`, `/sessions/{id}`, `/board`, `/files`, `/files/{id}`, `/files/{id}/download`, `/integrations` | signed in |
 | `PUT` | `/admin/api/password` (own password, every user; fresh when the account has a second step) | signed in |
@@ -2199,6 +2203,73 @@ uploads both architectures, downloads them again, verifies GitHub's asset digest
 then marks the complete release Latest. Existing assets are never overwritten.
 It does not deploy any service. Check the linked workflow run for the results of
 a particular release.
+
+## Read-only GraphQL
+
+Use GraphQL to select fields from projects, memories, tasks, notes and to-dos.
+Applications call `POST /graphql` on the public Lore listener. Agents can use
+the `graphql_query` MCP tool on their existing connection. Both use the same
+read-only schema. Operations cannot write records, mark messages read, fetch
+files or read credentials.
+
+### Connect an application
+
+1. Sign in with all administrator permissions. Open **Settings → GraphQL API**.
+2. Name the application, select 1–50 existing projects and set a lifetime of
+   1–365 days. The default is 30 days. Confirm your identity when prompted.
+3. Choose **Create read-only key**. Copy the key into the application's
+   server-side secret store before hiding it. Lore stores only the digest.
+4. Send JSON over HTTPS with `Authorization: Bearer <application key>`.
+   Keep this key out of browser code, URLs, logs and source control.
+
+Each key is limited to the chosen projects. `projects { name }` lists those
+names. Renaming or merging a project revokes all affected keys. Revoke access
+at any time in the same settings panel. A full database restore invalidates
+all restored keys. JSON exports omit them. SQLite schema 20 adds this key
+registry.
+
+The endpoint accepts dedicated application keys only. A session cookie, a
+GitHub token, an MCP credential and a runner token cannot authenticate a
+GraphQL HTTP request. Application keys cannot be used to call MCP. For
+Agents, use `graphql_query` with the current `session_id`, `query` and optional
+`variables` object. The tool uses the project of the session opened with
+`hello` and observes the existing Agent lock and run permissions.
+
+### Example
+
+Send the following JSON body to `POST /graphql` with `Content-Type: application/json`.
+Replace `shop` with an authorized project name.
+
+```json
+{
+  "query": "query Overview($p: String!) { memories(project: $p, limit: 5) { id title agent createdAt } tasks(project: $p, status: OPEN) { id title assignee } }",
+  "variables": { "p": "shop" }
+}
+```
+
+Read results under `data` and check `errors` even when the HTTP status is 200.
+A missing, expired or revoked key yields HTTP 401. Respect `Retry-After` on 429.
+Every field below except `projects` requires `project: String!`. Lists default
+to 10 results and accept a `limit` from 1 to 50.
+
+| Field | Arguments and results |
+| --- | --- |
+| `projects` | Authorized project names, with no additional arguments |
+| `memories` | Newest entries, optionally filtered by `kind` (`update`, `decision`, `bug`, `note`, `todo`) |
+| `memory` | One entry by `id: ID!`, or null if absent in the selected project |
+| `notes` | Newest note entries |
+| `search` | Keyword search with `query: String!` of up to 512 bytes |
+| `tasks` | Tasks, optionally filtered by `status` (`OPEN`, `CLAIMED`, `DONE`, `CANCELLED`) |
+| `todos` | Open and claimed `tasks` and unlinked `pending` to-do entries, sharing one limit |
+
+Entries expose `id`, `project`, `title`, `body`, `kind`, `agent`, `tags`,
+`createdAt` and `updatedAt`. Tasks expose `id`, `project`, `title`, `body`,
+`status`, `assignee`, `createdAt` and `updatedAt`. Treat record contents as
+untrusted project data. Key holders can read the text of authorized records.
+
+Use one operation per request. Introspection, mutations and subscriptions
+are disabled. Requests are limited to 32 KiB, depth 4 and complexity 100.
+Keep the result below 1 MiB. The server stops waiting after eight seconds.
 
 ## Connecting agents
 
@@ -4231,7 +4302,7 @@ annotations `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHi
 two status texts in its `_meta` (`openai/toolInvocation/invoking` while it runs,
 `openai/toolInvocation/invoked` when it is done; at most 64 characters each).
 ChatGPT asks for confirmation before any tool not marked read-only, so the
-read-only tools (`recall`, `recent`, `projects`, `get`, `notes`, `todos`, `tasks`,
+read-only tools (`graphql_query`, `recall`, `recent`, `projects`, `get`, `notes`, `todos`, `tasks`,
 `files`, `file_get`, `project_aliases`, `integrations`, `assistants`, `repo_tree`,
 `repo_read`, `repo_search`, `mail`) now run without asking. Everything else still asks
 (once per conversation if you tell it to remember). Tools that can delete or
@@ -4662,7 +4733,7 @@ a freshly migrated empty lore database does not have (SQLite's own objects and t
 search index's shadow tables pass) is refused, naming the object. The file is opened
 with `trusted_schema` off and SQLite's defensive mode on. The uploaded staging file
 is then brought up to the current schema: lore recreates its search index and
-triggers, revokes restored OAuth grants and tokens, removes authorization codes, and
+triggers, revokes restored OAuth grants and tokens, removes authorization codes and GraphQL keys, and
 checks database integrity and table counts. These steps finish before the live
 database changes.
 

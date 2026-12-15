@@ -12,6 +12,7 @@ mod db;
 mod embed;
 mod events;
 mod filevault;
+mod graphql;
 mod gitproxy;
 mod gateway_ops;
 mod leakscan;
@@ -879,6 +880,7 @@ fn app_and_agents(
     // Plain `git` speaks to /git: lore authenticates the agent with its
     // own lore token and adds the stored credential upstream, where the
     // agent's machine never sees it.
+    let graphql = graphql::router(auth.clone(), guard.clone());
     let git = gitproxy::router(Arc::new(GitProxy::new(auth.clone(), vault, events, guard)));
     let agents = Router::new()
         .nest_service("/mcp", internal_mcp)
@@ -897,6 +899,7 @@ fn app_and_agents(
         .route("/health", get(|| async { "ok" }))
         .merge(git)
         .merge(vault_routes)
+        .merge(graphql)
         .merge(public_links);
     if let Some(unlock_routes) = unlock_routes {
         app = app.merge(unlock_routes);
