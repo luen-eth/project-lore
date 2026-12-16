@@ -105,6 +105,8 @@ const TOOLS = {
   note_edit: { verb: loreText("edited a note"), tone: "write" },
   notes: { verb: loreText("read the notes"), tone: "read" },
   project_aliases: { verb: loreText("checked project aliases"), tone: "read" },
+  repo_push: { verb: loreText("pushed to a repository"), tone: "write" },
+  github_release: { verb: loreText("managed a GitHub release"), tone: "write" },
   repo_commit: { verb: loreText("committed changes"), tone: "write" },
   repo_read: { verb: loreText("read a repository file"), tone: "read" },
   repo_search: { verb: loreText("searched a repository"), tone: "read" },

@@ -117,6 +117,7 @@ Queries take a few tens of milliseconds because everything happens in one proces
 | `git_server` | Call the REST API of the self-hosted GitLab server (projects, merge requests, issues, …) |
 | `dokploy` | Call the Dokploy API of the deployment server (projects, applications, deployments, …) |
 | `repo_tree`, `repo_read`, `repo_search`, `repo_commit` | List, read, search and commit files of a GitHub repository without a checkout (see [Reading and changing code without a checkout](#reading-and-changing-code-without-a-checkout)) |
+| `repo_push`, `github_release` | [Push local commits and publish builds through Lore](#push-local-commits-and-publish-builds-through-lore) from verified Vault files |
 | `mail` | Look at the stored mailbox, read-only: `folders`, `list` (newest first, with filters) and `read` one message |
 | `mail_reply` | Reply to one message of the stored mailbox (level `full`, the default): plain text, only to the address the message names, a copy saved in the sent folder |
 | `mail_send` | Send a new e-mail from the stored mailbox (level `full`, the default): plain-text `subject` and `body` to plain `to` (and optional `cc`) addresses, a copy saved in the sent folder |
@@ -885,6 +886,57 @@ A reverse proxy in front of lore must allow large request bodies and long
 responses for `/git/` (lore itself accepts pushes up to 2 GiB and imposes no
 overall timeout — a clone may take minutes), or big pushes and slow clones will
 be cut short in front of lore without any hint from lore itself.
+
+### Push local commits and publish builds through Lore
+
+External clients with **full** GitHub access can use `repo_push` and
+`github_release` without a local GitHub login, Git Credential Manager or a
+GitHub Actions runner. The tools use the selected `personal` or `organization`
+account. The normal agent unlock, repository access and Vault read rules still
+apply. Unattended built-in runs cannot use these tools.
+
+For a small edit, `repo_commit` already creates a commit directly. To preserve
+existing local commits, including their IDs and authors, follow these steps.
+
+1. Check the destination and visibility through `github` or `github_org` and
+   read the current branch SHA with `repo_tree`. Review **every** outgoing
+   commit, including messages and intermediate files. The remote tip must
+   already exist in the local checkout.
+2. From the checkout run `python scripts/lore-pack.py BASE HEAD` with the
+   remote tip as `BASE`. The helper from this repository also works when run
+   by absolute path from another checkout. It uses Git and Python 3 only.
+3. Give `vault_file_upload_url` the generated filename, size and SHA-256.
+   Use the returned upload command with the actual file path. OAuth clients
+   receive a one-time proof bound to those bytes. Keep it out of logs and
+   chat. Use the resulting file ID and version, or look them up with
+   `vault_files`. Remove the local temporary pack after verification.
+4. Call `repo_push` with `session_id`, `repo`, `account`, `branch`, `public`,
+   the helper's `expected_head` and `head`, and a `pack` object containing
+   `file_id`, `version` and `sha256`. Lore checks the Vault bytes, scans the
+   Git objects, verifies ancestry, sends one conditional ref update and
+   checks the remote SHA. If the branch moves, fetch and review the new
+   range. Retrying an already accepted head makes no second push.
+   The compressed pack limit is 64 MiB. The normal Git object scan limits
+   also apply. Use the Git proxy for a new branch or larger histories.
+
+For a GitHub release, first review all files and notes for publication.
+Check archive contents yourself. The file scan examines the bytes being sent
+and cannot establish the provenance of files inside a compressed archive.
+Upload each asset as in step 3. Use `github_release` with these arguments.
+
+| Argument | Value |
+| --- | --- |
+| `session_id`, `repo`, `account`, `public` | Current session, owner/name, account and actual visibility |
+| `target_sha`, `tag`, `title`, `notes` | Full pushed commit ID, new or matching lightweight tag, title and release notes |
+| `assets` | List of objects with a unique `name` and a `source` object containing `file_id`, `version` and `sha256`. Up to 20 files and 192 MiB total |
+| `publish` | Defaults to false. True publishes the verified draft as Latest |
+| `draft_id` | For a retry or a reviewed draft, repeat the same manifest with this numeric ID |
+
+Lore checks the entire manifest before creating the draft and verifies the
+upload state, size and GitHub SHA-256 of every file. On an interrupted upload,
+inspect the draft and retry with its ID. Matching assets are reused. Extra,
+incomplete or mismatched assets stop publication. Existing releases and assets
+are never overwritten by this tool.
 
 ### Keeping secrets out of public repositories
 
@@ -2148,6 +2200,23 @@ artifact for the egress proxy, all runner containers and the browser host. It
 still installs their CLI and browser dependencies. Use `LORE_BUILD_MODE=source` in
 Compose or `docker build --target source .` for a source build, including
 on architectures where the release package is unavailable.
+
+#### Build from Windows, macOS or Linux for the Lore Vault
+
+With Docker Buildx configured for Linux amd64 and arm64, run the following
+from a clean committed checkout. This also works from PowerShell.
+
+```sh
+python scripts/build-vault-release.py ./release-output
+```
+
+The helper builds both targets from one Git archive, embeds the commit ID
+and time, checks the two executable formats and prints sizes and SHA-256
+values. Run the normal test suite and smoke-test the packages before
+publishing. Use the [Vault release procedure](#push-local-commits-and-publish-builds-through-lore)
+with the two archives and their two checksum files. The Lore repository
+requires the current `main` SHA and the corresponding `build-<12 hex digits>`
+tag. The tool rechecks `main` before publication. No Actions job is required.
 
 #### Build and publish from a local machine
 
@@ -4307,7 +4376,7 @@ read-only tools (`graphql_query`, `recall`, `recent`, `projects`, `get`, `notes`
 `repo_read`, `repo_search`, `mail`) now run without asking. Everything else still asks
 (once per conversation if you tell it to remember). Tools that can delete or
 overwrite are marked destructive: `forget`, `note_delete`, `note_edit`, `amend`,
-`file_delete`, `project_rename`, `repo_commit`, `delegate` (its agent pushes to the
+`file_delete`, `project_rename`, `repo_commit`, `repo_push`, `github_release`, `delegate` (its agent pushes to the
 default branch) and the five provider tools. A provider tool's GET only reads, but
 annotations describe a tool, not a call, so they carry the worst case. `inbox` is not
 read-only because it marks messages read. The status texts are in Turkish by default;

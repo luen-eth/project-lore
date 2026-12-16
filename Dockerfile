@@ -10,6 +10,8 @@ FROM rust:1.100-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY build.rs ./
+ARG LORE_BUILD_SHA
+ARG LORE_BUILD_EPOCH
 COPY src ./src
 COPY assets ./assets
 COPY scripts/security-update-helper.py scripts/security-rollout.py ./scripts/

@@ -397,7 +397,7 @@ fn markers(file: &VaultFile, flagged_summary: Option<&str>, creator: &str) -> St
 impl Lore {
     /// The caller of a vault tool: the session (a real one), refused in
     /// `ask`.
-    fn vault_caller(&self, parts: &Parts, session_id: &str) -> Result<VaultCaller, String> {
+    pub(super) fn vault_caller(&self, parts: &Parts, session_id: &str) -> Result<VaultCaller, String> {
         let agent = agent_of(parts);
         let shared = agent == SHARED_AGENT;
         let session = self.require_session(session_id.trim(), &agent, shared)?;
@@ -412,7 +412,7 @@ impl Lore {
         })
     }
 
-    fn vault_key(&self) -> Result<VaultKey, String> {
+    pub(super) fn vault_key(&self) -> Result<VaultKey, String> {
         self.vault.clone().ok_or_else(|| {
             "the file vault is not enabled on this server (LORE_VAULT_KEY is not set)".to_string()
         })

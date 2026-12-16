@@ -371,6 +371,20 @@ pub const STATUS: &[Status] = &[
         ru: ("Создание коммита…", "Коммит создан"),
     },
     Status {
+        tool: "repo_push",
+        tr: ("Commit’ler gönderiliyor…", "Git gönderimi tamamlandı"),
+        en: ("Pushing commits…", "Push complete"),
+        fr: ("Envoi des commits…", "Envoi terminé"),
+        ru: ("Отправка коммитов…", "Отправка завершена"),
+    },
+    Status {
+        tool: "github_release",
+        tr: ("GitHub sürümü hazırlanıyor…", "Sürüm işlemi tamamlandı"),
+        en: ("Preparing GitHub release…", "Release operation complete"),
+        fr: ("Préparation de la version GitHub…", "Opération terminée"),
+        ru: ("Подготовка выпуска GitHub…", "Операция завершена"),
+    },
+    Status {
         tool: "agent_usage_limits",
         tr: ("Ajan kullanım limitleri okunuyor…", "Ajan kullanım limitleri getirildi"),
         en: ("Reading agent usage limits…", "Agent usage limits loaded"),

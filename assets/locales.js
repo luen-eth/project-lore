@@ -1637,6 +1637,7 @@ const LORE_MESSAGES = {
   "closed": ["kapalı", "fermé", "закрытый"],
   "closed the browser": ["tarayıcıyı kapattı", "a fermé le navigateur", "закрыл браузер"],
   "closed the session": ["oturumu kapattı", "a fermé la session", "завершил сеанс"],
+  "managed a GitHub release": ["GitHub sürümünü yönetti", "a géré une version GitHub", "управлял выпуском GitHub"],
   "committed changes": ["değişiklikleri kaydetti", "a validé des modifications", "сохранил изменения"],
   "completed a to-do": ["bir işi tamamladı", "a terminé une tâche", "завершил дело"],
   "connected": ["bağlı", "connecté", "подключено"],

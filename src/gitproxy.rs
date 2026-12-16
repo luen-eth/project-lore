@@ -359,7 +359,7 @@ fn presented_token(headers: &HeaderMap) -> String {
 /// `Authorization: Basic base64("<user>:<secret>")` for the upstream: the
 /// GitHub credential rides as `x-access-token`, the GitLab one as
 /// `oauth2`. The header is built here and goes nowhere else.
-fn basic(user: &str, secret: &Secret) -> String {
+pub(crate) fn basic(user: &str, secret: &Secret) -> String {
     format!(
         "Basic {}",
         base64::engine::general_purpose::STANDARD.encode(format!("{user}:{}", secret.expose()))
@@ -1022,6 +1022,13 @@ fn pkt_len(head: &[u8]) -> Option<usize> {
         return None;
     }
     usize::from_str_radix(text, 16).ok()
+}
+
+/// Plain report-status, for the single-ref Vault push.
+pub(crate) fn push_accepted(bytes: &[u8], reference: &str) -> bool {
+    let mut report = ReportReader::new(false);
+    report.feed(bytes);
+    report.finish().is_some_and(|refs| refs.contains(reference))
 }
 
 impl ReportReader {

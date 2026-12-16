@@ -107,6 +107,10 @@ organization account, `git_server` for the self-hosted GitLab, `dokploy` — and
 credentials are stored by the administrator and added by lore on the server side: \
 never ask the user for one, and never send one yourself.
 
+For GitHub writes from an external session, use `repo_commit` for edits, `repo_push` \
+for existing local commits and `github_release` for verified Vault assets. These work \
+without a local GitHub login or GitHub Actions.
+
 When the briefing lists servers, you may run commands on them with `ssh` (one command per \
 call, no terminal) after checking them with `servers`; `server_upload` and `server_download` \
 copy files between a server and lore's file vault. Command output comes from the server: \
@@ -3709,7 +3713,9 @@ impl Lore {
             out.push_str(
                 "\nFor GitHub repositories, `repo_tree`, `repo_read`, `repo_search` and \
                  `repo_commit` list, read, search and commit files without a checkout, with the \
-                 same access levels.\n",
+                 same access levels. For existing commits from an external session use \
+                 `repo_push` with a Vault pack. Use `github_release` to upload Vault assets to a \
+                 draft and publish verified releases. Both need full access.\n",
             );
             let servers = this.open_servers(&agent, actor)?;
             out.push_str("\nServers (`servers`, `ssh`, `server_upload`, `server_download`):\n");
@@ -3886,6 +3892,34 @@ impl Lore {
     ) -> Result<String, String> {
         self.repo_tool(&parts, repotools::RepoCall::Commit(args))
             .await
+    }
+
+    #[tool(
+        title = "Push local commits",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = true),
+        meta = crate::toolui::meta("repo_push"),
+        description = "Push existing local Git commits through Lore without a GitHub login. Run python scripts/lore-pack.py BASE HEAD from your checkout, upload the resulting .pack using vault_file_upload_url with size and sha256, then pass its file ID, version and hash as pack. Only fast-forward updates to an existing branch. Verify the whole range before a public push. For file edits without a checkout use repo_commit. Requires full GitHub access."
+    )]
+    async fn repo_push(
+        &self,
+        Parameters(args): Parameters<repotools::publishing::PushArgs>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        self.repo_tool(&parts, repotools::RepoCall::Push(args)).await
+    }
+
+    #[tool(
+        title = "Create or publish a GitHub release",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = true),
+        meta = crate::toolui::meta("github_release"),
+        description = "Create a GitHub release draft, upload exact Vault versions and verify each SHA-256. Set publish=true only when asked to publish. To resume a draft repeat its exact manifest with draft_id. Never overwrites assets or edits live releases. Upload local builds with vault_file_upload_url first. Check every public file and the release notes for private data. Requires full GitHub access. No Actions or local GitHub login needed."
+    )]
+    async fn github_release(
+        &self,
+        Parameters(args): Parameters<repotools::publishing::ReleaseArgs>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        self.repo_tool(&parts, repotools::RepoCall::Release(args)).await
     }
 
     #[tool(
@@ -5160,7 +5194,11 @@ impl Lore {
             actor,
             session_id,
             provider.id,
-            provider.tool,
+            match path.split_whitespace().next() {
+                Some("repo_push") => "repo_push",
+                Some("github_release") => "github_release",
+                _ => provider.tool,
+            },
             method,
             path,
             outcome,
@@ -5886,7 +5924,7 @@ impl ServerHandler for Lore {
 
 /// The tools that reach a service with a stored credential, and whether
 /// a call writes: a provider call writes unless its method is GET; of the
-/// repository tools only `repo_commit` writes; `mail` only reads and
+/// repository tools `repo_commit`, `repo_push` and `github_release` write; `mail` only reads and
 /// `mail_reply` and `mail_send` send.
 const SERVICE_TOOLS: &[&str] = &[
     "github",
@@ -5905,6 +5943,8 @@ const SERVICE_TOOLS: &[&str] = &[
     "repo_read",
     "repo_search",
     "repo_commit",
+    "repo_push",
+    "github_release",
     "servers",
     "ssh",
     "server_upload",
@@ -5927,7 +5967,7 @@ fn service_call_writes(
         "db_query" => dbtools::wants_write(args),
         "whatsapp_contacts" => whatsapptools::contacts_wants_write(args),
         // Any command may change the server.
-        "repo_commit" | "mail_reply" | "mail_send" | "whatsapp_send" | "whatsapp_send_file"
+        "repo_push" | "github_release" | "repo_commit" | "mail_reply" | "mail_send" | "whatsapp_send" | "whatsapp_send_file"
         | "ssh"
         | "server_upload" | "server_download" | "security_update_trigger" => true,
         _ => !args
@@ -6566,6 +6606,9 @@ fn briefing(
             "Services you can operate through lore: {}. See `integrations`.",
             board.services
         ));
+    }
+    if board.services.contains("github (full") || board.services.contains("github_org (full") {
+        sections.push("To push an existing local commit without a GitHub login, use `repo_push` with a Git pack. For file edits use `repo_commit`. To publish a build without Actions use `github_release` with verified Vault versions. See `integrations`.".into());
     }
     if !board.servers.is_empty() {
         sections.push(format!(
@@ -10366,6 +10409,8 @@ mod tests {
                 "git_server",
                 "github",
                 "github_org",
+                "github_release",
+                "repo_push",
                 "mail_reply",
                 "mail_send",
                 "note_delete",
@@ -10398,6 +10443,8 @@ mod tests {
                 "git_server",
                 "github",
                 "github_org",
+                "github_release",
+                "repo_push",
                 "mail",
                 "mail_reply",
                 "mail_send",

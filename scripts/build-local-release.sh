@@ -34,11 +34,12 @@ mkdir "$work/bin"
 # Archive the committed tree before the build so untracked files and local
 # credentials cannot enter the build context.
 git -C "$root" archive --format=tar "$commit" > "$work/source.tar"
+epoch=$(git -C "$root" show -s --format=%ct "$commit")
 docker buildx build --platform "linux/$arch" --target source-binaries \
+    --build-arg "LORE_BUILD_SHA=$(printf %.12s "$commit")" --build-arg "LORE_BUILD_EPOCH=$epoch" \
     --output "type=local,dest=$work/bin" - < "$work/source.tar"
 test -x "$work/bin/lore"
 test -x "$work/bin/lore-whatsapp"
-epoch=$(git -C "$root" show -s --format=%ct "$commit")
 tar -C "$work/bin" --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
     -czf "$work/$archive" lore lore-whatsapp
 (

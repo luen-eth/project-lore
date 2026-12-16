@@ -371,8 +371,7 @@ impl Scanner {
 
     /// A file: its name (see `name_rule`) and its content. The REST and
     /// pack scans name files themselves; this is the whole-file form the
-    /// tests (and lore's check of its own files) use.
-    #[cfg(test)]
+    /// release assets and tests use.
     pub fn scan_file(&self, data: &[u8], path: &str) -> Vec<Finding> {
         let label = self.label(path);
         let mut out = Vec::new();

@@ -1,13 +1,14 @@
 //! Reading and changing a GitHub repository without a checkout:
-//! `repo_tree`, `repo_read`, `repo_search` and `repo_commit`. They are
+//! `repo_tree`, `repo_read`, `repo_search` and `repo_commit` are
 //! conveniences over the GitHub REST API for clients that have no shell,
 //! such as chat web apps, and go through exactly the gates of the `github`
 //! and `github_org` tools: a real session, the vault, the kill switch, the
 //! agent's level (`read` for the three read tools, `full` for
-//! `repo_commit`), the credential added here on the server side, every
+//! all writes), the credential added here on the server side, every
 //! stored secret redacted from the answer, one `ops_log` row and one
-//! activity note per tool call. Every upstream request goes through
-//! `ops::call_with_limit`. A built-in agent's run token is held to its
+//! activity note per tool call. JSON requests go through `ops::call_with_limit`.
+//! Native pushes and binary uploads use the same grants and fixed GitHub origins.
+//! A built-in agent's run token is held to its
 //! task's scope here too (`RunScope::check_repository_tool`): the three
 //! read tools read like GET, `repo_commit` only to the run's own
 //! repository through the run's own account.
@@ -17,6 +18,9 @@
 //! leak scan before anything is sent, and one finding refuses the whole
 //! commit. The blobs and the tree it creates afterwards carry only what was
 //! scanned, so they are not scanned a second time.
+
+#[path = "publishing.rs"]
+pub(super) mod publishing;
 
 use std::{collections::HashMap, time::Instant};
 
@@ -155,18 +159,20 @@ pub struct FileChange {
     pub delete: Option<bool>,
 }
 
-/// One call of the four tools, as the server hands it over.
+/// One call of the repository tools, as the server hands it over.
 pub enum RepoCall {
     Tree(RepoTreeArgs),
     Read(RepoReadArgs),
     Search(RepoSearchArgs),
     Commit(RepoCommitArgs),
+    Push(publishing::PushArgs),
+    Release(publishing::ReleaseArgs),
 }
 
 impl RepoCall {
     fn method(&self) -> &'static str {
         match self {
-            RepoCall::Commit(_) => "POST",
+            RepoCall::Commit(_) | RepoCall::Push(_) | RepoCall::Release(_) => "POST",
             _ => "GET",
         }
     }
@@ -176,6 +182,8 @@ impl RepoCall {
             RepoCall::Tree(args) => (&args.session_id, &args.repo, &args.account),
             RepoCall::Read(args) => (&args.session_id, &args.repo, &args.account),
             RepoCall::Search(args) => (&args.session_id, &args.repo, &args.account),
+            RepoCall::Push(args) => (&args.session_id, &args.repo, &args.account),
+            RepoCall::Release(args) => (&args.session_id, &args.repo, &args.account),
             RepoCall::Commit(args) => (&args.session_id, &args.repo, &args.account),
         };
         (session.trim(), repo.trim(), account.as_deref())
@@ -213,6 +221,12 @@ impl RepoCall {
                 }
                 path
             }
+            RepoCall::Push(_) => format!("repo_push {repo}"),
+            RepoCall::Release(args) => format!(
+                "github_release {repo} ({} assets, publish={})",
+                args.assets.len(),
+                args.publish
+            ),
             RepoCall::Commit(args) => format!(
                 "repo_commit {repo}@{} ({} change{})",
                 args.branch.trim(),
@@ -299,6 +313,8 @@ impl RepoCall {
                     limit: bounded("limit", args.limit, SEARCH_LIMIT)?,
                 })
             }
+            RepoCall::Push(args) => Ok(Plan::Push(args.validate()?)),
+            RepoCall::Release(args) => Ok(Plan::Release(args.validate()?)),
             RepoCall::Commit(args) => Ok(Plan::Commit(commit_plan(args)?)),
         }
     }
@@ -324,6 +340,8 @@ enum Plan {
         limit: usize,
     },
     Commit(CommitPlan),
+    Push(publishing::PushArgs),
+    Release(publishing::ReleaseArgs),
 }
 
 struct CommitPlan {
@@ -852,7 +870,7 @@ impl Lore {
         let shared = agent == SHARED_AGENT;
         // A built-in agent's run token carries the scope of its task: the
         // same rules as for the provider tools (`operate`), checked here,
-        // where every call of the four tools passes.
+        // where every call of the repository tools passes.
         let scope = parts.extensions.get::<RunScope>().cloned();
         let method = call.method();
         let log_path = call.log_path();
@@ -894,6 +912,9 @@ impl Lore {
             // A run token: the one check of what its task allows, before
             // the credential is touched. Logged like every other refusal.
             let refused = scope.as_ref().and_then(|scope| {
+                if matches!(&plan, Plan::Push(_) | Plan::Release(_)) {
+                    return Some("a built-in run cannot push a vault pack or manage releases".into());
+                }
                 let mut checked =
                     scope.check_repository_tool(&provider, method != "GET", &owner, &name);
                 // A commit: no CI definition, and only the default branch
@@ -1036,6 +1057,8 @@ impl Lore {
                 )
                 .await
             }
+            Plan::Push(args) => publishing::push(self, parts, &mut upstream, args).await,
+            Plan::Release(args) => publishing::release(self, parts, &mut upstream, args).await,
             Plan::Commit(plan) => match self.leak_check(&upstream, &plan, scan).await {
                 Ok(()) => {
                     let run = scope.as_ref().map(|scope| scope.branch.clone());
