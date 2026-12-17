@@ -7,7 +7,7 @@ files and pick up the task.
 
 [Quick start](#quick-start) · [Connect an agent](#connecting-agents) · [Explore the workspace](#the-admin-view) · [Watch the 17-second tour](docs/lore-tour.mp4) · [Download the latest release](https://github.com/luen-eth/project-lore/releases/latest)
 
-![Lore Overview with the project sidebar, activity trends, memory graph, live events, agents and tasks](docs/brain.jpg)
+![Lore Graph in 3D with coloured project clusters and agent markers](docs/graph3d.jpg)
 
 *The screenshots and screen recording use the current interface with fictional
 projects, activity and account details. The terminal shows a sample exchange.*
@@ -1504,6 +1504,8 @@ activity, agents and tasks. The four cards at the top show **Memories**,
 its corresponding view. Hover over a trend to see what it counts over 30 days.
 An agent counts as active if Lore has seen it in the last five minutes.
 
+![Lore Overview with the project sidebar, activity trends, memory graph, live events, agents and tasks](docs/brain.jpg)
+
 Choose **Settings → Language** or use the selector on the sign-in screen.
 The interface supports English, Turkish, French and Russian. Lore starts with
 your preferred supported browser language and remembers your selection in
@@ -1555,8 +1557,6 @@ Choose **3D** to rotate the graph by dragging. Shift-drag to pan or pinch
 to zoom on a touch screen. The graph honours reduced motion and falls back
 to 2D when WebGL is unavailable. Open `/admin?graph=2d` or `/admin?graph=3d`
 to request a mode directly.
-
-![Lore Graph in 3D with coloured project clusters and agent markers](docs/graph3d.jpg)
 
 ### Lore Network
 
