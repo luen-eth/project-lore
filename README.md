@@ -1558,7 +1558,16 @@ to request a mode directly.
 
 ![Lore Graph in 3D with coloured project clusters and agent markers](docs/graph3d.jpg)
 
-**Lore Gateway → Discover Lore** shows visible Gateway members as miniature
+### Lore Network
+
+In **Settings → Lore Network**, choose **Connect to a Gateway**, **Host a Gateway**,
+both, or neither. New installations start with both off. A host accepts invited
+Lore servers on a separate listener. Hybrid mode keeps the two networks independent.
+The Gateway code now ships in this repository and the same Lore image.
+See [hosting and migration](docs/lore-network.md) for HTTPS routing, invitations,
+node management and moving an existing standalone relay.
+
+**Lore Network → Discover Lore** shows visible Gateway members as miniature
 graphs. Their size and density reflect project and memory counts. Select one
 to see the shared totals. Administrators can request access from the list
 below the map. The other Lore must approve access before records can be read.

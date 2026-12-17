@@ -1,5 +1,6 @@
 [package]
 name = "project-lore"
+default-run = "lore"
 version = "0.2.0"
 edition = "2024"
 description = "A shared second brain for coding agents, served over MCP"
@@ -8,8 +9,12 @@ description = "A shared second brain for coding agents, served over MCP"
 name = "lore"
 path = "src/main.rs"
 
+[workspace]
+members = ["crates/lore-gateway"]
+default-members = [".", "crates/lore-gateway"]
+
 [dependencies]
-lore-gateway = { git = "https://github.com/luen-eth/lore-gateway.git", rev = "f29f09d719107b94e73b772e20652b37d788cadc", default-features = false }
+lore-gateway = { path = "crates/lore-gateway" }
 anyhow = "1"
 argon2 = "0.5"
 async-graphql = { version = "7", default-features = false }

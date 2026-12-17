@@ -1,4 +1,5 @@
 use super::*;
+mod hosting;
 use axum::Form;
 use axum::response::{Html, Redirect};
 use lore_gateway::{
@@ -105,16 +106,15 @@ struct PageQuery {
 }
 
 async fn settings(State(admin): State<Arc<Admin>>, Query(query): Query<PageQuery>) -> Response {
-    let Some(node) = &admin.gateway else {
-        return page(
-            "Lore Gateway",
-            "<p>Gateway settings are unavailable on this server.</p>",
-        );
-    };
-    match render_settings(node, query.peer.as_deref(), admin.task_runner.as_ref()).await {
-        Ok(html) => page("Lore Gateway", &html),
-        Err(_) => page("Lore Gateway", "<p>Gateway data is unavailable.</p>"),
+    if let Some(node) = &admin.gateway
+        && let Ok(html) = render_settings(node, query.peer.as_deref(), &admin).await
+    {
+        return page("Lore Network", &html);
     }
+    // An unreadable client database must not prevent shutting down the relay.
+    let mut html = String::from("<p>Gateway data is unavailable.</p>");
+    hosting::render(&mut html, &admin, false);
+    page("Lore Network", &html)
 }
 
 // Read the local inbox only. The bell never needs the directory, exported
@@ -283,7 +283,8 @@ fn render_map_card(
     out.push_str("</div></details>");
 }
 
-async fn render_settings(node: &Node, peer: Option<&str>, runner: Option<&Arc<crate::taskrunner::TaskRunner>>) -> lore_gateway::Result<String> {
+async fn render_settings(node: &Node, peer: Option<&str>, admin: &Admin) -> lore_gateway::Result<String> {
+    let runner = admin.task_runner.as_ref();
     let (settings, notices, exports, operations) = node.status_for_page()?;
     let mut out = String::new();
     out.push_str(r#"<section class="panel"><h2>Connection</h2>"#);
@@ -294,7 +295,7 @@ async fn render_settings(node: &Node, peer: Option<&str>, runner: Option<&Arc<cr
     let listed = if settings.listed { "checked" } else { "" };
     let _ = write!(
         out,
-        r#"<label class="check"><input type="checkbox" name="enabled" {enabled}> Enable Lore Gateway</label><div class="connection-fields"><label>Gateway URL<input name="url" type="url" value="{url}" placeholder="https://"></label><label>Display name<input name="alias" value="{alias}" maxlength="32" autocomplete="off"></label><label>One-time invitation <input type="password" name="invite" autocomplete="off" maxlength="43"></label><label class="check"><input type="checkbox" name="listed" {listed}> List this server on the map</label></div><button>Save connection</button></form>"#
+        r#"<label class="check"><input type="checkbox" name="enabled" {enabled}> Connect to a Gateway</label><div class="connection-fields"><label>Gateway URL<input name="url" type="url" value="{url}" placeholder="https://"></label><label>Display name<input name="alias" value="{alias}" maxlength="32" autocomplete="off"></label><label>One-time invitation <input type="password" name="invite" autocomplete="off" maxlength="43"></label><label class="check"><input type="checkbox" name="listed" {listed}> List this server on the map</label></div><button>Save connection</button></form>"#
     );
     if let Some(fingerprint) = settings.fingerprint {
         let _ = write!(
@@ -304,6 +305,8 @@ async fn render_settings(node: &Node, peer: Option<&str>, runner: Option<&Arc<cr
         );
     }
     out.push_str("</section>");
+
+    hosting::render(&mut out, admin, settings.connected);
 
     if settings.connected
         && let Some(peer) = peer
@@ -444,6 +447,11 @@ async fn action(
     State(admin): State<Arc<Admin>>,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Response {
+    if let Some((_, kind)) = fields.iter().find(|(key, _)| key == "kind")
+        && kind.starts_with("host_")
+    {
+        return hosting::action(&admin, kind, &fields);
+    }
     let Some(node) = &admin.gateway else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };

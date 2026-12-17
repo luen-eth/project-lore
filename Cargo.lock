@@ -2693,8 +2693,8 @@ dependencies = [
 [[package]]
 name = "lore-gateway"
 version = "0.1.0"
-source = "git+https://github.com/luen-eth/lore-gateway.git?rev=f29f09d719107b94e73b772e20652b37d788cadc#f29f09d719107b94e73b772e20652b37d788cadc"
 dependencies = [
+ "axum",
  "base64 0.22.1",
  "hpke",
  "rand_core 0.9.5",
@@ -2704,7 +2704,9 @@ dependencies = [
  "serde",
  "serde_json",
  "subtle",
+ "tempfile",
  "tokio",
+ "tower",
  "url",
 ]
 
@@ -5494,6 +5496,7 @@ dependencies = [
  "pin-project-lite",
  "sync_wrapper",
  "tokio",
+ "tokio-util",
  "tower-layer",
  "tower-service",
  "tracing",

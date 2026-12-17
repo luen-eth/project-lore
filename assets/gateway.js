@@ -151,6 +151,14 @@
   }
 
   function syncCapabilityForm(form) {
+    if (form.elements.namedItem("kind")?.value === "host_configure") {
+      const enabled = form.elements.namedItem("enabled").checked;
+      for (const input of form.querySelectorAll(".connection-fields input")) {
+        input.disabled = !enabled;
+        input.required = enabled;
+      }
+      return;
+    }
     const custom = form.querySelector("[data-cap-custom]");
     if (custom) {
       const selected = form.elements.namedItem("package")?.value === "custom";
@@ -182,7 +190,7 @@
 
   function showContent(fragment) {
     window.localizeGateway(fragment);
-    title.textContent = loreText(fragment.dataset.gatewayPage || "Lore Gateway");
+    title.textContent = loreText(fragment.dataset.gatewayPage || "Lore Network");
     say("");
     for (const form of fragment.querySelectorAll("form")) syncCapabilityForm(form);
     syncControls();
@@ -210,10 +218,16 @@
       // Successful native actions redirect to settings or notifications. Error
       // responses remain on /action, which is never used as a page address.
       const redirected = gatewayTarget(responseUrl, location.origin);
+      if (options.method === "POST" && options.body.get("kind") === "host_invite") {
+        current = new URL(SETTINGS + "#hosting", location.origin);
+        address(current, true);
+      }
       if (options.method === "POST" && redirected && !fragment.querySelector('[role="alert"]')) {
         // Response.url may omit a redirect's fragment. Preserve the native
         // action destination, including notifications after sharing actions.
-        if (options.body.get("kind") !== "configure") redirected.hash = "notifications";
+        const kind = options.body.get("kind");
+        if (kind?.startsWith("host_")) redirected.hash = "hosting";
+        else if (kind !== "configure") redirected.hash = "notifications";
         current = redirected;
         address(current, true);
       }

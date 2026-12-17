@@ -46,6 +46,7 @@ services:
       LORE_AGENT_CODEX_API_KEY: ""
     expose:
       - "8080"
+      - "8098" # Lore Network, only listens when hosting is enabled
     volumes:
       - lore-data:/data
 

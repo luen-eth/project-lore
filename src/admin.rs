@@ -644,6 +644,7 @@ struct AuthEpoch(u64);
 pub struct Admin {
     pub db: Db,
     gateway: Option<Arc<lore_gateway::node::Node>>,
+    gateway_host: Option<std::sync::Mutex<lore_gateway::relay::Host>>,
     pub password: String,
     /// A second password that signs in as the watch-only `viewer`.
     pub viewer_password: Option<String>,
@@ -764,6 +765,7 @@ impl Admin {
         Self {
             db,
             gateway: None,
+            gateway_host: None,
             password,
             viewer_password,
             recaptcha,
@@ -827,6 +829,16 @@ impl Admin {
     }
 
     pub fn with_gateway(mut self) -> Self {
+        let bind = std::env::var("LORE_GATEWAY_BIND").unwrap_or_else(|_| "127.0.0.1:8098".into());
+        match lore_gateway::relay::Host::open(&self.db.data_dir().join("gateway.sqlite"), bind) {
+            Ok(mut host) => {
+                if host.resume().is_err() {
+                    tracing::warn!("Lore Network hosting is offline. Check LORE_GATEWAY_BIND.");
+                }
+                self.gateway_host = Some(std::sync::Mutex::new(host));
+            }
+            Err(_) => tracing::warn!("could not open Lore Network host storage"),
+        }
         match gateway::start(&self.db) {
             Ok(gateway) => self.gateway = Some(gateway),
             Err(_) => tracing::warn!("could not open the Lore Gateway state database"),
@@ -10346,6 +10358,10 @@ mod tests {
             ])
         );
         let page = get_as(&base, "/admin/gateway", "admin-token").await.text().await.unwrap();
+        assert!(page.contains("Connect to a Gateway"));
+        assert!(page.contains("Host a Gateway"));
+        assert!(page.contains(">Standalone</span>"));
+        assert!(!page.contains(">Create invitation</button>"));
         assert!(page.contains(r#"id="notifications-access-one""#));
         assert!(page.contains(r#"id="notifications-text-two""#));
     }

@@ -116,9 +116,9 @@ configuration.
 ## Verification
 
 `node --test tests/gateway-panel.test.cjs tests/gateway-policy.test.cjs` checks
-browser form behavior and the policy asset consumed by the runner. The
-`lore-gateway` dependency includes a small Python SQLite test using its production
-schema and queue predicates. Rust source parsing and `git diff --check` are
+browser form behavior and the policy asset consumed by the runner. Run
+`python3 tests/gateway-storage.test.py` to check SQLite queue predicates and
+`cargo test --locked -p lore-gateway` for the [embedded relay](lore-network.md). Rust source parsing and `git diff --check` are
 available without compiling and were used for the initial implementation.
 Rust unit tests cover grants, typed endpoints, RunScope and CLI arguments.
 The [release workflow](../.github/workflows/release.yml) runs the Rust suite and

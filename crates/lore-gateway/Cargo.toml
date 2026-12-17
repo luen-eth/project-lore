@@ -1,0 +1,33 @@
+[package]
+name = "lore-gateway"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Opt-in relay and discovery for Lore servers"
+
+[features]
+default = ["server"]
+server = ["dep:axum", "dep:tower"]
+
+[[bin]]
+name = "lore-gateway"
+path = "src/bin/gateway.rs"
+required-features = ["server"]
+
+[dependencies]
+axum = { version = "0.8", optional = true }
+base64 = "0.22"
+hpke = { version = "0.13", default-features = false, features = ["alloc", "std", "x25519"] }
+rand_core = { version = "0.9", features = ["os_rng"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ring = "0.17"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
+tower = { version = "0.5", features = ["limit"], optional = true }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"

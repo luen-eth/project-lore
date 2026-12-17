@@ -9,6 +9,7 @@ ARG LORE_RELEASE_TAG
 FROM rust:1.100-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY build.rs ./
 ARG LORE_BUILD_SHA
 ARG LORE_BUILD_EPOCH
@@ -116,10 +117,11 @@ RUN apt-get update \
     && mkdir /data && chown lore:lore /data
 USER lore
 ENV LORE_DATA_DIR=/data \
+    LORE_GATEWAY_BIND=0.0.0.0:8098 \
     LORE_BIND=0.0.0.0:8080 \
     LORE_TRUST_PROXY=on
 VOLUME /data
-EXPOSE 8080
+EXPOSE 8080 8098
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["lore", "healthcheck"]
 ENTRYPOINT ["lore"]
 
