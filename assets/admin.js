@@ -554,6 +554,72 @@ function saveGraphZoom(g, reset = false) {
   } catch { /* Keep the in-memory preference for this session. */ }
 }
 
+/* Keep the drawing, not the memories, across a page reload or a release
+   restart. A tab-local snapshot is usable only after authentication and
+   only for the same database epoch (a restore can reuse memory ids). */
+const GRAPH_VIEW_KEY = "lore.graph.view.v1";
+const GRAPH_VIEW_LIMIT = 5000;
+function graphViewMode(g) { return g.camera ? "3d" : "2d"; }
+function graphEpoch(version) { return typeof version === "string" && version.includes(":") ? version.split(":")[0] : null; }
+function graphViewNodeKey(key) {
+  // No project names, agent names or memory titles in the stored drawing.
+  let a = 2166136261, b = 0x9e3779b9;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    a = Math.imul(a ^ c, 16777619);
+    b = Math.imul(b ^ c, 2246822519);
+  }
+  return (a >>> 0).toString(36) + "." + (b >>> 0).toString(36);
+}
+function graphViewNumbers(values, size) {
+  return Array.isArray(values) && values.length === size &&
+    values.every((n) => Number.isFinite(n) && Math.abs(n) < 1e6);
+}
+function clearGraphView() {
+  try { sessionStorage.removeItem(GRAPH_VIEW_KEY); } catch { /* storage is optional */ }
+}
+function saveGraphView() {
+  if (!state.username || state.decorative || !state.brain || !graph.ready ||
+      !graphEpoch(state.version) || !graph.nodes.length || graph.nodes.length > GRAPH_VIEW_LIMIT ||
+      !graph.width || !graph.height) return;
+  const mode = graphViewMode(graph), c = graph.camera, v = graph.view;
+  const camera = mode === "3d"
+    ? [c.yaw, c.pitch, c.dist, ...c.target, c.shiftX, c.shiftY]
+    : [v.k, v.x / graph.width, v.y / graph.height];
+  const positions = graph.nodes.map((node) => [graphViewNodeKey(node.key),
+    mode === "3d" ? Array.from(graph.pos.subarray(node.i * 3, node.i * 3 + 3))
+      : [node.x / graph.width, node.y / graph.height]]);
+  if (!graphViewNumbers(camera, mode === "3d" ? 8 : 3)) return;
+  try {
+    sessionStorage.setItem(GRAPH_VIEW_KEY, JSON.stringify({
+      user: state.username, version: state.version, mode, camera, positions,
+      touched: !!graph.touched, settled: !graph.settling,
+    }));
+  } catch { /* A blocked or full browser store must not break the graph. */ }
+}
+function readGraphView(username, version, mode) {
+  try {
+    const raw = sessionStorage.getItem(GRAPH_VIEW_KEY);
+    if (!raw) return null;
+    const stored = JSON.parse(raw);
+    if (stored.user !== username || !graphEpoch(version) ||
+        graphEpoch(stored.version) !== graphEpoch(version)) {
+      clearGraphView();
+      return null;
+    }
+    if (stored.mode !== mode || !graphViewNumbers(stored.camera, mode === "3d" ? 8 : 3) ||
+        !Array.isArray(stored.positions) || !stored.positions.length || stored.positions.length > GRAPH_VIEW_LIMIT ||
+        (mode === "3d" ? stored.camera[2] < 40 : stored.camera[0] < 1 || stored.camera[0] > 6)) return null;
+    const positions = new Map();
+    for (const item of stored.positions) {
+      if (!Array.isArray(item) || item.length !== 2 || typeof item[0] !== "string" ||
+          !graphViewNumbers(item[1], mode === "3d" ? 3 : 2)) continue;
+      positions.set(item[0], item[1]);
+    }
+    return positions.size ? { ...stored, positions, unchanged: stored.version === version } : null;
+  } catch { return null; }
+}
+
 /* Default canvas view. The 3D view below retains its own WebGL engine
    and layout worker. */
 class FlatGraph {
@@ -616,7 +682,7 @@ class FlatGraph {
 
   /* nodes: [{key, kind:'hub'|'neuron'|'agent', color, radius, label, hub, data}]
      links: [{source, target, kind:'hub'|'synapse'|'agent', strength}] */
-  setData(nodes, links, { fireNew = false } = {}) {
+  setData(nodes, links, { fireNew = false, snapshot = null } = {}) {
     const previous = this.byId;
     const hadNodes = previous.size > 0;
     this.byId = new Map();
@@ -652,7 +718,34 @@ class FlatGraph {
     this.beams = this.beams.filter((beam) => this.byId.has(beam.a.key) && this.byId.has(beam.b.key))
       .map((beam) => ({ ...beam, a: this.byId.get(beam.a.key), b: this.byId.get(beam.b.key) }));
     this.layout();
+    // A new memory changes the counts, not the already drawn positions.
+    // Reflow only when the set of projects changes. New entries use their
+    // existing project's anchor, including a manually moved project.
+    const hubs = this.nodes.filter((n) => n.kind === "hub");
+    const sameHubs = hadNodes && hubs.length === [...previous.values()].filter((n) => n.kind === "hub").length
+      && hubs.every((n) => previous.has(n.key));
+    const cached = snapshot && hubs.every((n) => snapshot.positions.has(graphViewNodeKey(n.key)));
     if (!hadNodes) this.fit();
+    if (sameHubs || cached) {
+      const shifts = new Map();
+      for (const node of this.nodes) {
+        const old = sameHubs ? previous.get(node.key) : null;
+        const saved = cached ? snapshot.positions.get(graphViewNodeKey(node.key)) : null;
+        const x = old ? old.x : saved ? saved[0] * this.width : node.x;
+        const y = old ? old.y : saved ? saved[1] * this.height : node.y;
+        if (node.kind === "hub") shifts.set(node.key, [x - node.x, y - node.y]);
+        if (old || saved) { node.x = x; node.y = y; }
+        else if (node.kind === "neuron" && shifts.has(node.hub)) {
+          const [dx, dy] = shifts.get(node.hub);
+          node.x += dx; node.y += dy;
+        }
+      }
+    }
+    if (!hadNodes && cached) {
+      const [k, x, y] = snapshot.camera;
+      this.view = { k, x: x * this.width, y: y * this.height };
+      this.touched = !!snapshot.touched;
+    }
   }
 
   // Lay out the projects first. Stable per-entry offsets avoid shuffling
@@ -1533,7 +1626,7 @@ class Graph3D {
 
   /* nodes: [{key, kind:'hub'|'neuron'|'agent', color, radius, label, hub, data}]
      links: [{source, target, kind:'hub'|'synapse'|'agent', strength}] */
-  setData(nodes, links, { fireNew = false } = {}) {
+  setData(nodes, links, { fireNew = false, snapshot = null } = {}) {
     const previous = this.byId, previousPos = this.pos;
     const hadNodes = previous.size > 0 && this.nodes.length > 0;
     const count = nodes.length;
@@ -1555,6 +1648,12 @@ class Graph3D {
       const o = node.i * 3;
       if (old && old.i !== undefined && old.i * 3 + 2 < previousPos.length) {
         pos[o] = previousPos[old.i * 3]; pos[o + 1] = previousPos[old.i * 3 + 1]; pos[o + 2] = previousPos[old.i * 3 + 2];
+        known[node.i] = 1;
+        return;
+      }
+      const saved = !hadNodes && snapshot && snapshot.positions.get(graphViewNodeKey(node.key));
+      if (saved) {
+        pos.set(saved, o);
         known[node.i] = 1;
         return;
       }
@@ -1635,8 +1734,11 @@ class Graph3D {
     this.posDirty = true;
     this.generation++;
 
-    const alpha = !hadNodes ? 1 : fresh ? 0.45 : linksChanged ? 0.15 : 0;
-    if (!hadNodes) { this.ready = !count || !this.worker; this.touched = false; this.fadeStart = 0; }
+    const resumed = !hadNodes && !!snapshot && known.some(Boolean);
+    const continuing = hadNodes || resumed;
+    const alpha = !count ? 0 : !continuing ? 1 : fresh ? 0.45
+      : (resumed ? !snapshot.unchanged || !snapshot.settled : linksChanged) ? 0.15 : 0;
+    if (!hadNodes) { this.ready = resumed || !count || !this.worker; this.touched = false; this.fadeStart = 0; }
     this.settling = !!this.worker && count > 0;
     if (this.worker) {
       const copy = pos.slice();
@@ -1646,13 +1748,20 @@ class Graph3D {
         members: Float32Array.from(this.nodes, (n) => n.members || 0),
         group: Int32Array.from(this.nodes, (n) => (n.kind === "hub" ? n.i : n.hub && this.byId.has(n.hub) ? this.byId.get(n.hub).i : -1)),
         linkA: this.linkA.slice(), linkB: this.linkB.slice(), linkKind: this.linkKind.slice(), linkStrength: this.linkStrength.slice(),
-        alpha, update: hadNodes, warmup: hadNodes ? 0 : 240,
+        alpha, update: continuing, warmup: continuing ? 0 : 240,
       };
       this.worker.postMessage(message, [copy.buffer, known.buffer, message.kind.buffer, message.members.buffer, message.group.buffer, message.linkA.buffer,
         message.linkB.buffer, message.linkKind.buffer, message.linkStrength.buffer]);
     }
     this.bounds();
     if (!hadNodes || !this.touched) this.fit(!hadNodes);
+    if (resumed) {
+      const [yaw, pitch, dist, x, y, z, shiftX, shiftY] = snapshot.camera;
+      const c = this.camera;
+      c.yaw = yaw; c.pitch = pitch; c.dist = dist; c.target.set([x, y, z]);
+      c.shiftX = shiftX; c.shiftY = shiftY;
+      this.touched = !!snapshot.touched;
+    }
     this.invalidate();
   }
 
@@ -2895,6 +3004,8 @@ async function api(path, options) {
   const response = await fetch(path, { credentials: "same-origin", ...options });
   if (response.status === 401 && !path.endsWith("/login")) {
     // Sessions do not survive a restart, so a 401 often means a new deploy.
+    // Save before showLogin replaces the real graph with a decorative one.
+    saveGraphView();
     reloadIfOutdated();
     showLogin();
     throw new Error("signed out");
@@ -3060,6 +3171,7 @@ $("passkey-button").addEventListener("click", async () => {
 
 $("logout").addEventListener("click", async () => {
   await fetch("/admin/api/logout", { method: "POST", credentials: "same-origin" });
+  clearGraphView();
   showLogin();
 });
 
@@ -3319,7 +3431,10 @@ async function loadWorking() {
 async function reloadIfOutdated() {
   try {
     const session = await (await fetch("/admin/api/session", { credentials: "same-origin" })).json();
-    if (state.build && session.build && session.build !== state.build) location.reload();
+    if (state.build && session.build && session.build !== state.build) {
+      saveGraphView();
+      location.reload();
+    }
   } catch (_) { /* offline: try again on the next occasion */ }
 }
 
@@ -3344,6 +3459,7 @@ async function fallbackPoll(force = false) {
     const session = await response.json();
     if (state.source !== source) return;
     if (state.build && session.build && session.build !== state.build) {
+      saveGraphView();
       location.reload();
       return;
     }
@@ -3404,8 +3520,10 @@ async function fallbackPoll(force = false) {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.source) fallbackPoll(true);
+  if (document.hidden) saveGraphView();
+  else if (state.source) fallbackPoll(true);
 });
+window.addEventListener("pagehide", saveGraphView);
 
 function tickClock() {
   for (const agent of state.agents) {
@@ -3443,7 +3561,11 @@ async function load(first) {
   {
     {
       const payload = await (await api("/admin/api/brain")).json();
-      const changedStore = state.version && state.version.split(":")[0] !== payload.version.split(":")[0];
+      const changedStore = state.version && graphEpoch(state.version) !== graphEpoch(payload.version);
+      // Only use the saved drawing on a first load, never across a database restore.
+      const snapshot = first && !changedStore
+        ? readGraphView(state.username, payload.version, graphViewMode(graph)) : null;
+      if (changedStore) { clearGraphView(); closeDetail(); graph.byId = new Map(); }
       state.version = payload.version;
       state.brain = payload.brain;
       state.agents = payload.agents;
@@ -3456,7 +3578,7 @@ async function load(first) {
       state.counts = counts; state.colors = colors;
       for (const agent of payload.agents) agentColor(agent.name);
       const { nodes, links } = toGraph(payload.brain, colors, counts, payload.agents);
-      graph.setData(nodes, links, { fireNew: !first });
+      graph.setData(nodes, links, { fireNew: !first && !changedStore, snapshot });
       if (first || changedStore) {
         state.feed = []; state.seen = new Set(); state.lastAction = new Map(); state.recentActions = new Map();
         $("feed-list").replaceChildren();
