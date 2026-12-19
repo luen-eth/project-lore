@@ -56,3 +56,23 @@ html:has(body.consent-page), body.consent-page { overflow: auto; height: auto; m
   .consent-actions { flex-direction: column-reverse; }
   .consent-actions button { width: 100%; min-height: 48px; }
 }
+
+/* ---------- Light mode ---------- */
+html[data-theme="light"] .consent-block {
+  background: rgba(15, 23, 42, 0.035);
+  border: 1px solid var(--line);
+}
+html[data-theme="light"] .redirect-uri {
+  background: #f1f5f9;
+  border-color: var(--line);
+}
+html[data-theme="light"] .avatar-choice {
+  background: rgba(15, 23, 42, 0.035);
+  border-color: var(--line);
+}
+html[data-theme="light"] .avatar-choice:hover { background: rgba(15, 23, 42, 0.08); }
+html[data-theme="light"] .avatar-choice.picked {
+  border-color: var(--accent);
+  background: rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18);
+}

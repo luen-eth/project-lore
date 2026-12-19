@@ -6,6 +6,13 @@
   const { loreText } = typeof module === "undefined" ? window : require("./i18n.js");
 
   const COLORS = ["#8bbcff", "#c5a4ff", "#7adfc8", "#efadda", "#e8c680", "#8cd7ed"];
+  const LIGHT_COLORS = ["#2563eb", "#7c3aed", "#0d9488", "#db2777", "#d97706", "#0284c7"];
+  const colorForTheme = (hex, light) => {
+    if (!light) return hex;
+    const idx = COLORS.indexOf(hex);
+    if (idx >= 0) return LIGHT_COLORS[idx];
+    return hex === "#7ee6cc" ? "#0d9488" : hex;
+  };
   const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
   const count = (value) => ["string", "number"].includes(typeof value) && /^(0|[1-9]\d*)$/.test(String(value)) &&
     Number.isSafeInteger(Number(value)) && Number(value) <= 4294967295 ? Number(value) : null;
@@ -232,6 +239,7 @@
         const point = projectPoint(node.position, camera, width, height);
         return point ? [{ ...point, index, radius: node.radius * point.scale }] : [];
       }).sort((a, b) => b.depth - a.depth);
+      const light = environment.document?.documentElement?.dataset?.theme === "light";
       for (const point of projected) {
         const node = nodes[point.index], radius = point.radius;
         if (point.x + radius * 3 < 0 || point.x - radius * 3 > width ||
@@ -240,7 +248,7 @@
         context.drawImage(previews[point.index], point.x - radius * 1.13, point.y - radius * 1.13,
           radius * 2.26, radius * 2.26);
         if (point.index === selected || point.index === hover) {
-          context.strokeStyle = node.color;
+          context.strokeStyle = colorForTheme(node.color, light);
           context.lineWidth = point.index === selected ? 1.5 : 1;
           context.beginPath(); context.arc(point.x, point.y, radius * 1.03, 0, Math.PI * 2); context.stroke();
         }
@@ -256,9 +264,16 @@
         const x = clamp(point.x, labelWidth / 2 + 4, Math.max(labelWidth / 2 + 4, width - labelWidth / 2 - 4));
         const y = point.y + point.radius + 23;
         if (y < 10 || y > height - 8) continue;
-        context.fillStyle = "rgba(8, 14, 27, .76)";
+        context.fillStyle = light ? "rgba(255, 255, 255, .92)" : "rgba(8, 14, 27, .76)";
         context.fillRect(x - labelWidth / 2, y - 13, labelWidth, 21);
-        context.fillStyle = point.index === selected ? "#f0fbff" : "#cbd8ec";
+        if (light) {
+          context.strokeStyle = "rgba(15, 23, 42, .14)";
+          context.lineWidth = 1;
+          context.strokeRect(x - labelWidth / 2, y - 13, labelWidth, 21);
+        }
+        context.fillStyle = light
+          ? (point.index === selected ? "#0f172a" : "#334155")
+          : (point.index === selected ? "#f0fbff" : "#cbd8ec");
         context.textAlign = "center";
         context.fillText(text, x, y + 1);
       }
@@ -378,6 +393,7 @@
     }
     listen(document, "visibilitychange", visible);
     listen(environment, "resize", resize);
+    if (typeof environment.addEventListener === "function") listen(environment, "lore-theme", () => loop.invalidate());
     listen(reduced, "change", () => { if (reduced.matches) motion = false; motionLabel(); loop.invalidate(); });
     if (environment.ResizeObserver) {
       const observer = new environment.ResizeObserver(resize);

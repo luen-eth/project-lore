@@ -684,9 +684,10 @@ fn error_page(status: StatusCode, message: &str) -> Response {
     let page = format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <meta name=\"robots\" content=\"noindex, nofollow\"><meta name=\"color-scheme\" content=\"dark\">\
+         <meta name=\"robots\" content=\"noindex, nofollow\"><meta name=\"color-scheme\" content=\"dark light\">\
          <title>project-lore: authorization refused</title>\
          <link rel=\"stylesheet\" href=\"/admin/app.css\"><link rel=\"stylesheet\" href=\"/admin/bento.css\"><link rel=\"stylesheet\" href=\"/admin/consent.css\">\
+         <script src=\"/admin/theme.js\"></script>\
          </head><body class=\"consent-page\"><main class=\"consent\"><section class=\"login-card consent-card\">\
          <h1>Authorization refused</h1><p class=\"muted\">{}</p>\
          <p class=\"fine\">Nothing was sent back to the application. Close this window and connect again \

@@ -457,27 +457,29 @@
     /* A node: a solid dot in its colour, a small light core and a short
        soft glow (no ring: the dot is filled). */
     sprite(color) {
-      let sprite = this.sprites.get(color);
+      const light = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light";
+      const key = (light ? "L:" : "D:") + color;
+      let sprite = this.sprites.get(key);
       if (!sprite) {
         const size = 32, c = document.createElement("canvas");
         c.width = c.height = size;
         const g = c.getContext("2d");
         const h = size / 2;
         const glow = g.createRadialGradient(h, h, 0, h, h, h);
-        glow.addColorStop(0, rgba(color, LOOK.glowAlpha));
-        glow.addColorStop(0.4, rgba(color, LOOK.glowAlpha * 0.45));
+        glow.addColorStop(0, rgba(color, light ? LOOK.glowAlpha * 0.7 : LOOK.glowAlpha));
+        glow.addColorStop(0.4, rgba(color, light ? LOOK.glowAlpha * 0.3 : LOOK.glowAlpha * 0.45));
         glow.addColorStop(1, rgba(color, 0));
         g.fillStyle = glow;
         g.fillRect(0, 0, size, size);
         const dot = g.createRadialGradient(h, h, 0, h, h, h * LOOK.dotShare);
-        dot.addColorStop(0, "rgba(255,255,255,0.95)");
+        dot.addColorStop(0, light ? rgba(color, 1) : "rgba(255,255,255,0.95)");
         dot.addColorStop(0.35, rgba(color, 1));
         dot.addColorStop(0.85, rgba(color, 1));
         dot.addColorStop(1, rgba(color, 0));
         g.fillStyle = dot;
         g.beginPath(); g.arc(h, h, h * LOOK.dotShare, 0, Math.PI * 2); g.fill();
         sprite = c;
-        this.sprites.set(color, sprite);
+        this.sprites.set(key, sprite);
       }
       return sprite;
     }
@@ -485,22 +487,24 @@
     /* A galaxy's light, rendered once per colour and kind: a white-hot
        core fading to the colour, and a wide haze at low alpha. */
     glowSprite(g) {
-      const key = g.color + (g.dust ? "d" : "");
+      const light = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light";
+      const key = (light ? "L:" : "D:") + g.color + (g.dust ? "d" : "");
       let sprite = this.coreSprites.get(key);
       if (!sprite) {
         const size = 256, h = size / 2, c = document.createElement("canvas");
         c.width = c.height = size;
         const x = c.getContext("2d");
+        const hazeScale = light ? 0.55 : 1;
         const haze = x.createRadialGradient(h, h, 0, h, h, h);
-        haze.addColorStop(0, rgba(g.color, LOOK.haze * 1.6));
-        haze.addColorStop(0.35, rgba(g.color, LOOK.haze));
-        haze.addColorStop(0.7, rgba(g.color, LOOK.haze * 0.35));
+        haze.addColorStop(0, rgba(g.color, LOOK.haze * 1.6 * hazeScale));
+        haze.addColorStop(0.35, rgba(g.color, LOOK.haze * hazeScale));
+        haze.addColorStop(0.7, rgba(g.color, LOOK.haze * 0.35 * hazeScale));
         haze.addColorStop(1, rgba(g.color, 0));
         x.fillStyle = haze; x.fillRect(0, 0, size, size);
         if (!g.dust) {
           const core = x.createRadialGradient(h, h, 0, h, h, h * 0.24);
-          core.addColorStop(0, `rgba(255,255,255,${LOOK.core})`);
-          core.addColorStop(0.3, rgba(g.color, LOOK.core * 0.85));
+          core.addColorStop(0, light ? rgba(g.color, LOOK.core * 0.55) : `rgba(255,255,255,${LOOK.core})`);
+          core.addColorStop(0.3, rgba(g.color, LOOK.core * (light ? 0.45 : 0.85)));
           core.addColorStop(1, rgba(g.color, 0));
           x.fillStyle = core; x.fillRect(0, 0, size, size);
         }
@@ -546,6 +550,7 @@
     paint(now) {
       if (this.destroyed) return;
       const ctx = this.ctx, r = this.ratio, { x, y, k } = this.view;
+      const light = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light";
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
       if (!this.ready || !this.nodes.length) return;
@@ -652,7 +657,7 @@
       if (this._selected) {
         const size = 9 * LOOK.glow * px;
         ctx.globalAlpha = 0.9;
-        ctx.drawImage(this.sprite("#ffffff"), this._selected.x - size, this._selected.y - size, size * 2, size * 2);
+        ctx.drawImage(this.sprite(light ? "#2563eb" : "#ffffff"), this._selected.x - size, this._selected.y - size, size * 2, size * 2);
       }
       for (const work of this.working.values()) {
         const hub = this.byId.get(work.key);
@@ -697,7 +702,7 @@
           if (node.kind !== "hub" || (node.members || 0) < 6) continue;
           const sx = node.x * k + x, sy = node.y * k + y;
           ctx.globalAlpha = on(node) ? 0.9 : 0.25;
-          ctx.fillStyle = "#e6ebf7";
+          ctx.fillStyle = light ? "#111827" : "#e6ebf7";
           ctx.fillText(node.label, sx, sy - 8);
         }
       }

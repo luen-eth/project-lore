@@ -35,17 +35,47 @@
     $("avatar").hidden = false;
   }
 
-  const term = new Terminal({
-    cursorBlink: true,
-    fontFamily: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace',
-    fontSize: window.matchMedia("(max-width: 760px)").matches ? 12 : 13,
-    scrollback: 5000,
-    theme: {
+  const TERM_THEMES = {
+    dark: {
       background: "#080b13",
       foreground: "#e6ebf5",
       cursor: "#6ea8fe",
       selectionBackground: "rgba(110, 168, 254, 0.35)",
     },
+    light: {
+      background: "#f8fafc",
+      foreground: "#111827",
+      cursor: "#2563eb",
+      cursorAccent: "#ffffff",
+      selectionBackground: "rgba(37, 99, 235, 0.22)",
+      black: "#1e293b",
+      red: "#dc2626",
+      green: "#15803d",
+      yellow: "#a16207",
+      blue: "#2563eb",
+      magenta: "#7c3aed",
+      cyan: "#0e7490",
+      white: "#64748b",
+      brightBlack: "#475569",
+      brightRed: "#ef4444",
+      brightGreen: "#16a34a",
+      brightYellow: "#ca8a04",
+      brightBlue: "#3b82f6",
+      brightMagenta: "#9333ea",
+      brightCyan: "#0891b2",
+      brightWhite: "#0f172a",
+    },
+  };
+  const term = new Terminal({
+    cursorBlink: true,
+    fontFamily: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace',
+    fontSize: window.matchMedia("(max-width: 760px)").matches ? 12 : 13,
+    scrollback: 5000,
+    theme: TERM_THEMES[window.loreTheme && window.loreTheme.isLight() ? "light" : "dark"],
+  });
+  window.addEventListener("lore-theme", (event) => {
+    const mode = event.detail && event.detail.theme === "light" ? "light" : "dark";
+    term.options.theme = TERM_THEMES[mode];
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);

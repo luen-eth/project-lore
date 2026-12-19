@@ -7,7 +7,13 @@ const PROJECT_COLORS = [
   "#80aaff", "#59e0c5", "#ffbe82", "#c29aff", "#ff88b3",
   "#ff9e64", "#f2d35e", "#ff8ad8", "#9db4ff", "#8fd3a0",
 ];
+const PROJECT_COLORS_LIGHT = [
+  "#2563eb", "#0d9488", "#ea580c", "#7c3aed", "#db2777",
+  "#d97706", "#ca8a04", "#c026d3", "#4f46e5", "#16a34a",
+];
 const AGENT_COLORS = ["#ffd479", "#8be9fd", "#ff9ecd", "#b4f8c8", "#d0b3ff", "#ffab70"];
+const AGENT_COLORS_LIGHT = ["#d97706", "#0284c7", "#db2777", "#15803d", "#7c3aed", "#ea580c"];
+const isLightTheme = () => typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light";
 const KINDS = ["update", "decision", "bug", "note", "todo"];
 const KIND_LABEL = { update: loreText("Update"), decision: loreText("Decision"), bug: loreText("Bug"), note: loreText("Note"), todo: loreText("Todo") };
 const KIND_RADIUS = { update: 3.4, decision: 4.6, bug: 3.9, note: 3.1, todo: 3.4 };
@@ -709,20 +715,29 @@ class FlatGraph {
   }
 
   sprite(color) {
-    if (this.sprites.has(color)) return this.sprites.get(color);
+    const light = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light";
+    const key = (light ? "L:" : "D:") + color;
+    if (this.sprites.has(key)) return this.sprites.get(key);
     // Large enough that a node stays sharp when zoomed in (a 64-pixel
     // sprite blurred as soon as a glow passed ~64 screen pixels).
     const size = 256, half = size / 2, canvas = document.createElement("canvas");
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext("2d");
     const glow = ctx.createRadialGradient(half, half, 0, half, half, half);
-    glow.addColorStop(0, "#ffffff");
-    glow.addColorStop(0.16, color);
-    glow.addColorStop(0.3, color + "66");
-    glow.addColorStop(1, color + "00");
+    if (light) {
+      glow.addColorStop(0, color);
+      glow.addColorStop(0.22, color);
+      glow.addColorStop(0.4, color + "44");
+      glow.addColorStop(1, color + "00");
+    } else {
+      glow.addColorStop(0, "#ffffff");
+      glow.addColorStop(0.16, color);
+      glow.addColorStop(0.3, color + "66");
+      glow.addColorStop(1, color + "00");
+    }
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, size, size);
-    this.sprites.set(color, canvas);
+    this.sprites.set(key, canvas);
     return canvas;
   }
 
@@ -778,6 +793,7 @@ class FlatGraph {
     ctx.setTransform(this.ratio * k, 0, 0, this.ratio * k, this.ratio * x, this.ratio * y);
     const dimming = this.hover || this.focus;
     const thin = 1 / Math.sqrt(k);
+    const light = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light";
 
     // Batch links of the same colour and brightness.
     const drawLinks = () => {
@@ -785,8 +801,12 @@ class FlatGraph {
       for (const link of this.links) {
         const lit = !dimming || (this.bright(link.a) && this.bright(link.b));
         const color = link.kind === "synapse" ? link.b.color : link.a.color;
-        let alpha = 0.03;
-        if (lit) alpha = link.kind === "hub" ? 0.24 : link.kind === "agent" ? 0.12 : 0.042 + link.strength * 0.1;
+        let alpha = light ? 0.05 : 0.03;
+        if (lit) {
+          alpha = light
+            ? (link.kind === "hub" ? 0.3 : link.kind === "agent" ? 0.2 : 0.08 + link.strength * 0.14)
+            : (link.kind === "hub" ? 0.24 : link.kind === "agent" ? 0.12 : 0.042 + link.strength * 0.1);
+        }
         if (link.kind === "synapse" && link.a.hub !== link.b.hub && !dimming) {
           alpha /= Math.max(1, Math.sqrt(this.hubCount / 5));
         }
@@ -815,7 +835,8 @@ class FlatGraph {
         const link = synapses[Math.floor(Math.random() * synapses.length)];
         this.pulses.push({ link, t: 0, speed: 0.35 + Math.random() * 0.5, reverse: Math.random() < 0.5 });
       }
-      ctx.globalCompositeOperation = "lighter";
+      ctx.globalCompositeOperation = light ? "source-over" : "lighter";
+      const pulseColor = light ? "#2563eb" : "#ffffff";
       this.pulses = this.pulses.filter((pulse) => {
         pulse.t += dt * pulse.speed;
         if (pulse.t >= 1) return false;
@@ -825,18 +846,20 @@ class FlatGraph {
         const px = a.x + (b.x - a.x) * t, py = a.y + (b.y - a.y) * t;
         const size = 5 * thin;
         ctx.globalAlpha = Math.sin(pulse.t * Math.PI) * 0.9;
-        ctx.drawImage(this.sprite("#ffffff"), px - size, py - size, size * 2, size * 2);
+        ctx.drawImage(this.sprite(pulseColor), px - size, py - size, size * 2, size * 2);
         return true;
       });
       ctx.globalCompositeOperation = "source-over";
     }
 
     // Project halos sit behind the solid memory dots.
-    ctx.globalCompositeOperation = "lighter";
+    ctx.globalCompositeOperation = light ? "source-over" : "lighter";
     for (const hub of this.nodes) {
       if (hub.kind !== "hub") continue;
       const r = Math.min(hub.radius * 19, this.width * .2, this.height * .8 / Math.sqrt(this.hubCount));
-      ctx.globalAlpha = dimming && !this.bright(hub) ? .06 : .32;
+      ctx.globalAlpha = light
+        ? (dimming && !this.bright(hub) ? 0.04 : 0.16)
+        : (dimming && !this.bright(hub) ? .06 : .32);
       ctx.drawImage(this.sprite(hub.color), hub.x - r, hub.y - r, r * 2, r * 2);
     }
     ctx.globalCompositeOperation = "source-over";
@@ -863,7 +886,7 @@ class FlatGraph {
       const lit = !dimming || this.bright(node);
       ctx.lineWidth = 1.2 * thin;
       if (node === this.selected) {
-        ctx.globalAlpha = 0.95; ctx.strokeStyle = "#ffffff";
+        ctx.globalAlpha = 0.95; ctx.strokeStyle = light ? "#0f172a" : "#ffffff";
         ctx.beginPath(); ctx.arc(node.x, node.y, node.radius * 2.4, 0, Math.PI * 2); ctx.stroke();
       } else if (node.kind === "agent") {
         // Agents are diamonds, so they never read as a memory or a project.
@@ -907,7 +930,8 @@ class FlatGraph {
     }
 
     // Beams from agents to the entries they touch.
-    ctx.globalCompositeOperation = "lighter";
+    ctx.globalCompositeOperation = light ? "source-over" : "lighter";
+    const beamHead = light ? "#2563eb" : "#ffffff";
     this.beams = this.beams.filter((beam) => {
       beam.t += dt / 0.85;
       const head = Math.min(beam.t, 1), tail = Math.max(0, head - 0.35);
@@ -924,7 +948,7 @@ class FlatGraph {
       ctx.globalAlpha = fade; ctx.strokeStyle = stroke; ctx.lineWidth = 2.2 * thin;
       ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
       const size = 9 * thin;
-      ctx.drawImage(this.sprite("#ffffff"), to.x - size, to.y - size, size * 2, size * 2);
+      ctx.drawImage(this.sprite(beamHead), to.x - size, to.y - size, size * 2, size * 2);
       if (beam.t >= 1 && !beam.landed) {
         beam.landed = true;
         this.rings.push({ node: beam.b, age: 0, color: beam.color });
@@ -964,12 +988,17 @@ class FlatGraph {
           ? node.x - offset - width : node.x + offset;
         if (node !== this.hover && labels.some((l) => Math.abs(l.y - node.y) < 24 / k && left < l.right && left + width > l.left)) continue;
         labels.push({ left, right: left + width, y: node.y });
-        ctx.globalAlpha = lit ? .85 : .16;
-        ctx.fillStyle = "#090b11";
+        ctx.globalAlpha = lit ? .92 : .16;
+        ctx.fillStyle = light ? "#ffffff" : "#090b11";
         ctx.beginPath();
         ctx.roundRect(left, node.y - 11 / k, width, 22 / k, 5 / k);
         ctx.fill();
-        ctx.fillStyle = "#fff";
+        if (light) {
+          ctx.strokeStyle = "rgba(15, 23, 42, 0.14)";
+          ctx.lineWidth = 1 / k;
+          ctx.stroke();
+        }
+        ctx.fillStyle = light ? "#0f172a" : "#fff";
         ctx.globalAlpha = lit ? 1 : .25;
         ctx.fillText(text, left + width / 2, node.y + 4 / k);
       } else if (node.kind === "agent") {
@@ -979,7 +1008,7 @@ class FlatGraph {
         ctx.fillText(node.label, node.x, node.y + node.radius * 1.9 + 15 / k);
       } else if (k > 2.1 && lit) {
         ctx.globalAlpha = Math.min((k - 2.1) * 1.6, 0.75);
-        ctx.fillStyle = "#c5cee0";
+        ctx.fillStyle = light ? "#475569" : "#c5cee0";
         ctx.font = `${10.5 / k}px ui-sans-serif, system-ui, sans-serif`;
         const text = node.label.length > 34 ? node.label.slice(0, 33) + "…" : node.label;
         ctx.fillText(text, node.x, node.y + node.radius + 12 / k);
@@ -1181,13 +1210,16 @@ void main() {
 const NODE_FS = `
 precision mediump float;
 uniform sampler2D uSprite;
+uniform float uLight;
 varying vec3 vColor;
 varying float vAlpha;
 void main() {
   vec4 t = texture2D(uSprite, gl_PointCoord);
   float a = t.a * vAlpha;
   // The core covers what is behind it (green: how much); the halo adds.
-  gl_FragColor = vec4(mix(vColor, vec3(1.0), t.r) * a, a * t.g);
+  vec3 col = mix(mix(vColor, vec3(1.0), t.r), mix(vColor, vec3(1.0), t.r * 0.25), uLight);
+  float outA = mix(a * t.g, a, uLight);
+  gl_FragColor = vec4(col * a, outA);
 }`;
 
 const LINE_VS = `
@@ -2111,6 +2143,8 @@ class Graph3D {
     this.attribute(lines, "aColor", this.buffers.lineColor, 4, 4, 0);
     gl.drawArrays(gl.LINES, 0, this.linkA.length * 2);
     this.release(lines);
+    const light = isLightTheme();
+    const fxRgb = light ? [0.15, 0.39, 0.92] : [1, 1, 1];
     // Beams from agents to the entries they touch.
     this.fxLineCount = 0; this.fxCount = 0;
     const ease = (v) => 1 - (1 - v) * (1 - v);
@@ -2129,7 +2163,7 @@ class Graph3D {
         this.fxLines[q + 7] = v ? alphaFade : 0;
       }
       this.fxLineCount++;
-      this.pushFx(this.fxLines[o + 8], this.fxLines[o + 9], this.fxLines[o + 10], 1, 1, 1, 7, alphaFade);
+      this.pushFx(this.fxLines[o + 8], this.fxLines[o + 9], this.fxLines[o + 10], fxRgb[0], fxRgb[1], fxRgb[2], 7, alphaFade);
     }
     if (this.fxLineCount) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.fxLines);
@@ -2149,6 +2183,7 @@ class Graph3D {
     gl.uniform1f(nodes.u.uMinPx, 9 * this.ratio);
     gl.uniform1f(nodes.u.uTime, time);
     gl.uniform1f(nodes.u.uBreath, REDUCED_MOTION ? 0 : 1);
+    gl.uniform1f(nodes.u.uLight, light ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.sprite);
     gl.uniform1i(nodes.u.uSprite, 0);
@@ -2166,7 +2201,7 @@ class Graph3D {
       const t = this.pulseReverse[p] ? 1 - this.pulseT[p] : this.pulseT[p];
       const pa = a * 3, pb = b * 3;
       this.pushFx(this.pos[pa] + (this.pos[pb] - this.pos[pa]) * t, this.pos[pa + 1] + (this.pos[pb + 1] - this.pos[pa + 1]) * t,
-        this.pos[pa + 2] + (this.pos[pb + 2] - this.pos[pa + 2]) * t, 1, 1, 1, 4.2, Math.sin(this.pulseT[p] * Math.PI) * 0.85);
+        this.pos[pa + 2] + (this.pos[pb + 2] - this.pos[pa + 2]) * t, fxRgb[0], fxRgb[1], fxRgb[2], 4.2, Math.sin(this.pulseT[p] * Math.PI) * 0.85);
     }
     if (this.fxCount) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.fx);
@@ -2237,7 +2272,7 @@ class Graph3D {
         this.pushMark(node.i, node.color, lit ? 0.8 : 0.08, node.radius * 1.5, 0, 0, 0);
       }
     }
-    if (this._selected) this.pushMark(this._selected.i, "#ffffff", 0.95, this._selected.radius * 2.4, 0, 0, 0);
+    if (this._selected) this.pushMark(this._selected.i, isLightTheme() ? "#0f172a" : "#ffffff", 0.95, this._selected.radius * 2.4, 0, 0, 0);
     for (const [project, work] of this.working) {
       const node = this.byId.get("p:" + project);
       if (!node) continue;
@@ -2671,27 +2706,29 @@ function shortDate(iso) {
 }
 
 function projectColors(neurons) {
+  const palette = isLightTheme() ? PROJECT_COLORS_LIGHT : PROJECT_COLORS;
   const counts = new Map();
   for (const n of neurons) counts.set(n.project, (counts.get(n.project) || 0) + 1);
   const ordered = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const colors = new Map();
-  ordered.forEach(([project], index) => colors.set(project, PROJECT_COLORS[index % PROJECT_COLORS.length]));
+  ordered.forEach(([project], index) => colors.set(project, palette[index % palette.length]));
   return { counts: ordered, colors };
 }
 
 /* An agent's colour comes from its name, so it is the same on every visit and
    never shifts when another agent shows up. Clashes move to the next free one. */
 function agentColor(name) {
-  if (name === "admin" || name.startsWith("admin:")) return "#cbd5e1";
+  if (name === "admin" || name.startsWith("admin:")) return isLightTheme() ? "#475569" : "#cbd5e1";
+  const palette = isLightTheme() ? AGENT_COLORS_LIGHT : AGENT_COLORS;
   if (!state.agentColors.has(name)) {
     let hash = 0;
     for (const char of name) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
     const taken = new Set(state.agentColors.values());
-    let index = hash % AGENT_COLORS.length;
-    for (let tries = 0; tries < AGENT_COLORS.length && taken.has(AGENT_COLORS[index]); tries++) {
-      index = (index + 1) % AGENT_COLORS.length;
+    let index = hash % palette.length;
+    for (let tries = 0; tries < palette.length && taken.has(palette[index]); tries++) {
+      index = (index + 1) % palette.length;
     }
-    state.agentColors.set(name, AGENT_COLORS[index]);
+    state.agentColors.set(name, palette[index]);
   }
   return state.agentColors.get(name);
 }
@@ -2735,12 +2772,13 @@ function toGraph(brain, colors, counts, agents) {
 
 /* A decorative network shown behind the sign-in form. It contains no data. */
 function decorativeGraph() {
+  const palette = isLightTheme() ? PROJECT_COLORS_LIGHT : PROJECT_COLORS;
   const nodes = [], links = [];
   for (let c = 0; c < 6; c++) {
-    nodes.push({ key: "p:" + c, kind: "hub", color: PROJECT_COLORS[c], label: "", radius: 7, members: 14, phase: c });
+    nodes.push({ key: "p:" + c, kind: "hub", color: palette[c], label: "", radius: 7, members: 14, phase: c });
     for (let i = 0; i < 16; i++) {
       const key = "n:" + c + ":" + i;
-      nodes.push({ key, kind: "neuron", color: PROJECT_COLORS[c], label: "", radius: 3.4, baseRadius: 3.4, hub: "p:" + c, phase: Math.random() * 6.28 });
+      nodes.push({ key, kind: "neuron", color: palette[c], label: "", radius: 3.4, baseRadius: 3.4, hub: "p:" + c, phase: Math.random() * 6.28 });
       links.push({ source: "p:" + c, target: key, kind: "hub", strength: 0 });
       if (i > 0 && Math.random() < 0.7) {
         links.push({ source: key, target: "n:" + c + ":" + Math.floor(Math.random() * i), kind: "synapse", strength: 0.7 });
@@ -8141,3 +8179,23 @@ $("note-form").addEventListener("submit", async (event) => {
 DESTINATIONS.notes = { shown: () => !$("notes").hidden, open: () => openList("notes"), close: () => closeNotes() };
 TAB_OF.notes = "more";
 $("more-notes").addEventListener("click", () => showDestination("notes"));
+
+window.addEventListener("lore-theme", () => {
+  state.agentColors.clear();
+  if (state.brain && !state.decorative) {
+    const { counts, colors } = projectColors(state.brain.neurons);
+    state.counts = counts;
+    state.colors = colors;
+    const { nodes, links } = toGraph(state.brain, colors, counts, state.agents);
+    graph.setData(nodes, links);
+    applyFocus();
+    renderProjects();
+    renderAgents();
+    notifyPage("brain");
+  } else if (state.decorative) {
+    const { nodes, links } = decorativeGraph();
+    graph.setData(nodes, links);
+  }
+  if (graph && typeof graph.restyle === "function") graph.restyle();
+  if (graph && typeof graph.invalidate === "function") graph.invalidate();
+});

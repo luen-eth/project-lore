@@ -1893,7 +1893,7 @@ Every admin route is mapped to exactly one access level in a table in
 
 | Method | Route | Needs |
 |---|---|---|
-| `GET` | `/admin`, `/admin/app.js`, `/admin/app.css`, `/admin/icon.svg`, `/admin/backdrop.jpg`, `/admin/consent.js`, `/admin/consent.css`, `/admin/avatars/{file}` | nothing |
+| `GET` | `/admin`, `/admin/app.js`, `/admin/app.css`, `/admin/icon.svg`, `/admin/backdrop.jpg`, `/admin/consent.js`, `/admin/consent.css`, `/admin/theme.js`, `/admin/avatars/{file}` | nothing |
 | `GET` | `/admin/api/session` | nothing |
 | `GET` | `/admin/api/graphql/keys` | all permissions |
 | `POST` | `/admin/api/graphql/keys` | all permissions and fresh authentication |

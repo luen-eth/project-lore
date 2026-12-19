@@ -75,3 +75,26 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* In the admin page's window, which draws the bar itself (see builtin.js). */
 body.embedded .bar, body.embedded .confirm, body.embedded .notice { display: none; }
 body.embedded .screen { padding-top: 4px; }
+
+/* ---------- Light mode ---------- */
+html[data-theme="light"] {
+  --bg: #f8fafc;
+  --panel: #ffffff;
+  --line: #dfe3ec;
+  --text: #111827;
+  --muted: #525e75;
+  --accent: #2563eb;
+  --ok: #15803d;
+  --warn: #b45309;
+  --danger: #dc2626;
+  color-scheme: light;
+}
+html[data-theme="light"] button {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: var(--line);
+  color: var(--text);
+}
+html[data-theme="light"] button:hover { background: rgba(15, 23, 42, 0.1); }
+html[data-theme="light"] button.danger { border-color: rgba(220, 38, 38, 0.45); color: var(--danger); }
+html[data-theme="light"] .confirm { background: rgba(220, 38, 38, 0.08); }
+html[data-theme="light"] .notice { background: rgba(180, 83, 9, 0.1); color: var(--warn); }

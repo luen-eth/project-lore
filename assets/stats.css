@@ -86,3 +86,24 @@
   #app .srv button.srv-body { min-height: 0; margin-top: 2px; }
   .srv-spark { height: 20px; }
 }
+
+/* ---------- Light mode ---------- */
+html[data-theme="light"] .srv {
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.08);
+}
+html[data-theme="light"] .srv-title::before {
+  background: hsl(var(--hue) 70% 42%);
+  box-shadow: 0 0 6px hsl(var(--hue) 70% 42% / 0.4);
+}
+html[data-theme="light"] .srv-track {
+  background: rgba(15, 23, 42, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.05);
+}
+html[data-theme="light"] .srv-fill {
+  background: linear-gradient(90deg, hsl(140 65% 40% / 0.8), hsl(var(--hue) 75% 45%));
+  box-shadow: none;
+}
+html[data-theme="light"] .srv-value { color: hsl(var(--hue) 70% 34%); }
+html[data-theme="light"] .srv-spark { background: rgba(15, 23, 42, 0.035); }
+html[data-theme="light"] .srv-line { stroke: hsl(var(--hue) 75% 42%); }
+html[data-theme="light"] .srv-area { fill: hsl(var(--hue) 75% 42% / 0.14); }

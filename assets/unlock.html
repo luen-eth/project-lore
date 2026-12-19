@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow, noarchive">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="dark light">
 <meta name="lore-challenge" content="{{CHALLENGE}}">
 <title>project-lore: agent security key</title>
 <link rel="icon" type="image/svg+xml" href="/admin/icon.svg">
 <link rel="stylesheet" href="/admin/app.css">
 <link rel="stylesheet" href="/admin/bento.css">
 <link rel="stylesheet" href="/admin/consent.css">
+<script src="/admin/theme.js"></script>
 </head>
 <body class="consent-page">
 <div class="scene" aria-hidden="true">
@@ -62,6 +63,7 @@
     </label>
     <button id="unlock-submit" type="submit">Approve</button>
     <label class="language-choice">Language<select data-language></select></label>
+    <label class="theme-choice">Theme<select data-theme-select><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></label>
     <p id="unlock-error" class="error" role="alert"></p>
     <p id="captcha-note" class="fine" hidden>Protected by reCAPTCHA. Google's
       <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and
