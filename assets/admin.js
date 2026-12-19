@@ -726,8 +726,9 @@ class FlatGraph {
     const glow = ctx.createRadialGradient(half, half, 0, half, half, half);
     if (light) {
       glow.addColorStop(0, color);
-      glow.addColorStop(0.22, color);
-      glow.addColorStop(0.4, color + "44");
+      glow.addColorStop(0.24, color);
+      glow.addColorStop(0.32, color + "26");
+      glow.addColorStop(0.55, color + "08");
       glow.addColorStop(1, color + "00");
     } else {
       glow.addColorStop(0, "#ffffff");
@@ -858,7 +859,7 @@ class FlatGraph {
       if (hub.kind !== "hub") continue;
       const r = Math.min(hub.radius * 19, this.width * .2, this.height * .8 / Math.sqrt(this.hubCount));
       ctx.globalAlpha = light
-        ? (dimming && !this.bright(hub) ? 0.04 : 0.16)
+        ? (dimming && !this.bright(hub) ? 0.02 : 0.07)
         : (dimming && !this.bright(hub) ? .06 : .32);
       ctx.drawImage(this.sprite(hub.color), hub.x - r, hub.y - r, r * 2, r * 2);
     }
@@ -1216,10 +1217,11 @@ varying float vAlpha;
 void main() {
   vec4 t = texture2D(uSprite, gl_PointCoord);
   float a = t.a * vAlpha;
-  // The core covers what is behind it (green: how much); the halo adds.
-  vec3 col = mix(mix(vColor, vec3(1.0), t.r), mix(vColor, vec3(1.0), t.r * 0.25), uLight);
-  float outA = mix(a * t.g, a, uLight);
-  gl_FragColor = vec4(col * a, outA);
+  vec3 darkCol = mix(vColor, vec3(1.0), t.r) * a;
+  float darkA = a * t.g;
+  float lightA = mix(a * 0.10, a, t.g);
+  vec3 lightCol = vColor * lightA;
+  gl_FragColor = mix(vec4(darkCol, darkA), vec4(lightCol, lightA), uLight);
 }`;
 
 const LINE_VS = `
@@ -2267,7 +2269,8 @@ class Graph3D {
           this.pushMark(node.i, node.color, (1 - p) * (lit ? 0.5 : 0.08), s, 0, 0, p * 16);
         }
       } else if (node.kind === "hub") {
-        this.pushMark(node.i, node.color, lit ? 0.5 : 0.08, node.radius * 1.7, 0, 0, 0);
+        const hubAlpha = isLightTheme() ? (lit ? 0.35 : 0.04) : (lit ? 0.5 : 0.08);
+        this.pushMark(node.i, node.color, hubAlpha, node.radius * 1.7, 0, 0, 0);
       } else {
         this.pushMark(node.i, node.color, lit ? 0.8 : 0.08, node.radius * 1.5, 0, 0, 0);
       }

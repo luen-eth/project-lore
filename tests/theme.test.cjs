@@ -202,3 +202,13 @@ test("all workspace stylesheets define html[data-theme=\"light\"] rules", () => 
     assert.match(css, /html\[data-theme="light"\]/, file);
   }
 });
+
+test("base light-mode controls use CSS variables instead of high-specificity element overrides", () => {
+  for (const file of ["assets/admin.css", "assets/bento.css"]) {
+    const css = read(file);
+    assert.doesNotMatch(css, /html\[data-theme="light"\]\s+button\s*\{/, file);
+    assert.doesNotMatch(css, /html\[data-theme="light"\]\s+button\.ghost\s*\{/, file);
+    assert.doesNotMatch(css, /html\[data-theme="light"\]\s+button\.tool\s*\{/, file);
+    assert.doesNotMatch(css, /html\[data-theme="light"\]\s+input\s*,/, file);
+  }
+});

@@ -21,22 +21,30 @@
   --rail: clamp(208px, 16vw, 252px);
   --pad: clamp(18px, 1.92vw, 40px);
   --font: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --btn-bg: linear-gradient(180deg, #7fb0f2, #4f86d6);
+  --btn-fg: #06101f;
+  --btn-border: var(--line);
+  --ghost-bg: rgba(255, 255, 255, 0.035);
+  --ghost-hover: rgba(255, 255, 255, 0.075);
+  --field-bg: rgba(255, 255, 255, 0.04);
+  --field-border: var(--line);
+  --tool-fg: #b7c2da;
 }
 
 html, body { font-feature-settings: "tnum" 0; }
 
 
-button { background: linear-gradient(180deg, #7fb0f2, #4f86d6); color: #06101f; }
+button { background: var(--btn-bg); color: var(--btn-fg); }
 button.ghost {
   border-color: var(--line);
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--ghost-bg);
   backdrop-filter: none;
 }
-button.ghost:hover { background: rgba(255, 255, 255, 0.075); }
-input, select, textarea { background: rgba(255, 255, 255, 0.04); border-color: var(--line); }
+button.ghost:hover { background: var(--ghost-hover); }
+input, select, textarea { background: var(--field-bg); border-color: var(--field-border); }
 button.tool {
   display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0;
-  border-radius: 11px; color: #b7c2da; flex: none;
+  border-radius: 11px; color: var(--tool-fg); flex: none;
 }
 button.tool:hover { color: var(--text); }
 button.small-tool { width: 30px; height: 30px; border-radius: 9px; }
@@ -1046,26 +1054,15 @@ html[data-theme="light"] {
   --ok: #15803d;
   --warn: #b45309;
   --danger: #dc2626;
+  --btn-bg: linear-gradient(180deg, #3b82f6, #2563eb);
+  --btn-fg: #ffffff;
+  --btn-border: rgba(37, 99, 235, 0.25);
+  --ghost-bg: rgba(15, 23, 42, 0.04);
+  --ghost-hover: rgba(15, 23, 42, 0.08);
+  --field-bg: #ffffff;
+  --field-border: #d6dbe6;
+  --tool-fg: #525e75;
 }
-html[data-theme="light"] button {
-  background: linear-gradient(180deg, #3b82f6, #2563eb);
-  color: #ffffff;
-}
-html[data-theme="light"] button.ghost {
-  border-color: var(--line);
-  background: rgba(15, 23, 42, 0.04);
-  color: var(--text);
-}
-html[data-theme="light"] button.ghost:hover { background: rgba(15, 23, 42, 0.08); }
-html[data-theme="light"] input,
-html[data-theme="light"] select,
-html[data-theme="light"] textarea {
-  background: #ffffff;
-  border-color: #d6dbe6;
-  color: var(--text);
-}
-html[data-theme="light"] button.tool { color: #525e75; }
-html[data-theme="light"] button.tool:hover { color: var(--text); }
 
 html[data-theme="light"] #search { background: #ffffff; border-color: #d6dbe6; color: var(--text); }
 html[data-theme="light"] #search:focus { border-color: rgba(37, 99, 235, 0.55); background: #ffffff; }
@@ -1119,10 +1116,10 @@ html[data-theme="light"] .menu,
 html[data-theme="light"] #settings-menu.menu,
 html[data-theme="light"] #update-menu.menu,
 html[data-theme="light"] #app > .as-page,
-html[data-theme="light"] .view-sheet,
-html[data-theme="light"] #side.open {
+html[data-theme="light"] .view-sheet {
   background: #ffffff;
 }
+html[data-theme="light"] #side.open { background: var(--bg); }
 html[data-theme="light"] .menu {
   border-color: var(--card-edge);
   box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14);
@@ -1164,7 +1161,7 @@ html[data-theme="light"] .metric > span { color: #475569; }
 
 html[data-theme="light"] #card-graph { background: #fcfdff; }
 html[data-theme="light"] .graph-stage {
-  background: radial-gradient(ellipse 70% 65% at 50% 50%, rgba(37, 99, 235, 0.045), transparent 75%);
+  background-color: #fafbfe;
   background-image: radial-gradient(circle, rgba(15, 23, 42, 0.11) .85px, transparent 1px);
   background-size: 16px 16px;
 }
@@ -1320,6 +1317,7 @@ html[data-theme="light"] .fm-tree { background: #f8fafc; border-right-color: var
 html[data-theme="light"] .fm-node-label:hover { background: #eef2f7; }
 html[data-theme="light"] .fm-node.active .fm-node-label {
   background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
   box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.3);
 }
 html[data-theme="light"] .fm-crumb:hover { background: #f1f5f9; }

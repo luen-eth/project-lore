@@ -96,14 +96,14 @@ html[data-theme="light"] .srv-title::before {
   box-shadow: 0 0 6px hsl(var(--hue) 70% 42% / 0.4);
 }
 html[data-theme="light"] .srv-track {
-  background: rgba(15, 23, 42, 0.08);
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.05);
-}
-html[data-theme="light"] .srv-fill {
-  background: linear-gradient(90deg, hsl(140 65% 40% / 0.8), hsl(var(--hue) 75% 45%));
+  background: #e8ecf4;
   box-shadow: none;
 }
-html[data-theme="light"] .srv-value { color: hsl(var(--hue) 70% 34%); }
-html[data-theme="light"] .srv-spark { background: rgba(15, 23, 42, 0.035); }
+html[data-theme="light"] .srv-fill {
+  background: linear-gradient(90deg, hsl(142 65% 42%), hsl(var(--hue) 70% 44%));
+  box-shadow: none;
+}
+html[data-theme="light"] .srv-value { color: hsl(var(--hue) 72% 32%); }
+html[data-theme="light"] .srv-spark { background: #f8fafc; border: 1px solid #edf0f5; }
 html[data-theme="light"] .srv-line { stroke: hsl(var(--hue) 75% 42%); }
 html[data-theme="light"] .srv-area { fill: hsl(var(--hue) 75% 42% / 0.14); }

@@ -1,6 +1,13 @@
 :root {
   color-scheme: dark;
   --bg: #04060c;
+  --btn-bg: linear-gradient(180deg, #86c5ff, #4f9bf0);
+  --btn-fg: #04101f;
+  --btn-border: var(--line);
+  --ghost-bg: rgba(255, 255, 255, 0.05);
+  --ghost-hover: rgba(255, 255, 255, 0.11);
+  --field-bg: rgba(255, 255, 255, 0.05);
+  --field-border: var(--line);
   --panel: rgba(10, 14, 26, 0.74);
   --panel-solid: #0b101c;
   --line: rgba(148, 170, 220, 0.14);
@@ -107,9 +114,9 @@ p.small-text[role="status"]:empty { display: none; }
 
 button, input, select, textarea { font: inherit; color: inherit; }
 button {
-  border: 1px solid var(--line);
-  background: linear-gradient(180deg, #86c5ff, #4f9bf0);
-  color: #04101f;
+  border: 1px solid var(--btn-border);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
   font-weight: 600;
   border-radius: 11px;
   padding: 10px 16px;
@@ -117,17 +124,17 @@ button {
 }
 button:disabled { opacity: 0.6; cursor: progress; }
 button.ghost {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--ghost-bg);
   color: var(--text);
   font-weight: 500;
   padding: 7px 13px;
   backdrop-filter: blur(12px);
 }
-button.ghost:hover { background: rgba(255, 255, 255, 0.11); }
+button.ghost:hover { background: var(--ghost-hover); }
 button.small { padding: 4px 11px; font-size: 12px; border-radius: 9px; }
 input, select, textarea {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--line);
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
   border-radius: 11px;
   padding: 10px 12px;
   outline: none;
@@ -1337,6 +1344,13 @@ html[data-theme="light"] {
   --ok: #15803d;
   --warn: #b45309;
   --danger: #dc2626;
+  --btn-bg: linear-gradient(180deg, #3b82f6, #2563eb);
+  --btn-fg: #ffffff;
+  --btn-border: rgba(37, 99, 235, 0.25);
+  --ghost-bg: rgba(15, 23, 42, 0.04);
+  --ghost-hover: rgba(15, 23, 42, 0.08);
+  --field-bg: #ffffff;
+  --field-border: #d6dbe6;
 }
 html[data-theme="light"] .scene { background: var(--bg); }
 html[data-theme="light"] .backdrop {
@@ -1352,24 +1366,6 @@ html[data-theme="light"] .glabel { text-shadow: 0 0 6px rgba(255, 255, 255, 0.95
 html[data-theme="light"] .glabel.hub { color: #111827; }
 html[data-theme="light"] .glabel.memory { color: #475569; }
 
-html[data-theme="light"] button {
-  background: linear-gradient(180deg, #3b82f6, #2563eb);
-  color: #ffffff;
-  border-color: rgba(37, 99, 235, 0.25);
-}
-html[data-theme="light"] button.ghost {
-  background: rgba(15, 23, 42, 0.04);
-  color: var(--text);
-  border-color: var(--line);
-}
-html[data-theme="light"] button.ghost:hover { background: rgba(15, 23, 42, 0.08); }
-html[data-theme="light"] input,
-html[data-theme="light"] select,
-html[data-theme="light"] textarea {
-  background: #ffffff;
-  border-color: #d6dbe6;
-  color: var(--text);
-}
 html[data-theme="light"] a.button-link {
   background: rgba(15, 23, 42, 0.04);
   color: var(--text);
@@ -1515,8 +1511,6 @@ html[data-theme="light"] .mark::before {
     linear-gradient(67deg, transparent 46%, rgba(37, 99, 235, 0.38) 47% 50%, transparent 51%) 22px 8px / 16px 24px no-repeat,
     linear-gradient(0deg, transparent 44%, rgba(37, 99, 235, 0.38) 45% 55%, transparent 56%) 10px 26px / 24px 12px no-repeat;
 }
-html[data-theme="light"] button.link { background: none; border: none; color: var(--accent); }
-html[data-theme="light"] button.link:hover { color: var(--text); }
 html[data-theme="light"] .totp-qr,
 html[data-theme="light"] .wa-qr-box img { box-shadow: 0 0 0 1px var(--line); }
 @media (max-width: 760px) {
