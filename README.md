@@ -92,7 +92,8 @@ Queries take a few tens of milliseconds because everything happens in one proces
 | `forget` | Delete an entry |
 | `checkin` | Record what happened in this chat since the last check-in |
 | `bye` | Close the session with a short summary of the chat |
-| `pair` | Join teammates on a project topic, exchange updates and leave |
+| `pair` | Join, sync, leave or list active channels for one project or all projects |
+| `pair_delete` | Close one channel, a project's channels or all channels using a reviewed list |
 | `tasks` | The shared to-do list: open and claimed tasks by default, or done, cancelled or all of them |
 | `task_add` | Add a task to a project's to-do list, optionally meant for one agent |
 | `task_update` | Claim, release, finish (with the commit), cancel or reopen a task |

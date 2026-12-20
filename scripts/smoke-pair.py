@@ -47,7 +47,7 @@ def smoke(port, token):
 
     a, b, c = hello("sample", "client"), hello("sample", "server"), hello("other", "other")
     assert len({a, b, c}) == 3
-    assert "pair" in {tool["name"] for tool in rpc("tools/list")["tools"]}
+    assert {"pair", "pair_delete"} <= {tool["name"] for tool in rpc("tools/list")["tools"]}
 
     def pair(session, action="sync", **params):
         text = call("pair", session_id=session, action=action, **params)
@@ -96,6 +96,35 @@ def smoke(port, token):
     assert pair(b, "leave")["state"] == "left"
     assert pair(a)["state"] == "waiting"
     call("pair", reject=True, session_id=b, action="sync")
+    # A directory lookup may cross project boundaries but never joins a room.
+    assert pair(a, "list")["total"] == 1
+    assert pair(a, "list", all_projects=True)["total"] == 2
+    remote = pair(a, "list", project="OTHER", topic=" Main ")
+    assert remote["channels"][0]["participants"] == 1
+    call("pair", reject=True, session_id=a, action="sync", project="other")
+    call("pair_delete", reject=True, session_id=a, all_projects=True,
+         delete_token=remote["delete_token"])
+    pair(c, message="keep this private")
+    call("pair_delete", reject=True, session_id=a, project="other", topic="main",
+         delete_token=remote["delete_token"])
+
+    def close(expected, **selection):
+        preview = pair(a, "list", **selection)
+        assert "keep this private" not in json.dumps(preview)
+        assert preview["total"] == expected
+        result = call("pair_delete", session_id=a, delete_token=preview["delete_token"], **selection)
+        assert json.loads(result)["deleted"] == expected
+
+    close(1, project="other", topic="main")
+    call("pair", reject=True, session_id=c, action="sync")
+    assert pair(c, "join")["events"][0]["kind"] == "join"
+    pair(a, "join")
+    close(2, project="sample")
+    assert pair(c)["state"] == "waiting"
+    pair(a, "join")
+    close(2, all_projects=True)
+    assert pair(a, "list", all_projects=True)["total"] == 0
+    print("PASS: channel discovery, stale previews, single, project and global deletion")
     print("PASS: pairing, isolation, concurrent messages, retry, cursor, wait and leave")
 
 

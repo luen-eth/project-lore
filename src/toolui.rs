@@ -249,6 +249,13 @@ pub const STATUS: &[Status] = &[
         ru: ("Синхронизация сеансов проекта…", "Сеансы проекта синхронизированы"),
     },
     Status {
+        tool: "pair_delete",
+        tr: ("Eşleşme kanalları siliniyor…", "Eşleşme kanalları silindi"),
+        en: ("Deleting pair channels…", "Pair channels deleted"),
+        fr: ("Suppression des canaux de collaboration…", "Canaux de collaboration supprimés"),
+        ru: ("Удаление каналов совместной работы…", "Каналы совместной работы удалены"),
+    },
+    Status {
         tool: "inbox",
         tr: ("Gelen kutusu okunuyor…", "Gelen kutusu okundu"),
         en: ("Reading inbox…", "Inbox read"),

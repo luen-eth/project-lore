@@ -12,6 +12,7 @@ pub enum PairAction {
     Join,
     Sync,
     Leave,
+    List,
 }
 
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -19,11 +20,15 @@ pub enum PairAction {
 pub struct PairArgs {
     /// Your own hello session. Never give it to peers.
     pub session_id: String,
-    /// Join once, sync to read or post, leave when finished.
+    /// Join, sync, leave, or list active channels without joining.
     pub action: PairAction,
-    /// Optional check against your hello project, not a project switch.
+    /// List only. Set true for every project, omitting project and topic.
+    pub all_projects: Option<bool>,
+    /// List only. Pass next_page to continue a long directory.
+    pub page: Option<String>,
+    /// List any named project. For join, sync and leave this must match hello.
     pub project: Option<String>,
-    /// Shared topic, defaults to main. Use a separate topic per task (64 characters).
+    /// List filters by this topic if supplied. Other actions default to main (64 characters).
     pub topic: Option<String>,
     /// Public work allocation, e.g. "Mac build and packaging" (160 characters).
     pub scope: Option<String>,
@@ -35,6 +40,21 @@ pub struct PairArgs {
     pub wait_seconds: Option<u8>,
     /// Reuse on retry to avoid duplicate messages (80 characters).
     pub request_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PairDeleteArgs {
+    /// Your own explicit hello session.
+    pub session_id: String,
+    /// Project from the list. Omit only when all_projects is true.
+    pub project: Option<String>,
+    /// Supply to close one channel. Omit to close the whole selected project.
+    pub topic: Option<String>,
+    /// Close channels across all projects. Incompatible with project or topic.
+    pub all_projects: Option<bool>,
+    /// Copy delete_token from pair(action=list) for the exact same selection.
+    pub delete_token: String,
 }
 
 pub(super) const CLEAR: &str = "DELETE FROM temp.pair_events; DELETE FROM temp.pair_members;";
@@ -67,7 +87,150 @@ fn exists(
     Ok(tx.prepare_cached(sql)?.exists(params)?)
 }
 
+fn expire_pairs(tx: &rusqlite::Transaction<'_>, now: i64) -> Result<bool> {
+    // Expire even if the old client never sent leave. Drop a room's history
+    // when the last participant disappears, before admitting another team.
+    let changed = tx.execute(
+        "INSERT INTO pair_events(project,topic,sender,kind,body)
+             SELECT m.project,m.topic,m.label,'expired','' FROM pair_members m
+             WHERE seen<=?1 OR NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=m.sid
+                 AND s.status='open' AND s.project=m.project)",
+        [now - 1800],
+    )? > 0;
+    if changed {
+        tx.execute(
+            "DELETE FROM pair_members WHERE label IN
+                (SELECT sender FROM pair_events WHERE kind='expired')",
+            [],
+        )?;
+        tx.execute(
+            "DELETE FROM pair_events AS e WHERE NOT EXISTS
+                (SELECT 1 FROM pair_members m WHERE m.project=e.project AND m.topic=e.topic)",
+            [],
+        )?;
+    }
+    Ok(changed)
+}
+
 impl Db {
+    /// Preview and delete use the same snapshot under the writer lock. Never
+    /// renew a membership or mark messages delivered when inspecting channels.
+    pub fn pair_channels(
+        &self,
+        sid: &str,
+        project: Option<&str>,
+        topic: Option<&str>,
+        page: Option<&str>,
+        delete_token: Option<&str>,
+    ) -> Result<Value> {
+        use sha2::{Digest, Sha256};
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        ensure!(
+            exists(
+                &tx,
+                "SELECT 1 FROM sessions WHERE id=?1 AND status='open' AND implicit=0 AND project<>''",
+                [sid]
+            )?,
+            "pair needs an open explicit hello session"
+        );
+        ensure!(
+            project.is_some() || topic.is_none(),
+            "topic requires a project"
+        );
+        expire_pairs(&tx, unix_now())?;
+        // At most 512 memberships. Stable ordering makes a changed roster,
+        // recreated topic or new message invalidate a previous preview.
+        let mut channels = std::collections::BTreeMap::new();
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(&(sid, project, topic))?);
+        {
+            let mut query = tx.prepare(
+                "SELECT m.project,m.topic,m.label,s.agent,s.model,
+                (SELECT max(id) FROM pair_events e WHERE e.project=m.project AND e.topic=m.topic)
+                FROM pair_members m JOIN sessions s ON s.id=m.sid
+                WHERE (?1 IS NULL OR m.project=?1) AND (?2 IS NULL OR m.topic=?2)
+                ORDER BY m.project,m.topic,m.label",
+            )?;
+            let mut rows = query.query(params![project, topic])?;
+            while let Some(row) = rows.next()? {
+                let key = (row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+                hash.update(serde_json::to_vec(&(
+                    &key,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(5)?,
+                ))?);
+                channels.entry(key).or_insert_with(Vec::new).push(json!({
+                    "agent":row.get::<_,String>(3)?, "model":row.get::<_,String>(4)?
+                }));
+            }
+        }
+        let token = format!("{:x}", hash.finalize());
+        let count = channels.len();
+        let result = if let Some(given) = delete_token {
+            ensure!(
+                count > 0 && given == token,
+                "selection changed or invalid delete_token; list again"
+            );
+            for (p, t) in channels.keys() {
+                tx.execute(
+                    "DELETE FROM pair_events WHERE project=?1 AND topic=?2",
+                    params![p, t],
+                )?;
+                tx.execute(
+                    "DELETE FROM pair_members WHERE project=?1 AND topic=?2",
+                    params![p, t],
+                )?;
+            }
+            json!({"deleted":count,"project":project,"topic":topic,"all_projects":project.is_none()})
+        } else {
+            // Bind each continuation to the whole selection. A channel inserted
+            // on an earlier page must not be silently included in a later delete.
+            let continuation = |offset: usize| {
+                let digest = Sha256::digest(format!("page/{offset}/{token}"));
+                format!("{offset}.{digest:x}")
+            };
+            let offset = if let Some(cursor) = page {
+                let offset = cursor
+                    .split_once('.')
+                    .and_then(|(n, _)| n.parse::<usize>().ok())
+                    .unwrap_or(0);
+                ensure!(
+                    offset > 0 && offset < count && cursor == continuation(offset),
+                    "invalid page or channel selection changed; list again from the start"
+                );
+                offset
+            } else {
+                0
+            };
+            let items: Vec<_> = channels
+                .into_iter()
+                .skip(offset)
+                .take(32)
+                .map(|((p, t), members)| {
+                    let state = if members.len() > 1 {
+                        "matched"
+                    } else {
+                        "waiting"
+                    };
+                    json!({
+                        "project": p, "topic": t, "state": state,
+                        "participants": members.len(), "members": members
+                    })
+                })
+                .collect();
+            let next = offset + items.len();
+            json!({
+                "channels": items, "total": count, "project": project, "topic": topic,
+                "all_projects": project.is_none(),
+                "next_page": (next < count).then(|| continuation(next)),
+                "delete_token": (count > 0 && next == count).then_some(token)
+            })
+        };
+        tx.commit()?;
+        Ok(result)
+    }
+
     /// A check-in can prompt a sync without implicitly joining or consuming updates.
     pub fn pending_pairs(&self, sid: &str) -> Result<Vec<String>> {
         let conn = self.lock();
@@ -94,28 +257,9 @@ impl Db {
             )?,
             "pair requires an open explicit hello session for this project"
         );
+        ensure!(args.action != PairAction::List, "use the channel directory");
         let now = unix_now();
-        // Expire even if the old client never sent leave. Drop a room's history
-        // when the last participant disappears, before admitting another team.
-        let mut changed = tx.execute(
-            "INSERT INTO pair_events(project,topic,sender,kind,body)
-             SELECT m.project,m.topic,m.label,'expired','' FROM pair_members m
-             WHERE seen<=?1 OR NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=m.sid
-                 AND s.status='open' AND s.project=m.project)",
-            [now - 1800],
-        )? > 0;
-        if changed {
-            tx.execute(
-                "DELETE FROM pair_members WHERE label IN
-                (SELECT sender FROM pair_events WHERE kind='expired')",
-                [],
-            )?;
-            tx.execute(
-                "DELETE FROM pair_events AS e WHERE NOT EXISTS
-                (SELECT 1 FROM pair_members m WHERE m.project=e.project AND m.topic=e.topic)",
-                [],
-            )?;
-        }
+        let mut changed = expire_pairs(&tx, now)?;
         let member: Option<(String, String)> = tx
             .query_row(
                 "SELECT label,scope FROM pair_members WHERE project=?1 AND topic=?2 AND sid=?3",
@@ -281,6 +425,84 @@ impl Db {
 mod tests {
     use super::*;
     use crate::db::NewSession;
+
+    #[test]
+    fn pair_directory_pages_expires_and_rejects_stale_or_broader_deletes() {
+        let dir = crate::testdir::temp("pair-list");
+        let db = Db::open(&dir.join("pair.db")).unwrap();
+        let open = |project: &str| {
+            let session = db
+                .open_session(&NewSession {
+                    agent: "twin".into(),
+                    project: project.into(),
+                    title: "work".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            serde_json::from_value::<PairArgs>(json!({"action":"join","session_id":session.id}))
+                .unwrap()
+        };
+        let a = open("one");
+        let b = open("two");
+        let sid = &a.session_id;
+        for n in 0..33 {
+            db.pair_page("one", &format!("room{n:02}"), &a).unwrap();
+        }
+        db.pair_page("two", "room00", &b).unwrap();
+        let list = |project| db.pair_channels(sid, project, None, None, None).unwrap();
+        let first = list(None);
+        assert_eq!(first["total"], 34);
+        let cursor = first["next_page"].as_str().unwrap();
+        assert!(first["delete_token"].is_null());
+        let last = db
+            .pair_channels(sid, None, None, Some(cursor), None)
+            .unwrap();
+        assert_eq!(last["channels"].as_array().unwrap().len(), 2);
+        let two = list(Some("two"));
+        let token = two["delete_token"].as_str();
+        assert_eq!(two["total"], 1);
+        assert!(db.pair_channels(sid, None, None, None, token).is_err());
+        assert!(
+            db.pair_channels(&b.session_id, Some("two"), None, None, token)
+                .is_err()
+        );
+        db.pair_page("two", "second", &b).unwrap();
+        assert!(
+            db.pair_channels(sid, Some("two"), None, None, token)
+                .is_err()
+        );
+        assert!(
+            db.pair_channels(sid, None, None, Some(cursor), None)
+                .is_err()
+        );
+        let preview = list(Some("two"));
+        assert_eq!(
+            db.pair_channels(
+                sid,
+                Some("two"),
+                None,
+                None,
+                preview["delete_token"].as_str()
+            )
+            .unwrap()["deleted"],
+            2
+        );
+        assert_eq!(list(None)["total"], 33);
+        db.lock()
+            .execute(
+                "UPDATE pair_members SET seen=seen-1801 WHERE topic='room00'",
+                [],
+            )
+            .unwrap();
+        let remaining = list(None);
+        assert_eq!(remaining["total"], 32);
+        assert_eq!(
+            db.pair_channels(sid, None, None, None, remaining["delete_token"].as_str())
+                .unwrap()["deleted"],
+            32
+        );
+        assert_eq!(list(None)["total"], 0);
+    }
 
     #[test]
     fn pair_expiration_and_history_reset_are_visible_to_the_reader() {
