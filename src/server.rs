@@ -172,6 +172,7 @@ const FILE_TEXT_CHARS: usize = 200_000;
 
 #[derive(Clone)]
 pub struct Lore {
+    pair_updates: tokio::sync::broadcast::Sender<(String, String)>,
     db: Db,
     /// (session or agent, old name) pairs already told that a project was
     /// renamed, so the notice comes once.
@@ -923,6 +924,7 @@ impl Lore {
     ) -> Self {
         Self {
             db,
+            pair_updates: tokio::sync::broadcast::channel(128).0,
             alias_notices: Default::default(),
             note_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             embedder,
@@ -2942,6 +2944,96 @@ impl Lore {
             Ok(out)
         })
         .await
+    }
+
+    #[tool(
+        title = "Pair with project sessions",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
+        meta = crate::toolui::meta("pair"),
+        description = "Opt into live collaboration in your hello project. Call pair(action=join, topic, scope) on each session, even when both have the same agent name. All participants on that topic can see shared updates. Use sync with after=cursor to read, message to post, or wait_seconds up to 15 to wait. Use leave when done. Keep session IDs and secrets private. Expires after 30 minutes without a pair call or on restart."
+    )]
+    async fn pair(
+        &self,
+        Parameters(mut args): Parameters<db::PairArgs>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        use db::PairAction;
+        let agent = agent_of(&parts);
+        let wait = args.wait_seconds.unwrap_or(0);
+        if wait > 15 || args.after.unwrap_or(0) < 0 {
+            return Err("wait_seconds must be 0..15 and after must be non-negative".into());
+        }
+        if wait > 0
+            && (args.action != PairAction::Sync || args.message.is_some() || args.scope.is_some())
+        {
+            return Err("wait_seconds requires a read-only sync".into());
+        }
+        if args.action == PairAction::Leave && (args.scope.is_some() || args.message.is_some()) {
+            return Err("post updates with sync before leaving".into());
+        }
+        if args.request_id.is_some() && args.message.is_none() {
+            return Err("request_id requires a message".into());
+        }
+        let topic =
+            short_line("topic", args.topic.as_deref().unwrap_or("main"), 64)?.to_lowercase();
+        args.scope = args
+            .scope
+            .as_deref()
+            .map(|s| short_line("scope", s, 160))
+            .transpose()?;
+        args.message = args
+            .message
+            .as_deref()
+            .map(|s| long_text("message", s, 2000))
+            .transpose()?;
+        args.request_id = args
+            .request_id
+            .as_deref()
+            .map(|s| short_line("request_id", s, 80))
+            .transpose()?;
+        // Subscribe before the snapshot so a concurrent post cannot fall between
+        // the query and the wait. Never hold a database guard across await.
+        let mut updates = self.pair_updates.subscribe();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(wait.into());
+        loop {
+            let this = self.clone();
+            let (request, actor, room) = (args.clone(), agent.clone(), topic.clone());
+            let (project, page) = blocking(move || {
+                let session =
+                    this.require_session(request.session_id.trim(), &actor, actor == SHARED_AGENT)?;
+                if session.implicit || session.project.is_empty() {
+                    return Err("pair needs an explicit hello with a project".into());
+                }
+                if let Some(project) = &request.project
+                    && this.db.resolve_project(project).map_err(internal)?.0 != session.project
+                {
+                    return Err("pair project must match this session's hello project".into());
+                }
+                let page = this
+                    .db
+                    .pair_page(&session.project, &room, &request)
+                    .map_err(|e| e.to_string())?;
+                Ok((session.project, page))
+            })
+            .await?;
+            if page.changed {
+                let _ = self.pair_updates.send((project.clone(), topic.clone()));
+            }
+            if wait == 0
+                || page.data["events"]
+                    .as_array()
+                    .is_some_and(|events| !events.is_empty())
+                || tokio::time::Instant::now() >= deadline
+            {
+                return Ok(page.data.to_string());
+            }
+            loop {
+                match tokio::time::timeout_at(deadline, updates.recv()).await {
+                    Ok(Ok((p, t))) if p != project || t != topic => continue,
+                    _ => break,
+                }
+            }
+        }
     }
 
     #[tool(
@@ -5992,7 +6084,8 @@ impl Lore {
         request: &mut rmcp::model::CallToolRequestParams,
         context: &rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Option<String> {
-        if request.name.as_ref() == "project_rename" {
+        // pair validates aliases itself and always returns one JSON document.
+        if matches!(request.name.as_ref(), "project_rename" | "pair") {
             return None;
         }
         let args = request.arguments.as_mut()?;
@@ -9052,6 +9145,168 @@ mod tests {
         assert_eq!(lore.db.session_model(&other).unwrap(), "");
         assert_eq!(crate::db::clean_model("GPT\t6.2 \u{7}"), "GPT 6.2");
         assert_eq!(crate::db::clean_model(&"x".repeat(100)).len(), 60);
+    }
+
+    async fn pairing(
+        lore: &Lore,
+        sid: &str,
+        mut value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        value["session_id"] = json!(sid);
+        let result = lore.pair(args(value), as_agent(Some("chatgpt"))).await?;
+        serde_json::from_str(&result).map_err(|e| e.to_string())
+    }
+
+    #[tokio::test]
+    async fn pair_two_chats_same_agent_wait_retry_and_leave() {
+        let lore = test_lore("pair-same");
+        let (a, _) = hello_as(&lore, "chatgpt").await;
+        let (b, _) = hello_as(&lore, "chatgpt").await;
+        let first = pairing(&lore, &a, json!({"action":"join","scope":"macOS"}))
+            .await
+            .unwrap();
+        assert_eq!(first["state"], "waiting");
+        assert!(pairing(&lore, &b, json!({"action":"sync"})).await.is_err());
+        let wait = pairing(
+            &lore,
+            &a,
+            json!({"action":"sync","after":first["cursor"],"wait_seconds":3}),
+        );
+        let post = async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            pairing(
+                &lore,
+                &b,
+                json!({"action":"join","message":"ready","request_id":"1","scope":"Windows"}),
+            )
+            .await
+            .unwrap()
+        };
+        let (read, second) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(wait, post)
+        })
+        .await
+        .unwrap();
+        let read = read.unwrap();
+        assert_eq!(read["state"], "matched");
+        assert_ne!(first["self_id"], second["self_id"]);
+        assert_eq!(read["peers"][0]["id"], second["self_id"]);
+        assert_eq!(read["peers"][0]["scope"], "Windows");
+        assert!(!read.to_string().contains(&a) && !read.to_string().contains(&b));
+        assert_eq!(read["events"][1]["body"], "ready");
+        let retry = pairing(
+            &lore,
+            &b,
+            json!({"action":"sync","message":"ready","request_id":"1","after":read["cursor"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(retry["events"], json!([]));
+        assert!(
+            pairing(
+                &lore,
+                &b,
+                json!({"action":"sync","message":"different","request_id":"1"})
+            )
+            .await
+            .is_err()
+        );
+        let left = pairing(&lore, &b, json!({"action":"leave"})).await.unwrap();
+        assert_eq!(left["state"], "left");
+        let page = pairing(&lore, &a, json!({"action":"sync","after":read["cursor"]}))
+            .await
+            .unwrap();
+        assert_eq!(page["state"], "waiting");
+        assert_eq!(page["events"][0]["kind"], "leave");
+        assert!(pairing(&lore, &b, json!({"action":"sync"})).await.is_err());
+        pairing(&lore, &a, json!({"action":"leave"})).await.unwrap();
+        let fresh = pairing(&lore, &b, json!({"action":"join"})).await.unwrap();
+        assert_eq!(fresh["events"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pair_isolated_sessions_topics_validation_and_closed_peers() {
+        let lore = test_lore("pair-auth");
+        let (a, _) = hello_as(&lore, "chatgpt").await;
+        let (b, _) = hello_as(&lore, "chatgpt").await;
+        assert!(
+            lore.pair(
+                args(json!({"action":"join","session_id":a})),
+                as_agent(Some("other"))
+            )
+            .await
+            .is_err()
+        );
+        for bad in [
+            json!({"action":"join","project":"elsewhere"}),
+            json!({"action":"sync","wait_seconds":16}),
+            json!({"action":"join","topic":" "}),
+            json!({"action":"join","after":-1}),
+            json!({"action":"join","message":"x".repeat(2001)}),
+            json!({"action":"sync","request_id":"r"}),
+        ] {
+            assert!(pairing(&lore, &a, bad).await.is_err());
+        }
+        pairing(
+            &lore,
+            &a,
+            json!({"action":"join","topic":"API","message":"private"}),
+        )
+        .await
+        .unwrap();
+        let separate = pairing(&lore, &b, json!({"action":"join","topic":"other"}))
+            .await
+            .unwrap();
+        assert!(!separate.to_string().contains("private"));
+        let peer = pairing(&lore, &b, json!({"action":"join","topic":"api"}))
+            .await
+            .unwrap();
+        assert_eq!(peer["state"], "matched");
+        lore.db.close_session(&a, "done").unwrap();
+        let page = pairing(
+            &lore,
+            &b,
+            json!({"action":"sync","topic":"api","after":peer["cursor"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["state"], "waiting");
+        assert_eq!(page["events"][0]["kind"], "expired");
+        assert!(pairing(&lore, &a, json!({"action":"join"})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn pair_concurrent_posts_paginate_without_skips() {
+        let lore = test_lore("pair-pages");
+        let (a, _) = hello_as(&lore, "chatgpt").await;
+        let (b, _) = hello_as(&lore, "chatgpt").await;
+        let join = |sid| pairing(&lore, sid, json!({"action":"join"}));
+        let (x, y) = tokio::join!(join(&a), join(&b));
+        assert_ne!(x.unwrap()["state"], y.unwrap()["state"]);
+        for i in 0..12 {
+            let (x, y) = tokio::join!(
+                pairing(
+                    &lore,
+                    &a,
+                    json!({"action":"sync","message":format!("a{i}")})
+                ),
+                pairing(
+                    &lore,
+                    &b,
+                    json!({"action":"sync","message":format!("b{i}")})
+                )
+            );
+            x.unwrap();
+            y.unwrap();
+        }
+        let first = pairing(&lore, &a, json!({"action":"sync"})).await.unwrap();
+        assert_eq!(first["more"], true);
+        let next = pairing(&lore, &a, json!({"action":"sync","after":first["cursor"]}))
+            .await
+            .unwrap();
+        assert_eq!(next["events"].as_array().unwrap().len(), 6);
+        assert_eq!(next["more"], false);
+        assert!(next["events"][0]["id"].as_i64() > first["cursor"].as_i64());
     }
 
     async fn hello_as(lore: &Lore, agent: &str) -> (String, String) {
