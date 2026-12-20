@@ -37,10 +37,11 @@ pub struct PairArgs {
     pub request_id: Option<String>,
 }
 
-const INIT: &str = "
+pub(super) const INIT: &str = "
 CREATE TEMP TABLE IF NOT EXISTS pair_members (
     project TEXT NOT NULL, topic TEXT NOT NULL, sid TEXT NOT NULL,
     label TEXT NOT NULL UNIQUE, scope TEXT NOT NULL, seen INTEGER NOT NULL,
+    delivered INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(project,topic,sid)
 );
 CREATE TEMP TABLE IF NOT EXISTS pair_events (
@@ -65,6 +66,20 @@ fn exists(
 }
 
 impl Db {
+    /// A check-in can prompt a sync without implicitly joining or consuming updates.
+    pub fn pending_pairs(&self, sid: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT m.topic FROM pair_members m WHERE sid=?1 AND seen>?2
+             AND EXISTS (SELECT 1 FROM pair_events e WHERE e.project=m.project
+                 AND e.topic=m.topic AND e.id>m.delivered AND e.sender<>m.label)
+             ORDER BY m.topic LIMIT 8",
+        )?;
+        Ok(stmt
+            .query_map(params![sid, unix_now() - 1800], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn pair_page(&self, project: &str, topic: &str, args: &PairArgs) -> Result<PairPage> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
@@ -77,7 +92,6 @@ impl Db {
             )?,
             "pair requires an open explicit hello session for this project"
         );
-        tx.execute_batch(INIT)?;
         let now = unix_now();
         // Expire even if the old client never sent leave. Drop a room's history
         // when the last participant disappears, before admitting another team.
@@ -128,7 +142,7 @@ impl Db {
                 );
                 let scope = args.scope.as_deref().unwrap_or("");
                 let label: String = tx.query_row(
-                    "INSERT INTO pair_members VALUES
+                    "INSERT INTO pair_members(project,topic,sid,label,scope,seen) VALUES
                     (?1,?2,?3,'p_'||lower(hex(randomblob(8))),?4,?5) RETURNING label",
                     params![project, topic, sid, scope, now],
                     |r| r.get(0),
@@ -208,7 +222,18 @@ impl Db {
                 (SELECT id FROM pair_events WHERE project=?1 AND topic=?2 ORDER BY id DESC LIMIT 1 OFFSET 255)",
                 params![project,topic])?;
         }
-        let after = args.after.unwrap_or(0);
+        // A cursor from an old room or a pruned page would otherwise silently
+        // skip updates. Tell the client to reconcile using the current roster.
+        let mut after = args.after.unwrap_or(0);
+        let reset = after != 0
+            && !exists(
+                &tx,
+                "SELECT 1 FROM pair_events WHERE project=?1 AND topic=?2 AND id=?3",
+                params![project, topic, after],
+            )?;
+        if reset {
+            after = 0;
+        }
         let mut events = tx
             .prepare(
                 "SELECT id,kind,sender,body FROM pair_events
@@ -227,6 +252,12 @@ impl Db {
             .last()
             .and_then(|e| e["id"].as_i64())
             .unwrap_or(after);
+        if state != "left" {
+            tx.execute(
+                "UPDATE pair_members SET delivered=max(delivered,?1) WHERE label=?2",
+                params![cursor, label],
+            )?;
+        }
         if state == "left" && peers.is_empty() {
             tx.execute(
                 "DELETE FROM pair_events WHERE project=?1 AND topic=?2",
@@ -238,8 +269,59 @@ impl Db {
             changed,
             data: json!({
                 "project":project,"topic":topic,"state":state,"self_id":label,
-                "peers":peers,"events":events,"cursor":cursor,"more":more
+                "peers":peers,"events":events,"cursor":cursor,"more":more,"reset":reset
             }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::NewSession;
+
+    #[test]
+    fn pair_expiration_and_history_reset_are_visible_to_the_reader() {
+        let dir = crate::testdir::temp("pair-expiry");
+        let db = Db::open(&dir.join("pair.db")).unwrap();
+        let join = || {
+            let session = db
+                .open_session(&NewSession {
+                    agent: "twin".into(),
+                    project: "demo".into(),
+                    title: "work".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let mut args: PairArgs =
+                serde_json::from_value(json!({"action":"join","session_id":session.id})).unwrap();
+            let page = db.pair_page("demo", "main", &args).unwrap();
+            args.action = PairAction::Sync;
+            args.after = page.data["cursor"].as_i64();
+            args
+        };
+        let a = join();
+        let mut b = join();
+        assert_eq!(db.pending_pairs(&a.session_id).unwrap(), ["main"]);
+        for n in 0..260 {
+            b.message = Some(n.to_string());
+            b.after = db.pair_page("demo", "main", &b).unwrap().data["cursor"].as_i64();
+        }
+        let page = db.pair_page("demo", "main", &a).unwrap().data;
+        assert_eq!(page["reset"], true);
+        assert_eq!(page["events"][0]["body"], "4");
+        assert_eq!(page["more"], true);
+        db.lock()
+            .execute(
+                "UPDATE pair_members SET seen=seen-1801 WHERE sid=?1",
+                [&b.session_id],
+            )
+            .unwrap();
+        assert!(db.pair_page("demo", "main", &b).is_err());
+        let remaining = db.pair_page("demo", "main", &a).unwrap();
+        assert_eq!(remaining.data["state"], "waiting");
+        drop(db);
+        let reopened = Db::open(&dir.join("pair.db")).unwrap();
+        assert!(reopened.pair_page("demo", "main", &a).is_err());
     }
 }

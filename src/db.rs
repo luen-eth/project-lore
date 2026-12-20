@@ -1794,6 +1794,7 @@ impl Db {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
         migrate(&conn)?;
+        conn.execute_batch(pair::INIT)?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             restore_gate: Arc::default(),

@@ -61,6 +61,7 @@ const TOOLS = {
   tasks: { verb: loreText("looked at the tasks"), tone: "read" },
   send: { verb: loreText("sent a message"), tone: "write" },
   handoff: { verb: loreText("left a handoff note"), tone: "write" },
+  pair: { verb: loreText("synced with project peers"), tone: "write" },
   inbox: { verb: loreText("read the inbox"), tone: "read" },
   file_save: { verb: loreText("saved a file"), tone: "write" },
   file_get: { verb: loreText("read a file"), tone: "read" },

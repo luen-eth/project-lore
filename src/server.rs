@@ -1967,6 +1967,15 @@ impl Lore {
                     "\nYou have {unread} unread message(s): call `inbox`."
                 ));
             }
+            if scope.is_none() {
+                let topics = this.db.pending_pairs(&session.id).map_err(internal)?;
+                if !topics.is_empty() {
+                    out.push_str(&format!(
+                        "\nNew collaboration updates. Call pair(action=sync) with your last cursor for topics {}.",
+                        serde_json::json!(topics)
+                    ));
+                }
+            }
             Ok(out)
         })
         .await

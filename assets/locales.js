@@ -1841,6 +1841,7 @@ const LORE_MESSAGES = {
   "read browser logs": ["tarayıcı günlüklerini okudu", "a consulté les journaux du navigateur", "прочитал журналы браузера"],
   "read by:": ["okuyanlar:", "lu par :", "прочитали:"],
   "read only": ["salt okunur", "lecture seule", "только чтение"],
+  "synced with project peers": ["proje oturumlarını eşitledi", "a synchronisé les sessions du projet", "синхронизировал сеансы проекта"],
   "read the inbox": ["gelen kutusunu okudu", "a consulté sa boîte de réception", "прочитал входящие сообщения"],
   "read the notes": ["notları okudu", "a lu les notes", "прочитал заметки"],
   "read the page": ["sayfayı okudu", "a lu la page", "прочитал страницу"],
