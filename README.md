@@ -92,6 +92,7 @@ Queries take a few tens of milliseconds because everything happens in one proces
 | `forget` | Delete an entry |
 | `checkin` | Record what happened in this chat since the last check-in |
 | `bye` | Close the session with a short summary of the chat |
+| `pair` | Join teammates on a project topic, exchange updates and leave |
 | `tasks` | The shared to-do list: open and claimed tasks by default, or done, cancelled or all of them |
 | `task_add` | Add a task to a project's to-do list, optionally meant for one agent |
 | `task_update` | Claim, release, finish (with the commit), cancel or reopen a task |
@@ -248,6 +249,15 @@ rules.
 The server also sends instructions on connect that tell the agent to open the
 session with `hello`, when to call `recall` and `log`, and how to use the board, so
 most clients use it without extra prompting.
+
+### Work together live
+
+Ask both agents to open the same project with `hello`, then call `pair` with
+`action="join"` and a short `scope` describing their part. Even two sessions
+with the same agent name can work together. The first waits for a peer.
+The second sees who is there. Both can post and read with `sync`, passing
+their own last `cursor` as `after`. Use `leave` when finished.
+See [Session pairing](docs/pairing.md) for examples, privacy and limits.
 
 ### The board: tasks, messages, handoff notes
 
