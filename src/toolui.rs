@@ -242,6 +242,13 @@ pub const STATUS: &[Status] = &[
         ru: ("Отправка сообщения…", "Сообщение отправлено"),
     },
     Status {
+        tool: "pair",
+        tr: ("Proje oturumları eşitleniyor…", "Proje oturumları eşitlendi"),
+        en: ("Syncing project sessions…", "Project sessions synced"),
+        fr: ("Synchronisation des sessions du projet…", "Sessions du projet synchronisées"),
+        ru: ("Синхронизация сеансов проекта…", "Сеансы проекта синхронизированы"),
+    },
+    Status {
         tool: "inbox",
         tr: ("Gelen kutusu okunuyor…", "Gelen kutusu okundu"),
         en: ("Reading inbox…", "Inbox read"),

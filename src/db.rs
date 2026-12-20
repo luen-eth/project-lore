@@ -13,6 +13,8 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::V
 
 use crate::{embed::Embedded, users::Perms};
 
+mod pair;
+pub use pair::*;
 mod agents;
 pub use agents::*;
 mod browser;
