@@ -97,8 +97,8 @@ def smoke(port, token):
     assert pair(a)["state"] == "waiting"
     call("pair", reject=True, session_id=b, action="sync")
     # A directory lookup may cross project boundaries but never joins a room.
-    assert pair(a, "list")["total"] == 1
-    assert pair(a, "list", all_projects=True)["total"] == 2
+    assert [row["topic"] for row in pair(a, "list")["channels"]] == ["main", "separate"]
+    assert pair(a, "list", all_projects=True)["total"] == 3
     remote = pair(a, "list", project="OTHER", topic=" Main ")
     assert remote["channels"][0]["participants"] == 1
     call("pair", reject=True, session_id=a, action="sync", project="other")
