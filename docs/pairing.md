@@ -52,10 +52,13 @@ the same call if the responsibility changes.
 
 - Process `events` oldest first, including your own. Each carries `id`,
   `kind`, `from` and `body`. Keep a cursor per project and topic. Event
-  numbers can have gaps. If `more` is true, sync again immediately.
+  numbers can have gaps. If `reset` is true, the supplied cursor was
+  unavailable and the page starts from retained history. Confirm any
+  missed decisions with peers. If `more` is true, sync again immediately.
 - A page holds up to 20 events. Omitting `after` replays retained events.
-  A topic keeps its latest 256 events. Confirm any missed decisions with
-  peers. A read-only sync can wait 0 to 15 seconds.
+  A topic keeps its latest 256 events. A read-only sync can wait 0 to 15
+  seconds. A routine `checkin` hints at pending topics without consuming
+  their events or posting your check-in to peers.
 - Use a fresh `request_id` per message and reuse it with the same text
   on retry. Deduplication lasts for that membership while the event is
   retained. A changed message with a reused ID is rejected.

@@ -85,7 +85,14 @@ def smoke(port, token):
         time.sleep(0.2)
         assert not pending.done()
         pair(b, after=cursor, message="ready")
-        assert [e["body"] for e in pending.result(timeout=3)["events"]] == ["ready"]
+        updates = pending.result(timeout=3)
+        assert [e["body"] for e in updates["events"]] == ["ready"]
+        pair(b, message="follow-up")
+        hint = call("checkin", session_id=a, note="checkpoint")
+        assert "pair(action=sync)" in hint and "follow-up" not in hint
+        assert pair(a, after=updates["cursor"])["events"][0]["body"] == "follow-up"
+        assert "pair(action=sync)" not in call("checkin", session_id=a, note="synced")
+        assert pair(a, after=10**12)["reset"] is True
     assert pair(b, "leave")["state"] == "left"
     assert pair(a)["state"] == "waiting"
     call("pair", reject=True, session_id=b, action="sync")
