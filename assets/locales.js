@@ -1659,6 +1659,7 @@ const LORE_MESSAGES = {
   "delegated a task": ["görevi devretti", "a délégué une tâche", "передал задачу"],
   "deleted": ["bir kaydı sildi", "a supprimé une mémoire", "удалил запись"],
   "deleted a file": ["dosya sildi", "a supprimé un fichier", "удалил файл"],
+  "deleted pair channels": ["eşleşme kanallarını sildi", "a supprimé des canaux de collaboration", "удалил каналы совместной работы"],
   "deleted a note": ["not sildi", "a supprimé une note", "удалил заметку"],
   "delivered to {0} · {1}": ["alıcı {0} · {1}", "livrée à {0} · {1}", "доставлено в {0} · {1}"],
   "denied": ["reddedildi", "refusé", "отклонено"],
