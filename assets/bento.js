@@ -269,8 +269,8 @@ if (typeof module !== "undefined" && module.exports) {
   for (const choice of document.querySelectorAll("#graph-mode-choice [data-mode]")) {
     choice.addEventListener("click", () => useStyle(choice.dataset.mode, true));
   }
-  // The engine's own 3D/2D button makes a new engine: mount it too.
-  $("graph-mode").addEventListener("click", () => mountEngine(graph));
+  // Session restore and either mode control can replace the canvas.
+  document.addEventListener("lore-graph-mode", () => { mountEngine(graph); syncDims(); });
   /* The card's 2D and 3D buttons: 2D is the Galaxy, or the engine's flat
      view when Settings says Engine; 3D is the engine in 3D (it switches
      Settings to Engine). */
@@ -280,13 +280,11 @@ if (typeof module !== "undefined" && module.exports) {
     $("graph-flat").setAttribute("aria-pressed", String(!cube));
   }
   $("graph-flat").addEventListener("click", () => {
-    if (graph.mode !== "galaxy" && graph.mode !== "2d") { switchGraph("2d", true); mountEngine(graph); }
-    syncDims();
+    if (graph.mode !== "galaxy") switchGraph("2d", true);
   });
   $("graph-cube").addEventListener("click", () => {
     if (graph.mode === "galaxy") useStyle("engine", true);
-    if (graph.mode === "2d") { switchGraph("3d", true); mountEngine(graph); }
-    syncDims();
+    switchGraph("3d", true);
   });
   $("graph-labels").addEventListener("click", () => $("labels-toggle").click());
   const syncLabels = () => {

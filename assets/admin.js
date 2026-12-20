@@ -532,20 +532,34 @@ function createFileManager(options) {
 /* ---------- Graph (flat, 2D canvas) ---------- */
 
 // Store a scale relative to the fitted graph, independent of canvas size
-// and the 3D layout. Only user zoom gestures change the preference.
+// and the 3D layout. Only manual camera gestures change the preference.
 const GRAPH_ZOOM_STEP = 1.25;
 const ZOOM_OUT_SLACK = 1;
 let graphZoomUser = "";
 const graphZoom = { flat: 1, space: 1 };
 
+const graphPose = { flat: null, space: null };
+const defaultAngles = { yaw: 0.6, pitch: 0.22 };
+
+function validPose(pose, mode) {
+  return Array.isArray(pose?.offset) && pose.offset.length === (mode === "space" ? 3 : 2)
+    && pose.offset.every(v => Number.isFinite(v) && Math.abs(v) < 10000)
+    && (mode === "flat" || (Number.isFinite(pose.yaw) && Number.isFinite(pose.pitch) && Math.abs(pose.pitch) <= 1.35));
+}
+
 function loadGraphZoom(username) {
   if (username === graphZoomUser) return;
   graphZoomUser = username;
   for (const mode of ["flat", "space"]) {
+    graphPose[mode] = null;
     let scale = 0;
     try {
       if (username) scale = Number(localStorage.getItem(`lore.graph.zoom.${username}.${mode}`));
-    } catch { /* Storage may be disabled. */ }
+      if (username) {
+        const pose = JSON.parse(localStorage.getItem(`lore.graph.pose.${username}.${mode}`) || "null");
+        if (validPose(pose, mode)) graphPose[mode] = pose;
+      }
+    } catch { /* Storage may be disabled or contain a malformed pose. */ }
     graphZoom[mode] = !username ? 1 : Number.isFinite(scale) && scale >= 1 ? scale : GRAPH_ZOOM_STEP;
   }
 }
@@ -556,8 +570,23 @@ function saveGraphZoom(g, reset = false) {
   const scale = reset ? 1 : g.camera ? g.fitDist / g.camera.dist : g.view.k;
   if (!Number.isFinite(scale) || scale < 1) return;
   graphZoom[mode] = scale;
+  // Store pan relative to the viewport or cloud so a new layout can refit.
+  if (reset) {
+    graphPose[mode] = null;
+    if (g.camera) Object.assign(g.camera, defaultAngles);
+  } else {
+    const c = g.camera;
+    const pose = c ? {
+      offset: c.target && Array.from(c.target, (v, i) => (v - g.center[i]) / g.radius),
+      yaw: c.yaw, pitch: c.pitch,
+    } : {
+      offset: [g.view.x / g.width - (1 - scale) / 2, g.view.y / g.height - (1 - scale) / 2],
+    };
+    if (validPose(pose, mode)) graphPose[mode] = pose;
+  }
   try {
     localStorage.setItem(`lore.graph.zoom.${graphZoomUser}.${mode}`, String(scale));
+    localStorage.setItem(`lore.graph.pose.${graphZoomUser}.${mode}`, JSON.stringify(graphPose[mode]));
   } catch { /* Keep the in-memory preference for this session. */ }
 }
 
@@ -712,7 +741,8 @@ class FlatGraph {
     this.touched = false;
     this.fitK = 1;
     const k = Math.min(graphZoom.flat, 6);
-    this.view = { x: (1 - k) * this.width / 2, y: (1 - k) * this.height / 2, k };
+    const [dx, dy] = graphPose.flat?.offset || [0, 0];
+    this.view = { x: ((1 - k) / 2 + dx) * this.width, y: ((1 - k) / 2 + dy) * this.height, k };
   }
 
   sprite(color) {
@@ -1081,6 +1111,7 @@ class FlatGraph {
         if (touches.size > 2) return;
       }
       pointer.down = true; pointer.moved = false;
+      pointer.startX = event.clientX; pointer.startY = event.clientY;
       pointer.x = event.clientX; pointer.y = event.clientY;
       pointer.node = this.nodeAt(event.clientX, event.clientY, event.pointerType === "touch" ? 18 : 9);
       canvas.classList.add("dragging");
@@ -1095,7 +1126,6 @@ class FlatGraph {
           const k = Math.min(Math.max(pinch.k * distance / pinch.distance, this.fitK ? this.fitK / ZOOM_OUT_SLACK : 0.15), 6);
           // Keep the point that started under the fingers under them.
           this.view.k = k;
-          saveGraphZoom(this);
           this.view.x = mid.x - pinch.world.x * k;
           this.view.y = mid.y - pinch.world.y * k;
           this.touched = true;
@@ -1104,7 +1134,7 @@ class FlatGraph {
       }
       if (pointer.down) {
         const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
-        if (Math.abs(dx) + Math.abs(dy) > 3) pointer.moved = true;
+        if (Math.abs(event.clientX - pointer.startX) + Math.abs(event.clientY - pointer.startY) > 3) pointer.moved = true;
         pointer.x = event.clientX; pointer.y = event.clientY;
         if (pointer.node) {
           pointer.node.x += dx / this.view.k; pointer.node.y += dy / this.view.k;
@@ -1134,6 +1164,7 @@ class FlatGraph {
         }
       }
       if (!pointer.down) return;
+      if (pointer.moved && !pointer.node) saveGraphZoom(this);
       pointer.down = false;
       canvas.classList.remove("dragging");
       if (!pointer.moved && event.type === "pointerup") this.onSelect(pointer.node);
@@ -1377,7 +1408,7 @@ class Graph3D {
     this.spin = REDUCED_MOTION ? 0 : 1;
     this.hidden = document.hidden;
 
-    this.camera = { yaw: 0.6, pitch: 0.22, dist: 900, target: new Float32Array(3), shiftX: 0, shiftY: 0 };
+    this.camera = { ...defaultAngles, dist: 900, target: new Float32Array(3), shiftX: 0, shiftY: 0 };
     this.goal = null; // where auto-fit wants the camera
     this.tween = null; // a camera move to a node
     this.view = new Float32Array(16);
@@ -1870,13 +1901,16 @@ class Graph3D {
     const tight = Math.min((t * area.h) / this.height, (t * area.w) / this.height);
     this.fitDist = this.radius / Math.sin(Math.atan(tight)) / FIT_CLOSER;
     const dist = Math.max(40, this.fitDist / graphZoom.space);
+    const pose = graphPose.space;
+    const offset = pose?.offset || [0, 0, 0];
     this.goal = {
-      target: [this.center[0], this.center[1], this.center[2]], dist,
+      target: offset.map((v, i) => this.center[i] + v * this.radius), dist,
       shiftX: (area.x + area.w / 2 - this.width / 2) / (this.width / 2),
       shiftY: -(area.y + area.h / 2 - this.height / 2) / (this.height / 2),
     };
     if (snap) {
       const c = this.camera;
+      if (pose) { c.yaw = pose.yaw; c.pitch = pose.pitch; }
       c.target.set(this.goal.target); c.dist = dist; c.shiftX = this.goal.shiftX; c.shiftY = this.goal.shiftY;
     }
   }
@@ -2055,7 +2089,7 @@ class Graph3D {
     // Turn slowly while nobody is looking at something in particular.
     const still = REDUCED_MOTION || this.hover || this._selected || this.pointer.down || now - this.lastInteraction < 2500;
     this.spin += ((still ? 0 : 1) - this.spin) * Math.min(dt * 1.5, 1);
-    if (!REDUCED_MOTION) c.yaw += SPIN * this.spin * dt;
+    if (!REDUCED_MOTION && !graphPose.space) c.yaw += SPIN * this.spin * dt;
     if (this.tween) {
       const p = Math.min((now - this.tween.started) / 450, 1), e = 1 - Math.pow(1 - p, 3);
       const { from, to } = this.tween;
@@ -2500,6 +2534,7 @@ class Graph3D {
         if (touches.size > 2) return;
       }
       pointer.down = true; pointer.moved = false;
+      pointer.startX = event.clientX; pointer.startY = event.clientY;
       pointer.x = event.clientX; pointer.y = event.clientY;
       pointer.pan = event.button === 1 || event.button === 2 || event.shiftKey || event.ctrlKey || event.metaKey;
       pointer.node = pointer.pan ? null : this.nodeAt(event.clientX, event.clientY, event.pointerType === "touch" ? 18 : 9);
@@ -2517,8 +2552,8 @@ class Graph3D {
           const [a, b] = [...touches.values()];
           const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
           const distance = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
+          this.tween = null;
           this.camera.dist = Math.min(Math.max((pinch.dist * pinch.distance) / distance, 40), this.fitDist ? this.fitDist * ZOOM_OUT_SLACK : 20000);
-          saveGraphZoom(this);
           pan(mid.x - pinch.mid.x, mid.y - pinch.mid.y);
           pinch.mid = mid;
           this.touched = true;
@@ -2528,7 +2563,7 @@ class Graph3D {
       }
       if (pointer.down) {
         const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
-        if (Math.abs(dx) + Math.abs(dy) > 3) pointer.moved = true;
+        if (Math.abs(event.clientX - pointer.startX) + Math.abs(event.clientY - pointer.startY) > 3) pointer.moved = true;
         pointer.x = event.clientX; pointer.y = event.clientY;
         if (pointer.node) {
           if (pointer.moved) {
@@ -2539,9 +2574,11 @@ class Graph3D {
             if (this.worker) { this.worker.postMessage({ type: "drag", index: i, x: p[0], y: p[1], z: p[2] }); this.settling = true; }
           }
         } else if (pointer.pan) {
+          this.tween = null;
           pan(dx, dy);
         } else {
           const c = this.camera;
+          this.tween = null;
           c.yaw -= dx * 0.006;
           c.pitch = Math.min(Math.max(c.pitch + dy * 0.006, -1.35), 1.35);
           this.touched = true;
@@ -2569,6 +2606,7 @@ class Graph3D {
         }
       }
       if (!pointer.down) return;
+      if (pointer.moved && !pointer.node) saveGraphZoom(this);
       pointer.down = false;
       canvas.classList.remove("dragging");
       if (pointer.node && this.worker) this.worker.postMessage({ type: "release", index: pointer.node.i });
@@ -2800,11 +2838,14 @@ function decorativeGraph() {
 // 3D or 2D: /admin?graph=2d (or 3d) asks for one, otherwise the last choice
 // made with the button in this browser, otherwise 2D.
 const GRAPH_MODE_KEY = "lore.graph.mode";
+function graphModeKey() {
+  return graphZoomUser ? GRAPH_MODE_KEY + "." + graphZoomUser : GRAPH_MODE_KEY;
+}
 function wantedGraphMode() {
   const asked = new URLSearchParams(location.search).get("graph");
   if (asked === "2d" || asked === "3d") return asked;
   let stored = null;
-  try { stored = localStorage.getItem(GRAPH_MODE_KEY); } catch { /* private mode */ }
+  try { stored = localStorage.getItem(graphModeKey()) ?? localStorage.getItem(GRAPH_MODE_KEY); } catch { /* private mode */ }
   return stored === "3d" ? "3d" : "2d";
 }
 // The Galaxy (galaxy.js, the default under Settings → Memory graph) is
@@ -2833,6 +2874,12 @@ showGraphMode();
    on it (labels, the side columns, the hover and click handlers, a filter,
    the open entry, agents at work) and the data. */
 function switchGraph(mode, remember) {
+  if (remember) {
+    try { localStorage.setItem(graphModeKey(), mode); } catch { /* private mode */ }
+    // The address no longer asks for a view the button has changed.
+    const url = new URL(location.href);
+    if (url.searchParams.has("graph")) { url.searchParams.delete("graph"); history.replaceState(history.state, "", url); }
+  }
   const old = graph;
   if ((old.mode === "2d") === (mode === "2d")) return;
   const canvas = $("graph"), fresh = canvas.cloneNode(false);
@@ -2857,12 +2904,7 @@ function switchGraph(mode, remember) {
   applyFocus();
   if (old.selected && !$("detail").hidden) graph.selected = graph.byId.get(old.selected.key) || null;
   $("tooltip").hidden = true;
-  if (remember) {
-    try { localStorage.setItem(GRAPH_MODE_KEY, graph.mode === "2d" ? "2d" : "3d"); } catch { /* private mode */ }
-    // The address no longer asks for a view the button has changed.
-    const url = new URL(location.href);
-    if (url.searchParams.has("graph")) { url.searchParams.delete("graph"); history.replaceState(history.state, "", url); }
-  }
+  document.dispatchEvent(new Event("lore-graph-mode"));
   showGraphMode();
 }
 $("graph-mode").addEventListener("click", () => switchGraph(graph.mode === "2d" ? "3d" : "2d", true));
@@ -3243,6 +3285,8 @@ async function enter(session) {
   applySession(session || {});
   $("login").hidden = true;
   $("app").hidden = false;
+  switchGraph(wantedGraphMode(), false);
+  if (graph.camera) Object.assign(graph.camera, defaultAngles);
   // The sign-in's decorative network goes at once: while the loader shows,
   // nothing is drawn behind it.
   graph.byId = new Map();

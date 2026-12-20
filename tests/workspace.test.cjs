@@ -170,3 +170,124 @@ test("zoom ignores invalid storage and works in private mode", () => {
     "\nloadGraphZoom('test'); saveGraphZoom({ view: { k: 2 } }); graphZoom.flat");
   assert.equal(scale, 2);
 });
+
+// A fresh VM shares only browser storage with the previous page.
+function graphPage(storage, username, search = "") {
+  const space = source.slice(source.indexOf("class Graph3D {"), source.indexOf("function createGraph("));
+  const modes = source.slice(source.indexOf("const GRAPH_MODE_KEY"), source.indexOf("// The Galaxy (galaxy.js"));
+  const swap = source.slice(source.indexOf("function switchGraph("), source.indexOf('$("graph-mode").addEventListener'));
+  return vm.runInNewContext(zoom + flat.slice(0, flat.indexOf("\n}\n") + 3) + space + modes + swap +
+    "\nloadGraphZoom(username); ({ FlatGraph, Graph3D, saveGraphZoom, switchGraph, wantedGraphMode })", {
+    username, URLSearchParams, URL, location: { search, href: "https://example.org/admin" },
+    graph: { mode: "2d" }, performance, cancelAnimationFrame() {},
+    FOV: 0.8, FIT_CLOSER: 1.2, SPIN: 0.055, REDUCED_MOTION: false,
+    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+  });
+}
+
+function dragCamera(g, dx, dy, shiftKey = false) {
+  const events = {};
+  g.canvas = {
+    addEventListener(name, fn) { events[name] = fn; },
+    setPointerCapture() {}, classList: { add() {}, remove() {} },
+  };
+  g.nodeAt = () => null;
+  g.pointer = {};
+  g.bind();
+  events.pointerdown({ clientX: 0, clientY: 0, shiftKey });
+  events.pointermove({ clientX: dx, clientY: dy });
+  events.pointerup({ type: "pointerup" });
+}
+
+test("2D drag survives a reload and scales with the stage, isolated by account", () => {
+  const storage = new Map([["lore.graph.zoom.one.flat", "2"]]);
+  function open(user, width, height) {
+    const page = graphPage(storage, user);
+    const g = Object.assign(Object.create(page.FlatGraph.prototype), { width, height });
+    g.fit();
+    return g;
+  }
+  dragCamera(open("one", 400, 300), 70, -30);
+  const next = open("one", 800, 600);
+  assert.deepEqual([next.view.k, next.view.x, next.view.y], [2, -260, -360]);
+  assert.equal(open("two", 800, 600).view.x, -100);
+  storage.set("lore.graph.pose.one.flat", "{");
+  assert.equal(open("one", 800, 600).view.x, -400);
+});
+
+test("3D keeps manual rotation, pan and zoom through reload and layout changes until reset", () => {
+  const storage = new Map([["lore.graph.zoom.one.space", "2"]]);
+  function open() {
+    const page = graphPage(storage, "one");
+    const g = Object.assign(Object.create(page.Graph3D.prototype), {
+      width: 800, height: 600, radius: 200, center: [10, 20, 30],
+      camera: { target: new Float32Array(3), yaw: 0.6, pitch: 0.22 },
+      freeArea: () => ({ x: 0, y: 0, w: 800, h: 600 }),
+      right: [1, 0, 0], up: [0, 1, 0], invalidate() {}, pointer: {},
+      spin: 1, lastInteraction: 0, synapses: [], beams: [], rings: [],
+    });
+    g.fit(true);
+    return { page, g };
+  }
+  const first = open().g;
+  dragCamera(first, 60, -20, true);
+  dragCamera(first, 50, 30);
+  const { page, g } = open();
+  assert.deepEqual([...g.camera.target], [...first.camera.target]);
+  assert.ok(g.camera.target[0] < 10 && g.camera.target[1] < 20);
+  g.radius *= 2;
+  g.center = [20, 40, 60];
+  g.fit(false);
+  g.advance(10000, 1);
+  assert.deepEqual([...g.camera.target], [...first.camera.target].map(v => 2 * v));
+  assert.equal(g.camera.dist, g.fitDist / 2);
+  assert.equal(g.camera.yaw, 0.3);
+  assert.equal(g.camera.pitch, 0.4);
+  page.saveGraphZoom(g, true);
+  const reset = open().g;
+  assert.equal(reset.camera.dist, reset.fitDist);
+  assert.deepEqual([...reset.camera.target], reset.center);
+  reset.advance(10000, 1);
+  assert.ok(reset.camera.yaw > 0.6);
+});
+
+test("explicit 2D selection overrides a legacy 3D preference even on a fallback canvas", () => {
+  const storage = new Map([["lore.graph.mode", "3d"]]);
+  const first = graphPage(storage, "one");
+  assert.equal(first.wantedGraphMode(), "3d");
+  first.switchGraph("2d", true);
+  assert.equal(graphPage(storage, "one").wantedGraphMode(), "2d");
+  assert.equal(graphPage(storage, "two").wantedGraphMode(), "3d");
+  assert.equal(graphPage(storage, "one", "?graph=3d").wantedGraphMode(), "3d");
+});
+
+test("a pinch saves its final midpoint and scale together, and recenter clears both", () => {
+  const storage = new Map([["lore.graph.zoom.one.flat", "1"]]);
+  const page = graphPage(storage, "one");
+  const events = {};
+  const g = Object.assign(Object.create(page.FlatGraph.prototype), {
+    width: 400, height: 300, pointer: {}, nodeAt: () => null,
+    canvas: {
+      addEventListener(name, fn) { events[name] = fn; },
+      setPointerCapture() {}, classList: { add() {}, remove() {} },
+      getBoundingClientRect: () => ({ left: 20, top: 30 }),
+    },
+  });
+  g.fit();
+  g.bind();
+  const finger = (pointerId, clientX) => ({ pointerType: "touch", pointerId, clientX, clientY: 130 });
+  events.pointerdown(finger(1, 120));
+  events.pointerdown(finger(2, 220));
+  events.pointermove(finger(2, 320));
+  events.pointerup(finger(2, 320));
+  events.pointerup(finger(1, 120));
+  function restored() {
+    const fresh = graphPage(storage, "one");
+    const graph = Object.assign(Object.create(fresh.FlatGraph.prototype), { width: 400, height: 300 });
+    graph.fit();
+    return [graph.view.k, graph.view.x, graph.view.y];
+  }
+  assert.deepEqual(restored(), [2, -100, -100]);
+  page.saveGraphZoom(g, true);
+  assert.deepEqual(restored(), [1, 0, 0]);
+});
