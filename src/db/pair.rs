@@ -37,6 +37,8 @@ pub struct PairArgs {
     pub request_id: Option<String>,
 }
 
+pub(super) const CLEAR: &str = "DELETE FROM temp.pair_events; DELETE FROM temp.pair_members;";
+
 pub(super) const INIT: &str = "
 CREATE TEMP TABLE IF NOT EXISTS pair_members (
     project TEXT NOT NULL, topic TEXT NOT NULL, sid TEXT NOT NULL,
@@ -320,8 +322,12 @@ mod tests {
         assert!(db.pair_page("demo", "main", &b).is_err());
         let remaining = db.pair_page("demo", "main", &a).unwrap();
         assert_eq!(remaining.data["state"], "waiting");
+        let backup = db.export().unwrap();
+        db.restore(&backup).unwrap();
+        assert!(db.pair_page("demo", "main", &a).is_err());
+        let active = join();
         drop(db);
         let reopened = Db::open(&dir.join("pair.db")).unwrap();
-        assert!(reopened.pair_page("demo", "main", &a).is_err());
+        assert!(reopened.pair_page("demo", "main", &active).is_err());
     }
 }

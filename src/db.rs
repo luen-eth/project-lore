@@ -1958,7 +1958,9 @@ impl Db {
                 "UPDATE meta SET value = hex(randomblob(16)) WHERE key = 'brain_epoch'",
                 [],
             )?;
-            check_database_integrity(&conn)
+            check_database_integrity(&conn)?;
+            conn.execute_batch(pair::CLEAR)?;
+            Ok(())
         })();
         if let Err(error) = verified {
             let rollback = (|| -> Result<()> {
@@ -2517,12 +2519,14 @@ impl Db {
         rename::validate_backup_aliases(backup)?;
         let mut conn = self.lock();
         let tx = conn.transaction()?;
+        // Pair event IDs live in temp.sqlite_sequence. Reset only persistent
+        // IDs below, even when the temporary database has its own sequence.
         let reusable = reusable_vectors(&tx, backup)?;
         tx.execute_batch(
             "UPDATE meta SET value = hex(randomblob(16)) WHERE key = 'brain_epoch';
              DELETE FROM entries; DELETE FROM activity; DELETE FROM agents;
              DELETE FROM run_writes WHERE kind = 'entry';
-             DELETE FROM sqlite_sequence WHERE name IN ('entries', 'activity');",
+             DELETE FROM main.sqlite_sequence WHERE name IN ('entries', 'activity');",
         )?;
         // The aliases go with the rows they were made for (checked
         // above).
@@ -2537,10 +2541,11 @@ impl Db {
         // are only replaced by a backup that carries them.
         let replaces_sessions = backup.version >= 3;
         if replaces_sessions {
+            tx.execute_batch(pair::CLEAR)?;
             tx.execute_batch(
                 "DELETE FROM sessions; DELETE FROM session_updates;
                  DELETE FROM agent_profiles; DELETE FROM rules;
-                 DELETE FROM sqlite_sequence WHERE name IN ('session_updates', 'rules');",
+                 DELETE FROM main.sqlite_sequence WHERE name IN ('session_updates', 'rules');",
             )?;
         }
         let replaces_board = backup.version >= 4;
@@ -2549,7 +2554,7 @@ impl Db {
                 "DELETE FROM message_reads; DELETE FROM messages; DELETE FROM tasks;
                  DELETE FROM task_notes;
                  DELETE FROM delegations; DELETE FROM run_writes WHERE kind = 'message';
-                 DELETE FROM sqlite_sequence WHERE name IN ('tasks', 'messages', 'task_notes');",
+                 DELETE FROM main.sqlite_sequence WHERE name IN ('tasks', 'messages', 'task_notes');",
             )?;
         }
         let task_ids: std::collections::HashSet<_> = backup.tasks.iter().map(|t| t.id).collect();
@@ -2800,7 +2805,7 @@ impl Db {
         if backup.version >= 5 {
             let same_model = same_embedding_model(&tx, backup)?;
             tx.execute_batch(
-                "DELETE FROM files; DELETE FROM sqlite_sequence WHERE name = 'files';",
+                "DELETE FROM files; DELETE FROM main.sqlite_sequence WHERE name = 'files';",
             )?;
             for file in &backup.files {
                 let (content, embedding) = decode_backup_file(file, same_model)?;
@@ -2823,7 +2828,7 @@ impl Db {
         // here stays.
         if backup.version >= 6 && !backup.keep_browser_allow {
             tx.execute_batch(
-                "DELETE FROM browser_allow; DELETE FROM sqlite_sequence WHERE name = 'browser_allow';",
+                "DELETE FROM browser_allow; DELETE FROM main.sqlite_sequence WHERE name = 'browser_allow';",
             )?;
             browser::insert_backup_allow(&tx, &backup.browser_allow)?;
         }
