@@ -55,7 +55,8 @@ function fixture() {
     ...require("../assets/i18n.js"),
     state, EventSource: FakeSource, performance: { now: () => now },
     document: { hidden: false, addEventListener: (name, callback) => listeners.set(name, callback) },
-    window: { dispatchEvent() {} }, CustomEvent: class {},
+    window: { dispatchEvent() {}, addEventListener: (name, callback) => listeners.set(name, callback) }, CustomEvent: class {},
+    saveGraphView: () => { context.savedGraph = (context.savedGraph || 0) + 1; },
     graph: { working: new Map(), work() {} },
     location: { reload: () => { context.reloaded = true; } },
     $: (id) => {
@@ -205,6 +206,7 @@ test("a new server build reloads without a redundant pulse", async () => {
   f.session.build = "build-two";
   await f.context.fallbackPoll();
   assert.equal(f.context.reloaded, true);
+  assert.equal(f.context.savedGraph, 1);
   assert.deepEqual(f.requests, ["/admin/api/session"]);
 });
 
