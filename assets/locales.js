@@ -1,6 +1,13 @@
 // English UI text → Turkish, French, Russian. Keep the numbered
 // placeholders in each column. Values are substituted as plain text.
 const LORE_MESSAGES = {
+  "Memory map": ["Hafıza haritası", "Carte mémoire", "Карта памяти"],
+  "Selected agent": ["Seçili Agent", "Agent sélectionné", "Выбранный Agent"],
+  "View task": ["Görevi aç", "Voir la tâche", "Открыть задачу"],
+  "No open tasks.": ["Açık görev yok.", "Aucune tâche ouverte.", "Нет открытых задач."],
+  "No related memories.": ["İlgili kayıt yok.", "Aucune mémoire liée.", "Нет связанных записей."],
+  "Board unavailable": ["Görev panosuna ulaşılamıyor", "Tableau indisponible", "Доска недоступна"],
+  "Switch agent": ["Agent değiştir", "Changer d’Agent", "Сменить Agent"],
   "\"Agents may operate services\" is off (Integrations): agents cannot use the browser.": ["Entegrasyonlar bölümünde “Agent’lar hizmetleri yönetebilir” kapalı olduğu için Agent’lar tarayıcıyı kullanamıyor.", "L’option « Les Agents peuvent gérer les services » est désactivée dans Intégrations. Les Agents ne peuvent pas utiliser le navigateur.", "В разделе «Интеграции» отключено разрешение «Agent могут управлять сервисами». Использование браузера для Agent недоступно."],
   "\"Agents may operate services\" is off in Integrations, so agents cannot sign right now.": ["Entegrasyonlar bölümünde “Agent’lar hizmetleri yönetebilir” kapalı olduğu için Agent’lar şu anda imza atamıyor.", "L’option « Les Agents peuvent gérer les services » est désactivée dans Intégrations. Les Agents ne peuvent pas signer pour le moment.", "В разделе «Интеграции» отключено разрешение «Agent могут управлять сервисами». Сейчас Agent не могут подписывать данные."],
   "#{0} could not be marked done: {1}": ["#{0} tamamlandı olarak işaretlenemedi. {1}", "Impossible de marquer la tâche nº {0} comme terminée. {1}", "Не удалось отметить задачу № {0} как выполненную. {1}"],

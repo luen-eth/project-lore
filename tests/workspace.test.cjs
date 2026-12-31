@@ -4,7 +4,26 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const vm = require("node:vm");
-const { workspaceHistory, waitingMessages, createGatewayInbox } = require("../assets/bento.js");
+const { orbitContext, workspaceHistory, waitingMessages, createGatewayInbox } = require("../assets/bento.js");
+
+test("Orbit follows the claimant and limits related memories to the active agent and project", () => {
+  const tasks = [
+    { id: 9, status: "open", assignee: "a", project: "other" },
+    { id: 8, status: "claimed", assignee: "a", claimed_by: "b", project: "other" },
+    { id: 7, status: "done", assignee: "a", project: "p" },
+    { id: 6, status: "claimed", claimed_by: "a", project: "p" },
+  ];
+  const neurons = [4, 5, 3, 2, 1].map(id => ({ id, agent: "a", project: "p", created_at: "2026-01-0" + (6 - id) }));
+  neurons.push({ id: 6, agent: "b", project: "p" }, { id: 7, agent: "a", project: "other" });
+  const result = orbitContext("a", "", tasks, neurons);
+  assert.equal(result.task, tasks[3]);
+  assert.deepEqual(result.memories.map(n => n.id), [1, 2, 3, 4]);
+  assert.equal(neurons[0].id, 4);
+  assert.deepEqual(orbitContext("a", "other", tasks, neurons), { task: tasks[0], memories: [neurons[6]] });
+  assert.equal(orbitContext("b", "", tasks, neurons).task, tasks[1]);
+  assert.deepEqual(orbitContext("c", "", tasks, neurons), { task: null, memories: [] });
+  assert.equal(orbitContext("", "other", tasks, neurons).task, null);
+});
 
 test("the bell keeps unread messages and undelivered handoffs in board order", () => {
   const messages = [
@@ -85,7 +104,7 @@ test("empty workspaces show no invented historical data", () => {
 
 // Exercise the same 2D layout and camera code used by the page without
 // creating a canvas, loading WebGL or scheduling frames.
-const source = readFileSync(join(__dirname, "../assets/admin.js"), "utf8");
+const source = readFileSync(join(__dirname, "../assets/admin.js"), "utf8").replaceAll("\r\n", "\n");
 const flat = source.slice(source.indexOf("class FlatGraph {"), source.indexOf("class Graph3D {"));
 const zoom = source.slice(source.indexOf("const GRAPH_ZOOM_STEP"), source.indexOf("class FlatGraph {"));
 const Graph = vm.runInNewContext(zoom + flat.slice(0, flat.indexOf("\n}\n") + 3) + "\nFlatGraph", {
@@ -104,6 +123,32 @@ function fixture(count, width = 360, height = 310) {
   graph.setData(nodes, []);
   return graph;
 }
+
+test("Orbit centres the agent and keeps the project and its label clickable after a refresh", () => {
+  const graph = fixture(4, 800, 580);
+  graph.byId.get("a:1").name = "1";
+  graph.byId.get("n:3").data.agent = "1";
+  graph.orbitAgent = "1";
+  graph.layout();
+  assert.equal(graph.orbitNode, graph.byId.get("a:1"));
+  assert.equal(graph.orbitNode.x, 400);
+  assert.equal(graph.orbitNode.y, 277);
+  const before = graph.toScreen(graph.byId.get("n:3"));
+  graph.setData([{ key: "n:5", kind: "neuron", hub: "p:3", data: { id: 5 }, baseRadius: 3 }, ...graph.nodes], []);
+  const hub = graph.byId.get("p:3");
+  assert.equal(hub.authored[0], graph.byId.get("n:3"));
+  assert.equal(graph.links.length, 0);
+  assert.deepEqual(graph.toScreen(graph.byId.get("n:3")), before);
+  assert.ok(Number.isFinite(graph.byId.get("n:5").x));
+  const { x, y } = graph.toScreen(hub);
+  assert.equal(graph.nodeAt(x, y), hub);
+  graph.orbitLabels = [{ left: hub.x - 20, right: hub.x + 20, y: hub.y + 19, node: hub }];
+  assert.equal(graph.nodeAt(x, y + 19 * graph.view.k), hub);
+  graph.orbitAgent = "";
+  graph.layout();
+  assert.equal(graph.orbitNode, null);
+  assert.equal(graph.orbitLabels, null);
+});
 
 test("projects, agents and memories fit a small stage and a wide stage", () => {
   for (const count of [0, 1, 2, 3, 4, 5, 6, 41, 120]) {

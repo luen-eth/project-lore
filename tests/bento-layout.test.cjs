@@ -8,7 +8,7 @@ const html = readFileSync(join(__dirname, "../assets/admin.html"), "utf8");
 const css = readFileSync(join(__dirname, "../assets/bento.css"), "utf8");
 const adminCss = readFileSync(join(__dirname, "../assets/admin.css"), "utf8");
 
-test("server and clusters cards sit above memory graph and live activity in #bento", () => {
+test("Orbit workspace precedes the secondary overview cards in #bento", () => {
   const start = html.indexOf('<main id="bento"');
   const end = html.indexOf("</main>", start);
   assert.ok(start !== -1 && end !== -1, "#bento container missing in admin.html");
@@ -23,7 +23,8 @@ test("server and clusters cards sit above memory graph and live activity in #ben
   assert.ok(metricsIdx !== -1 && serverIdx !== -1 && clustersIdx !== -1 && graphIdx !== -1 && feedIdx !== -1);
   assert.ok(metricsIdx < serverIdx, "metrics must precede #card-server");
   assert.ok(serverIdx < clustersIdx, "#card-server must precede #card-clusters");
-  assert.ok(clustersIdx < graphIdx, "#card-clusters must precede #card-graph");
+  const panelIdx = bento.indexOf('id="orbit-panel"');
+  assert.ok(feedIdx < panelIdx && panelIdx < metricsIdx, "the agent inspector follows the feed before metrics");
   assert.ok(graphIdx < feedIdx, "#card-graph must precede #feed");
 
   assert.match(

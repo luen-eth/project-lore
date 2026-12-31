@@ -4,11 +4,11 @@
    feed. No dependencies. */
 
 const PROJECT_COLORS = [
-  "#80aaff", "#59e0c5", "#ffbe82", "#c29aff", "#ff88b3",
+  "#8dbcff", "#80e5c0", "#d5b1f5", "#ffa365", "#ff88b3",
   "#ff9e64", "#f2d35e", "#ff8ad8", "#9db4ff", "#8fd3a0",
 ];
 const PROJECT_COLORS_LIGHT = [
-  "#2563eb", "#0d9488", "#ea580c", "#7c3aed", "#db2777",
+  "#2563eb", "#0d9488", "#7c3aed", "#ea580c", "#db2777",
   "#d97706", "#ca8a04", "#c026d3", "#4f46e5", "#16a34a",
 ];
 const AGENT_COLORS = ["#ffd479", "#8be9fd", "#ff9ecd", "#b4f8c8", "#d0b3ff", "#ffab70"];
@@ -594,6 +594,23 @@ function saveGraphZoom(g, reset = false) {
 /* Default canvas view. The 3D view below retains its own WebGL engine
    and layout worker. */
 class FlatGraph {
+  // Relative positions and dot radii in the Orbit layout, in design pixels.
+  // Each slot is filled by one real memory. No extra points or synthetic
+  // synapses are added. Longer histories continue with seeded positions.
+  static orbitSlots = [
+    [8,-31,3], [50,-8,3.3], [-18,-16,2.8], [41,-40,3.2], [33,13,2.2],
+    [-26,-51,1.7], [69,20,2.2], [-48,-40,1.6], [15,-71,1.6], [-44,26,1.6],
+    [29,40,1.9], [74,-47,1.5], [-58,-14,1.2], [24,-8,1.5], [63,-15,1.5],
+    [-1,-44,1.2], [13,59,1.3], [-69,-1,1.2], [83,-2,1.2], [72,51,1.3],
+    [23,-21,1.2], [-20,45,1], [46,24,1.2], [-31,-38,1.1], [7,-69,1.2],
+    [96,-1,1.2], [16,-37,1.2], [-61,34,1], [-4,33,1.3], [80,-32,1.4],
+    [-19,-83,1], [24,-37,1.1], [-17,-29,1.4], [68,-35,1.3], [19,50,1.1],
+    [-50,-13,1.1], [26,-59,1.4], [110,-19,1.1], [-50,-7,.95], [5,-5,1.1],
+    [-16,-61,1.2], [63,7,1], [-46,6,1.2], [69,34,1.1], [12,-48,1.4],
+    [-31,-19,1.1], [80,-9,1.2], [-40,7,1], [1,39,1.1], [-32,-9,1.1],
+    [16,-24,1.1], [-18,7,1.4], [14,-42,.95], [35,-26,1], [-24,-31,1],
+  ];
+
   constructor(canvas) {
     this.canvas = canvas;
     this.mode = "2d";
@@ -654,9 +671,11 @@ class FlatGraph {
   /* nodes: [{key, kind:'hub'|'neuron'|'agent', color, radius, label, hub, data}]
      links: [{source, target, kind:'hub'|'synapse'|'agent', strength}] */
   setData(nodes, links, { fireNew = false } = {}) {
+    this.orbitLabels = null;
     const previous = this.byId;
     const hadNodes = previous.size > 0;
     this.byId = new Map();
+    this.orbitOrder = null;
     this.nodes = nodes.map((node) => {
       const placed = { ...node };
       if (fireNew && hadNodes && node.kind === "neuron" && !previous.has(node.key)) {
@@ -704,36 +723,102 @@ class FlatGraph {
       [[.25, .26], [.75, .26], [.25, .74], [.75, .74]],
       [[.245, .285], [.745, .28], [.5, .51], [.235, .715], [.76, .71]],
     ];
-    const slots = presets[hubs.length];
+    const center = this.orbitAgent && this.byId.get("a:" + this.orbitAgent);
+    this.orbitNode = center && hubs.length ? center : null;
+    this.orbitLabels = null;
+    // Leave a central opening in the overview, including projects with
+    // only one cluster. Full-size mode keeps the normal network layout.
+    let slots = presets[hubs.length];
+    if (this.orbitNode) {
+      if (hubs.length === 1) slots = [[.5, .31]];
+      if (hubs.length === 3) slots = [[.25, .26], [.75, .26], [.5, .78]];
+      if (hubs.length === 5) slots = [[.24, .25], [.76, .25], [.15, .65], [.5, .81], [.85, .65]];
+    }
     this.hubCount = hubs.length;
     const cols = slots ? Math.min(2, hubs.length) : Math.ceil(Math.sqrt(hubs.length * Math.min(2, w / h)));
-    const rows = slots ? (hubs.length < 3 ? 1 : 2) : Math.ceil(hubs.length / cols);
-    const rx = w * .395 / Math.max(1, cols);
-    const ry = h * .445 / rows;
+    const reserve = this.orbitNode && !slots && cols % 2 === 1 && Math.ceil(hubs.length / cols) % 2 === 1;
+    const rows = slots ? (hubs.length < 3 && !this.orbitNode ? 1 : 2) : Math.ceil((hubs.length + (reserve ? 1 : 0)) / cols);
+    // Keep the outside clusters clear of controls at the default 1.25× zoom.
+    // Zooming and panning retain the same world coordinates and preferences.
+    const span = this.orbitNode ? .76 : 1;
+    const rx = w * .395 * span / Math.max(1, cols);
+    const ry = h * .445 * span / Math.max(1, rows);
+    const orbitScale = Math.min(.8, rx / 109, ry / 87);
     hubs.forEach((node, i) => {
-      const [x, y] = slots ? slots[i] : [(i % cols + .5) / cols, (Math.floor(i / cols) + .5) / rows];
-      node.x = x * w;
-      node.y = y * h;
-      node.radius = Math.min(7, Math.max(2, Math.min(rx, ry) / 5));
+      const cell = reserve && i >= Math.floor(cols * rows / 2) ? i + 1 : i;
+      const [x, y] = slots ? slots[i] : [(cell % cols + .5) / cols, (Math.floor(cell / cols) + .5) / rows];
+      node.x = (.5 + (x - .5) * span) * w;
+      node.y = (.5 + (y - .5) * span) * h;
+      node.radius = this.orbitNode ? Math.max(1.6, orbitScale * 2.8) : Math.min(7, Math.max(2, Math.min(rx, ry) / 5));
+      if (this.orbitNode) {
+        node.flipX = x > .5 ? -1 : 1;
+        node.flipY = y < .5 ? -1 : 1;
+        node.x -= 12 * orbitScale * node.flipX;
+        node.y += 12 * orbitScale * node.flipY;
+        node.slot = 0;
+        node.authored = [];
+      }
     });
-    for (const node of this.nodes) {
+    // Cache the order until the next data change. A resize only rescales it.
+    if (this.orbitNode && !this.orbitOrder) {
+      this.orbitOrder = this.nodes.filter(n => n.kind === "neuron").sort((a, b) => a.data.id - b.data.id);
+    }
+    for (const node of this.orbitNode ? this.orbitOrder : this.nodes) {
       if (node.kind !== "neuron") continue;
       const hub = this.byId.get(node.hub);
+      if (this.orbitNode) {
+        const slot = FlatGraph.orbitSlots[hub.slot++];
+        // Draw the bundle into the facing side of the cluster. Otherwise a
+        // strand to a distant entry can run right through the name plate.
+        if (node.data.agent === center.name && hub.authored.length < 6 &&
+            (!slot || (slot[0] >= 0 && slot[1] < 16))) hub.authored.push(node);
+        if (slot) {
+          node.x = hub.x + slot[0] * orbitScale * hub.flipX;
+          node.y = hub.y + slot[1] * orbitScale * hub.flipY;
+          node.radius = Math.max(.67, slot[2] * Math.max(.48, orbitScale));
+          continue;
+        }
+      }
       const seed = node.data?.id || node.phase * 57;
       const angle = seed * 2.39996323;
       const random = Math.sin(seed * 78.233) * 43758.5453;
       const reach = .12 + .88 * Math.pow(random - Math.floor(random), .65);
       node.x = hub.x + rx * reach * Math.cos(angle);
       node.y = hub.y + ry * reach * Math.sin(angle);
+      if (this.orbitNode) {
+        node.radius = .63 + .58 * (1 - reach);
+        continue;
+      }
       const degree = this.neighbours.get(node.key)?.length || 0;
       const density = Math.min(1, Math.max(.48, Math.sqrt(rx * ry / (28 * (hub.members || 1)))));
       node.radius = density * Math.min(3.5, .56 + .11 * degree + (1 - reach) * 1.4 + (node.baseRadius - 3) * .44);
     }
-    agents.forEach((node, i) => {
-      const a = (i + .5) * Math.PI * 2 / agents.length;
-      node.x = w * (.5 + .46 * Math.cos(a));
-      node.y = h * (.5 + .43 * Math.sin(a));
-      node.radius = 3.2;
+    if (this.orbitNode) {
+      center.x = w / 2;
+      center.y = h * (hubs.length === 1 ? .68 : .5);
+      center.radius = Math.max(6, Math.min(16, w / 39, h / 28, rx * .24, ry * .24));
+      // Measure in design pixels so the same strands stay visible on phones.
+      for (const link of this.links) {
+        if (link.kind === "agent") continue;
+        const distance = Math.hypot(link.b.x - link.a.x, link.b.y - link.a.y) / orbitScale;
+        if (link.kind === "hub") {
+          link.orbitAlpha = link.a.members <= 15 ? .3 : distance < 60 ? .15 : .045;
+        } else {
+          const minor = Math.max(link.a.radius, link.b.radius) < orbitScale * 1.75;
+          const alpha = distance < 43 ? .37 : distance < 66 ? .18 : distance < 94 ? .07 : .025;
+          link.orbitAlpha = minor ? alpha * .34 : alpha;
+        }
+      }
+    }
+    const rim = agents.filter(node => node !== this.orbitNode);
+    rim.forEach((node, i) => {
+      // For a small team the side and top positions stay outside the
+      // four project constellations, even on narrow screens.
+      const a = this.orbitNode && rim.length <= 4 ? [0, Math.PI, -Math.PI / 2, Math.PI / 2][i]
+        : (i + .5) * Math.PI * 2 / rim.length;
+      node.x = w * (.5 + .46 * span * Math.cos(a));
+      node.y = h * (.5 + .43 * span * Math.sin(a));
+      node.radius = this.orbitNode ? 1.7 : 3.2;
     });
   }
 
@@ -828,11 +913,47 @@ class FlatGraph {
     const thin = 1 / Math.sqrt(k);
     const light = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light";
 
+    const center = this.orbitNode;
+    const accent = light ? "#bc4a13" : "#ff985b";
+    if (center) {
+      ctx.save();
+      ctx.strokeStyle = light ? "#64748b" : "#ced4de";
+      ctx.globalAlpha = .29;
+      ctx.lineWidth = .6 * thin;
+      ctx.setLineDash([1 * thin, 2.6 * thin]);
+      const height = Math.max(1, this.height - 26);
+      for (const [rx, ry] of [[.216, .26], [.285, .325]]) {
+        ctx.beginPath();
+        ctx.ellipse(this.width / 2, height / 2, this.width * rx, height * ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     // Batch links of the same colour and brightness.
     const drawLinks = () => {
       const batches = new Map();
       for (const link of this.links) {
         const lit = !dimming || (this.bright(link.a) && this.bright(link.b));
+        if (center && link.a === center && link.kind === "agent") {
+          // These curves represent actual authorship links only.
+          const { a, b } = link;
+          // A few strands to the author's entries. Highlight only the
+          // selected project, leaving other connections in their own hue.
+          const active = this.orbitProject === b.label;
+          ctx.strokeStyle = active ? accent : b.color;
+          ctx.globalAlpha = lit ? (active ? .9 : .29) : .06;
+          ctx.lineWidth = (active ? 1.5 : .55) * thin;
+          ctx.beginPath();
+          for (const end of active || !b.authored.length ? [b] : b.authored) {
+            ctx.moveTo(a.x, a.y);
+            const dx = end.x - a.x, dy = end.y - a.y;
+            const bend = active ? .42 : .22 + (end.data?.id % 7 || 0) * .047;
+            ctx.bezierCurveTo(a.x + dx * bend, a.y + dy * .1, end.x - dx * (.7 - bend), end.y - dy * .04, end.x, end.y);
+          }
+          ctx.stroke();
+          continue;
+        }
         const color = link.kind === "synapse" ? link.b.color : link.a.color;
         let alpha = light ? 0.05 : 0.03;
         if (lit) {
@@ -843,6 +964,7 @@ class FlatGraph {
         if (link.kind === "synapse" && link.a.hub !== link.b.hub && !dimming) {
           alpha /= Math.max(1, Math.sqrt(this.hubCount / 5));
         }
+        if (center && lit) alpha = dimming ? .36 : link.orbitAlpha ?? .045;
         const key = color + "|" + alpha.toFixed(2) + "|" + link.kind;
         if (!batches.has(key)) batches.set(key, { color, alpha, kind: link.kind, lines: [] });
         batches.get(key).lines.push(link);
@@ -852,7 +974,7 @@ class FlatGraph {
         for (const { a, b } of batch.lines) { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
         ctx.strokeStyle = batch.color;
         ctx.globalAlpha = batch.alpha;
-        ctx.lineWidth = (batch.kind === "synapse" ? 0.9 : 0.5) * thin;
+        ctx.lineWidth = (center ? .5 : batch.kind === "synapse" ? 0.9 : 0.5) * thin;
         ctx.setLineDash(batch.kind === "agent" ? [3 * thin, 5 * thin] : []);
         ctx.stroke();
       }
@@ -877,8 +999,8 @@ class FlatGraph {
         if (dimming && !(this.bright(a) && this.bright(b))) return true;
         const t = pulse.reverse ? 1 - pulse.t : pulse.t;
         const px = a.x + (b.x - a.x) * t, py = a.y + (b.y - a.y) * t;
-        const size = 5 * thin;
-        ctx.globalAlpha = Math.sin(pulse.t * Math.PI) * 0.9;
+        const size = (center ? 2.6 : 5) * thin;
+        ctx.globalAlpha = Math.sin(pulse.t * Math.PI) * (center ? .38 : .9);
         ctx.drawImage(this.sprite(pulseColor), px - size, py - size, size * 2, size * 2);
         return true;
       });
@@ -893,6 +1015,7 @@ class FlatGraph {
       ctx.globalAlpha = light
         ? (dimming && !this.bright(hub) ? 0.02 : 0.07)
         : (dimming && !this.bright(hub) ? .06 : .32);
+      if (center) ctx.globalAlpha *= .16;
       ctx.drawImage(this.sprite(hub.color), hub.x - r, hub.y - r, r * 2, r * 2);
     }
     ctx.globalCompositeOperation = "source-over";
@@ -902,9 +1025,9 @@ class FlatGraph {
       const r = node.radius * (node === this.hover || node === this.selected ? 1.5 : 1) * breathing;
       const glow = r * (node.kind === "neuron" ? 3.2 : 2.5);
       const opacity = lit ? (node.hollow ? .55 : 1) : .09;
-      ctx.globalAlpha = opacity * .48;
+      ctx.globalAlpha = opacity * (center ? .27 : .48);
       ctx.drawImage(this.sprite(node.color), node.x - glow, node.y - glow, glow * 2, glow * 2);
-      ctx.globalAlpha = opacity * Math.min(1, .28 + r * .22);
+      ctx.globalAlpha = opacity * (center ? .98 : Math.min(1, .28 + r * .22));
       ctx.fillStyle = node.color;
       ctx.beginPath();
       ctx.arc(node.x, node.y, r, 0, 2 * Math.PI);
@@ -934,7 +1057,7 @@ class FlatGraph {
           ctx.globalAlpha = (1 - p) * (lit ? 0.5 : 0.08);
           ctx.beginPath(); ctx.arc(node.x, node.y, s + p * 16, 0, Math.PI * 2); ctx.stroke();
         }
-      } else if (node.hollow || node.kind === "hub") {
+      } else if (node.hollow || (node.kind === "hub" && (!center || node.label === this.orbitProject))) {
         ctx.globalAlpha = lit ? (node.kind === "hub" ? 0.21 : 0.8) : 0.08;
         ctx.strokeStyle = node.color;
         ctx.beginPath();
@@ -1006,34 +1129,42 @@ class FlatGraph {
     ctx.textAlign = "center";
     for (const node of this.nodes) {
       const lit = !dimming || this.bright(node);
-      if (!node.label || (!this.showLabels && node.kind !== "hub")) continue;
+      if (node === center || !node.label || (!this.showLabels && node.kind !== "hub")) continue;
       if (node.kind === "hub") {
         if (node !== this.hover && this.hubCount > 12 && !this.showLabels && k < 1.4
             && !(this.focus?.has(node.key)) && labels.length >= 5) continue;
-        ctx.font = `500 ${12.5 / k}px Geist, system-ui, sans-serif`;
+        ctx.font = center ? `430 ${12 / k}px Geist, system-ui, sans-serif` : `500 ${12.5 / k}px Geist, system-ui, sans-serif`;
         let text = node.label.slice(0, 32);
         const max = Math.min(148, this.width * .32) / k;
         while (text.length > 1 && ctx.measureText(text).width > max) text = text.slice(0, -1);
         if (text !== node.label) text = text.slice(0, Math.max(1, text.length - 5)) + "…" + node.label.slice(-4);
-        const width = ctx.measureText(text).width + 12 / k;
+        const width = ctx.measureText(text).width + (center ? 17 : 12) / k;
         const offset = node.radius + 9 / k;
-        const left = (node.x + offset + width) * k + x > this.width - 4
+        let left = (node.x + offset + width) * k + x > this.width - 4
           ? node.x - offset - width : node.x + offset;
-        if (node !== this.hover && labels.some((l) => Math.abs(l.y - node.y) < 24 / k && left < l.right && left + width > l.left)) continue;
-        labels.push({ left, right: left + width, y: node.y });
-        ctx.globalAlpha = lit ? .92 : .16;
-        ctx.fillStyle = light ? "#ffffff" : "#090b11";
+        const labelY = center ? node.y + 19 / k : node.y;
+        if (center) {
+          left = node.x - width / 2 - 2 / k;
+          const screenX = node.x * k + x;
+          if (screenX >= 0 && screenX <= this.width) {
+            left = Math.max((4 - x) / k, Math.min(left, (this.width - 4 - x) / k - width));
+          }
+        }
+        if (node !== this.hover && labels.some(l => Math.abs(l.y - labelY) < 24 / k && left < l.right && left + width > l.left)) continue;
+        labels.push({ left, right: left + width, y: labelY, node });
+        ctx.globalAlpha = lit ? .95 : .16;
+        ctx.fillStyle = light ? "#ffffff" : "#090a0d";
         ctx.beginPath();
-        ctx.roundRect(left, node.y - 11 / k, width, 22 / k, 5 / k);
+        ctx.roundRect(left, labelY - 11 / k, width, 22 / k, 5 / k);
         ctx.fill();
-        if (light) {
-          ctx.strokeStyle = "rgba(15, 23, 42, 0.14)";
+        if (light || center) {
+          ctx.strokeStyle = light ? "rgba(15, 23, 42, 0.14)" : "rgba(218, 213, 235, .25)";
           ctx.lineWidth = 1 / k;
           ctx.stroke();
         }
-        ctx.fillStyle = light ? "#0f172a" : "#fff";
+        ctx.fillStyle = light ? "#0f172a" : "#ebe9ee";
         ctx.globalAlpha = lit ? 1 : .25;
-        ctx.fillText(text, left + width / 2, node.y + 4 / k);
+        ctx.fillText(text, left + width / 2, labelY + 4 / k);
       } else if (node.kind === "agent") {
         ctx.globalAlpha = lit ? 0.95 : 0.15;
         ctx.fillStyle = node.color;
@@ -1046,6 +1177,48 @@ class FlatGraph {
         const text = node.label.length > 34 ? node.label.slice(0, 33) + "…" : node.label;
         ctx.fillText(text, node.x, node.y + node.radius + 12 / k);
       }
+    }
+    this.orbitLabels = center ? labels : null;
+    if (center) {
+      const r = center.radius * 1.9;
+      ctx.save();
+      ctx.translate(center.x, center.y);
+      ctx.globalAlpha = 1;
+      if (!light) {
+        ctx.shadowColor = "rgba(255, 136, 63, .45)";
+        ctx.shadowBlur = 15 * this.ratio;
+      }
+      ctx.fillStyle = light ? "#fff6ea" : "#332117";
+      ctx.strokeStyle = accent;
+      for (const radius of [r + 4 / k, r]) {
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, 0, Math.PI * 2);
+        ctx.lineWidth = radius === r ? 2 / k : 1 / k;
+        ctx.fill(); ctx.stroke();
+        ctx.shadowBlur = 0;
+      }
+      ctx.fillStyle = ctx.strokeStyle = light ? "#25170e" : "#fff8f3";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = r * .075;
+      for (let i = -1; i <= 1; i++) {
+        const dy = i * r * .25;
+        ctx.beginPath();
+        ctx.moveTo(-r * .48, dy); ctx.lineTo(0, dy + r * .23); ctx.lineTo(r * .48, dy);
+        if (i === -1) { ctx.lineTo(0, dy - r * .23); ctx.closePath(); }
+        ctx.stroke();
+      }
+      ctx.font = `600 ${13 / k}px Geist, system-ui, sans-serif`;
+      const width = Math.min(ctx.measureText(center.label).width, 128 / k) + 16 / k;
+      ctx.fillStyle = light ? "#ffffff" : "#090a0d";
+      ctx.strokeStyle = light ? "rgba(15, 23, 42, .14)" : "rgba(218, 213, 235, .25)";
+      ctx.lineWidth = 1 / k;
+      ctx.beginPath();
+      ctx.roundRect(-width / 2, r + 8 / k, width, 22 / k, 5 / k);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = light ? "#25170e" : "#fff8f3";
+      ctx.fillText(center.label, 0, r + 23 / k, 128 / k);
+      labels.push({ left: center.x - width / 2, right: center.x + width / 2, y: center.y + r + 19 / k, node: center });
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
   }
@@ -1060,6 +1233,12 @@ class FlatGraph {
 
   nodeAt(px, py, slop = 9) {
     const point = this.toWorld(px, py);
+    const center = this.orbitNode;
+    if (center && Math.hypot(center.x - point.x, center.y - point.y) <= center.radius * 1.9) return center;
+    if (center && this.orbitLabels) {
+      const hit = this.orbitLabels.find(l => point.x >= l.left && point.x <= l.right && Math.abs(l.y - point.y) <= 11 / this.view.k);
+      if (hit) return hit.node;
+    }
     let best = null, bestDistance = Infinity;
     for (const node of this.nodes) {
       const reach = Math.max(node.radius * 1.9, slop / this.view.k);
@@ -3748,14 +3927,15 @@ function addToFeed(activity, live) {
   const tool = TOOLS[activity.tool] || { verb: activity.tool, tone: "read" };
   const item = el("li", live ? "fresh" : "");
   item.dataset.at = activity.at;
-  item.style.borderLeftColor = agentColor(activity.agent);
+  item.dataset.agent = activity.agent;
 
   const avatar = avatarNode(activity.agent, "small");
   const line = el("div", "line");
   const who = el("span", "who", displayName(activity.agent));
+  who.style.color = agentColor(activity.agent);
   if (who.textContent !== activity.agent) who.title = activity.agent;
   line.append(who, el("span", "verb", tool.verb),
-    el("span", "when", relative(secondsSince(activity.at))));
+    el("time", "when", relative(secondsSince(activity.at))));
   item.append(avatar, line);
   if (activity.summary) item.append(el("div", "what", activitySummary(activity)));
 

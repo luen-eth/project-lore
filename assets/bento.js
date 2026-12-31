@@ -41,6 +41,23 @@ function workspaceHistory(brain, tasks, now = Date.now()) {
   };
 }
 
+// The assignee of a claimed task can be different from its actual owner.
+// Prefer ongoing work and show the agent's latest records in that project.
+function orbitContext(agent, project, tasks, neurons) {
+  let task = null;
+  for (const item of tasks) {
+    if (!agent || (project && project !== item.project)) continue;
+    if (item.status !== "claimed" && item.status !== "open") continue;
+    const owner = item.status === "claimed" ? item.claimed_by || item.assignee : item.assignee;
+    if (agent !== owner) continue;
+    if (!task || (item.status === task.status ? item.id > task.id : item.status === "claimed")) task = item;
+  }
+  const scope = project || task?.project;
+  const memories = neurons.filter(n => (!agent || agent === n.agent) && (!scope || n.project === scope))
+    .sort((a, b) => (b.created_at || "").localeCompare(a.created_at || "") || b.id - a.id).slice(0, 4);
+  return { task, memories };
+}
+
 function waitingMessages(messages) {
   return messages.filter((message) =>
     message.kind === "handoff" ? !message.delivered_at : !message.read_by.length);
@@ -82,7 +99,7 @@ function createGatewayInbox(api, mayManage, changed) {
   };
 }
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { ...LoreUsage, workspaceHistory, waitingMessages, createGatewayInbox };
+  module.exports = { ...LoreUsage, orbitContext, workspaceHistory, waitingMessages, createGatewayInbox };
 }
 
 (() => {
@@ -90,6 +107,7 @@ if (typeof module !== "undefined" && module.exports) {
 
   if (typeof document === "undefined") return;
 
+  let orbitAgent = "";
   const app = $("app");
   if (!app || !$("bento")) return;
 
@@ -270,7 +288,11 @@ if (typeof module !== "undefined" && module.exports) {
     choice.addEventListener("click", () => useStyle(choice.dataset.mode, true));
   }
   // Session restore and either mode control can replace the canvas.
-  document.addEventListener("lore-graph-mode", () => { mountEngine(graph); syncDims(); });
+  document.addEventListener("lore-graph-mode", () => {
+    mountEngine(graph);
+    syncDims();
+    scheduleOrbit();
+  });
   /* The card's 2D and 3D buttons: 2D is the Galaxy, or the engine's flat
      view when Settings says Engine; 3D is the engine in 3D (it switches
      Settings to Engine). */
@@ -649,6 +671,7 @@ if (typeof module !== "undefined" && module.exports) {
       else pill.removeAttribute("aria-current");
     }
     app.dataset.view = view;
+    syncOrbitGraph();
     $("page-title").textContent = pageTitleFor(view);
     const full = view === "graph";
     $("graph-full").title = full ? loreText("Back to overview") : loreText("Expand graph");
@@ -1099,6 +1122,7 @@ if (typeof module !== "undefined" && module.exports) {
     liveStatus();
     syncNav();
     renderGraphCard();
+    renderOrbit();
     renderRecentProjects();
     renderAgentsCard();
     renderBoardCard();
@@ -1305,6 +1329,7 @@ if (typeof module !== "undefined" && module.exports) {
     fillSelect(select, [["", loreText("All projects")], ...state.counts.map(([name]) => [name, name])]);
     select.value = state.filter?.type === "project" ? state.filter.value : "";
     $("graph-counts").textContent = loreText("{0} nodes · {1} links", brain.neurons.length.toLocaleString(loreLocale), brain.synapses.length.toLocaleString(loreLocale));
+    $("orbit-counts").textContent = $("graph-counts").textContent;
     $("graph-counts").title = brain.total_entries > brain.neurons.length
       ? loreText("The graph shows the newest {0} of {1} memories", brain.neurons.length.toLocaleString(loreLocale), brain.total_entries.toLocaleString(loreLocale))
       : "";
@@ -1384,18 +1409,186 @@ if (typeof module !== "undefined" && module.exports) {
   });
   window.addEventListener("keydown", (event) => { if (event.key === "Escape" && agentMenu) { event.stopPropagation(); closeAgentMenu(); } }, true);
 
+  /* Overview. The highlighted agent is local to the page. Selecting it
+     does not replace the saved project filter or change the task board. */
+  function orbitButton(label, action, kind = "ghost") {
+    const button = el("button", kind, label);
+    button.type = "button";
+    button.addEventListener("click", action);
+    return button;
+  }
+
+  function visitTask(task) {
+    board.filter = "all";
+    board.project = "";
+    $("board-project").value = "";
+    openBoard("tasks");
+    const row = $("task-list").querySelector(`[data-task-id="${task.id}"]`);
+    if (row) {
+      row.tabIndex = -1;
+      row.focus();
+      row.scrollIntoView({ block: "center" });
+    }
+  }
+
+  function syncOrbitGraph() {
+    if (!graph || graph.mode !== "2d") return;
+    const name = app.dataset.view === "overview" && !app.hidden ? orbitAgent : "";
+    if (graph.orbitAgent !== name) {
+      graph.orbitAgent = name;
+      graph.layout();
+    }
+  }
+
+  function chooseAgent(name) {
+    orbitAgent = name;
+    if (currentView() !== "overview") openView("overview");
+    if (graph.mode === "2d" && graph.touched && !state.filter) fitGraph();
+    closeDetail();
+    if (state.filter?.type === "agent" && state.filter.value !== name) toggleFilter("agent", state.filter.value);
+    $("bento").scrollTop = 0;
+    renderOrbit();
+  }
+
+  // A single refresh can emit several page events in the same frame.
+  let orbitFrame = 0;
+  function scheduleOrbit() {
+    if (orbitFrame) return;
+    orbitFrame = requestAnimationFrame(() => {
+      orbitFrame = 0;
+      renderOrbit();
+    });
+  }
+
+  function renderOrbit() {
+    if (!state.brain || app.hidden) return;
+    const agents = workspaceAgents();
+    const rail = $("orbit-agents");
+    const panel = $("orbit-panel");
+    const focus = document.activeElement;
+    const restore = rail.contains(focus) ? focus.dataset.agent : null;
+    const focusedAction = panel.contains(focus) ? focus.dataset.orbitKey : null;
+    const project = state.filter?.type === "project" ? state.filter.value : "";
+    const filter = state.filter?.type === "agent" ? state.filter.value : "";
+    const agent = agents.find(a => a.name === filter) || agents.find(a => a.name === orbitAgent) || agents[0];
+    orbitAgent = agent?.name || "";
+    syncOrbitGraph();
+
+    rail.replaceChildren();
+    for (const entry of agents) {
+      const [key, label] = agentState(entry);
+      const row = orbitButton("", () => chooseAgent(entry.name), "orbit-person");
+      row.dataset.agent = entry.name;
+      row.setAttribute("aria-pressed", String(entry === agent));
+      const copy = el("span", "orbit-name");
+      copy.append(el("strong", "", displayName(entry.name)), el("small", "", label));
+      row.append(avatarNode(entry.name, "small", entry.avatar), copy, el("i", "orbit-dot " + key));
+      row.title = displayName(entry.name) + " · " + label;
+      rail.append(row);
+      if (restore === entry.name) row.focus({ preventScroll: true });
+    }
+    const picker = $("orbit-picker");
+    picker.hidden = agents.length < 2;
+    const options = agents.map(a => [a.name, displayName(a.name)]);
+    if (picker.options.length !== options.length || options.some(([value, label], i) =>
+      picker.options[i].value !== value || picker.options[i].textContent !== label)) fillSelect(picker, options);
+    picker.value = orbitAgent;
+    $("orbit-rail").hidden = !agent;
+    $("orbit-more").hidden = !agent;
+    const identity = $("orbit-identity"), details = $("orbit-task"), related = $("orbit-memories");
+    identity.replaceChildren();
+    details.replaceChildren();
+    related.replaceChildren();
+    if (agent) {
+      const [key, label] = agentState(agent);
+      const copy = el("div", "orbit-name");
+      const status = el("small", "", label);
+      status.prepend(el("i", "orbit-dot " + key));
+      copy.append(el("strong", "", displayName(agent.name)), status);
+      identity.append(avatarNode(agent.name, "", agent.avatar), copy);
+    } else {
+      identity.append(el("p", "muted", loreText("No agent has connected yet.")));
+    }
+    const { task, memories } = orbitContext(orbitAgent, project, board.data?.tasks || [], state.brain.neurons);
+    const available = task && !board.failed;
+    if (graph.mode === "2d") graph.orbitProject = project || (available ? task.project : "");
+    const caption = available ? loreText("Task") + "  #" + task.id : loreText("Open tasks");
+    details.append(el("h3", "", caption));
+    if (available) {
+      details.append(el("strong", "orbit-title", task.title));
+      if (task.body) details.append(el("p", "orbit-summary", task.body));
+      const meta = el("p", "orbit-meta", task.status === "claimed" ? loreText("In progress") : loreText("To do"));
+      if (task.project) meta.prepend(projectCell(task.project));
+      details.append(meta);
+    } else {
+      details.append(el("p", "muted", board.failed ? loreText("Board unavailable")
+        : !board.data ? loreText("Loading…") : loreText("No open tasks.")));
+    }
+    const action = orbitButton(available ? loreText("View task") : loreText("Tasks"),
+      () => available ? visitTask(task) : $("tasks-all").click(), "orbit-action");
+    action.dataset.orbitKey = available ? "task-" + task.id : "tasks";
+    action.prepend(icon(ICONS.task));
+    details.append(action);
+
+    for (const memory of memories) {
+      const row = orbitButton("", () => {
+        const node = graph.byId.get("n:" + memory.id);
+        if (node) openDetail(node);
+      }, "ghost orbit-memory");
+      row.dataset.orbitKey = "memory-" + memory.id;
+      row.title = memory.project + " · " + memory.title;
+      row.append(icon(ICONS.file), el("span", "", memory.title), icon(["M6 18 18 6M6 6h12v12"]));
+      related.append(row);
+    }
+    if (!memories.length) related.append(el("p", "muted", loreText("No related memories.")));
+    const terminals = window.loreTerminals;
+    const terminal = terminals?.available() && terminals.agents().find(a => a.name === orbitAgent && a.connected);
+    $("orbit-terminal").hidden = !terminal;
+    if (terminal) $("orbit-terminal").replaceChildren(icon(ICONS.terminal, 19),
+      document.createTextNode(terminals.running(terminal, "cli") ? loreText("Resume terminal") : loreText("Open terminal")));
+    if (focusedAction) {
+      const next = [...panel.querySelectorAll("button")].find(b => b.dataset.orbitKey === focusedAction);
+      if (next) next.focus({ preventScroll: true });
+    }
+  }
+
+  $("orbit-picker").addEventListener("change", event => chooseAgent(event.target.value));
+  $("orbit-terminal").addEventListener("click", () => window.loreTerminals?.open(orbitAgent));
+  $("orbit-more").append(icon(ICONS.more, 20));
+  $("orbit-more").addEventListener("click", event => {
+    const agent = state.agents.find(a => a.name === orbitAgent);
+    if (agent) openAgentMenu(agent, event.currentTarget);
+  });
+  $("orbit-manage").addEventListener("click", () => openView("agents"));
+  $("orbit-list").addEventListener("click", () => {
+    openView("memories");
+    $("memories-project").value = $("graph-project").value;
+    $("memories-kind").value = "";
+    renderMemories();
+  });
+  $("orbit-totals").addEventListener("click", () => {
+    const tile = $("bento").querySelector(".metric");
+    tile.scrollIntoView({ block: "start" });
+    tile.focus({ preventScroll: true });
+  });
+  new MutationObserver(scheduleOrbit).observe($("terminal-launch"), { attributes: true, attributeFilter: ["hidden"] });
+
+  function workspaceAgents() {
+    return state.agents.filter(a => a.name !== "admin" && !a.name.startsWith("admin:"))
+      .sort((a, b) => (a.seconds_since_seen ?? Infinity) - (b.seconds_since_seen ?? Infinity) || a.name.localeCompare(b.name));
+  }
+
+
   function renderAgentsCard() {
     const list = $("bento-agents");
     if (!state.brain || list.contains(document.activeElement)) return;
     list.replaceChildren();
-    const agents = state.agents.filter((agent) => agent.name !== "admin" && !agent.name.startsWith("admin:"));
-    const ordered = agents.slice().sort((a, b) =>
-      (a.seconds_since_seen ?? Infinity) - (b.seconds_since_seen ?? Infinity) || a.name.localeCompare(b.name));
+    const ordered = workspaceAgents();
     const projects = new Map();
     for (const entry of state.brain.neurons) {
       if (!projects.has(entry.agent)) projects.set(entry.agent, entry.project);
     }
-    if (!agents.length) list.append(el("li", "none", loreText("No agent has connected yet.")));
+    if (!ordered.length) list.append(el("li", "none", loreText("No agent has connected yet.")));
     for (const agent of ordered) {
       const [key, label] = agentState(agent);
       const item = el("li", "agent-row state-" + key);
@@ -1436,17 +1629,7 @@ if (typeof module !== "undefined" && module.exports) {
       const title = el("button", "task-name", task.title);
       title.type = "button";
       title.title = task.title;
-      title.addEventListener("click", () => {
-        board.filter = "all";
-        $("board-project").value = "";
-        openBoard("tasks");
-        const row = $("task-list").querySelector(`[data-task-id="${task.id}"]`);
-        if (row) {
-          row.tabIndex = -1;
-          row.focus();
-          row.scrollIntoView({ block: "center" });
-        }
-      });
+      title.addEventListener("click", () => visitTask(task));
       const status = el("button", "task-state " + task.status, labels[task.status] || loreText(task.status));
       status.type = "button";
       status.disabled = task.status === "done" || !writer;
@@ -1692,14 +1875,24 @@ if (typeof module !== "undefined" && module.exports) {
 
   /* ---------- Live activity: the clock time on each row ---------- */
 
+  const feedTime = new Intl.DateTimeFormat(loreLocale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   function stampFeed() {
     for (const item of $("feed-list").children) {
       if (!item.dataset.at) continue;
       const clock = item.querySelector(".when");
-      clock.textContent = since(item.dataset.at);
+      if (clock.dateTime === item.dataset.at) continue;
+      const at = new Date(item.dataset.at);
+      clock.dateTime = item.dataset.at;
+      clock.textContent = Number.isNaN(at.getTime()) ? "—" : feedTime.format(at);
       clock.title = shortDate(item.dataset.at);
     }
   }
+
+  window.addEventListener("lore-theme", () => {
+    for (const item of $("feed-list").children) {
+      if (item.dataset.agent) item.querySelector(".who").style.color = agentColor(item.dataset.agent);
+    }
+  });
 
   /* ---------- The server card and the Live pills ---------- */
 
@@ -1716,6 +1909,7 @@ if (typeof module !== "undefined" && module.exports) {
   function liveStatus() {
     const live = $("live");
     const status = live.classList.contains("off") ? loreText("Reconnecting") : loreText("Live");
+    $("orbit-connection").textContent = live.classList.contains("off") ? status : loreText("Connected");
     live.title = status;
     live.setAttribute("aria-label", status);
   }
@@ -1728,6 +1922,7 @@ if (typeof module !== "undefined" && module.exports) {
   let boardTimer = 0, filesTimer = 0;
   window.addEventListener("lore-page", (event) => {
     const what = event.detail;
+    if (["agents", "brain", "board", "board-error", "graph-mode", "sessions", "session"].includes(what)) scheduleOrbit();
     if (what === "brain") {
       renderRecentProjects(); renderGraphCard(); renderAgentsCard(); renderFilesCard(); renderMemories();
       renderBoardCard(); renderTrends();
@@ -1776,6 +1971,9 @@ if (typeof module !== "undefined" && module.exports) {
     if (app.hidden) {
       $("composer").close(); $("memory-form").reset(); drawer(false);
       $("memory-notice").hidden = true;
+      orbitAgent = "";
+      for (const id of ["orbit-agents", "orbit-picker", "orbit-identity", "orbit-task", "orbit-memories", "orbit-counts"]) $(id).replaceChildren();
+      $("orbit-terminal").hidden = true;
       $("task-rows").replaceChildren(); $("bento-agents").replaceChildren(); $("recent-projects").replaceChildren();
       closeMenus(); closeAgentMenu(); app.classList.remove("view-graph"); memoriesView.hidden = true;
       gatewayAlerts.reset();
