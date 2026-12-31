@@ -660,8 +660,11 @@ class FlatGraph {
     this.ratio = ratio;
     this.width = window.innerWidth;
     this.height = window.innerHeight;
-    this.canvas.width = Math.round(this.width * ratio);
-    this.canvas.height = Math.round(this.height * ratio);
+    // ResizeObserver also runs after painting a frame. Writing either
+    // dimension a second time would clear the canvas until the next frame.
+    const pixelsWide = Math.round(this.width * ratio), pixelsHigh = Math.round(this.height * ratio);
+    if (this.canvas.width !== pixelsWide) this.canvas.width = pixelsWide;
+    if (this.canvas.height !== pixelsHigh) this.canvas.height = pixelsHigh;
     if (this.width > 1 && this.height > 1) {
       this.layout();
       this.fit();
@@ -717,44 +720,65 @@ class FlatGraph {
     const hubs = this.nodes.filter((n) => n.kind === "hub");
     const agents = this.nodes.filter((n) => n.kind === "agent");
     const w = this.width, h = Math.max(1, this.height - 26);
-    const presets = [
-      [], [[.5, .5]], [[.26, .48], [.74, .52]],
-      [[.25, .34], [.75, .34], [.5, .72]],
-      [[.25, .26], [.75, .26], [.25, .74], [.75, .74]],
-      [[.245, .285], [.745, .28], [.5, .51], [.235, .715], [.76, .71]],
-    ];
     const center = this.orbitAgent && this.byId.get("a:" + this.orbitAgent);
     this.orbitNode = center && hubs.length ? center : null;
     this.orbitLabels = null;
-    // Leave a central opening in the overview, including projects with
-    // only one cluster. Full-size mode keeps the normal network layout.
-    let slots = presets[hubs.length];
-    if (this.orbitNode) {
-      if (hubs.length === 1) slots = [[.5, .31]];
-      if (hubs.length === 3) slots = [[.25, .26], [.75, .26], [.5, .78]];
-      if (hubs.length === 5) slots = [[.24, .25], [.76, .25], [.15, .65], [.5, .81], [.85, .65]];
-    }
     this.hubCount = hubs.length;
-    const cols = slots ? Math.min(2, hubs.length) : Math.ceil(Math.sqrt(hubs.length * Math.min(2, w / h)));
-    const reserve = this.orbitNode && !slots && cols % 2 === 1 && Math.ceil(hubs.length / cols) % 2 === 1;
-    const rows = slots ? (hubs.length < 3 && !this.orbitNode ? 1 : 2) : Math.ceil((hubs.length + (reserve ? 1 : 0)) / cols);
-    // Keep the outside clusters clear of controls at the default 1.25× zoom.
-    // Zooming and panning retain the same world coordinates and preferences.
-    const span = this.orbitNode ? .76 : 1;
-    const rx = w * .395 * span / Math.max(1, cols);
-    const ry = h * .445 * span / Math.max(1, rows);
-    const orbitScale = Math.min(.8, rx / 109, ry / 87);
+    // The first four projects (ordered by memory count) keep their area
+    // even with hundreds of small projects. Place the rest in the gaps,
+    // with stable offsets so a live refresh does not move the whole map.
+    const field = hubs.length > 4;
+    const span = this.orbitNode || field ? .76 : 1;
+    const slots = [
+      [], [[.5, this.orbitNode ? .28 : .5]], [[.24, .39], [.76, .57]],
+      [[.235, .275], [.75, .25], [.46, .765]],
+      [[.235, .27], [.755, .23], [.255, .735], [.77, .71]],
+    ][Math.min(4, hubs.length)];
+    const rx = w * span * (hubs.length === 1 ? .29 : .187);
+    const ry = h * span * (hubs.length === 2 ? .29 : .224);
+    const orbitScale = Math.max(.001, Math.min(.8, rx / 109, ry / 87));
+    const noise = seed => {
+      const n = Math.sin(seed * 78.233) * 43758.5453;
+      return n - Math.floor(n);
+    };
     hubs.forEach((node, i) => {
-      const cell = reserve && i >= Math.floor(cols * rows / 2) ? i + 1 : i;
-      const [x, y] = slots ? slots[i] : [(cell % cols + .5) / cols, (Math.floor(cell / cols) + .5) / rows];
+      node.minor = i >= slots.length;
+      let x, y;
+      if (!node.minor) {
+        [x, y] = slots[i];
+      } else {
+        // Sample an elliptical band. Early satellites get the most space.
+        // Account for the four main clouds and leave the central agent clear.
+        let best = -Infinity;
+        for (let j = 0; j < 12; j++) {
+          const k = (i + 1) * 17 + j;
+          const angle = k * 2.39996323 + .34 * noise(k);
+          const r = .17 + .303 * Math.sqrt(noise(k + 340));
+          const u = .5 + Math.cos(angle) * r, v = .5 + Math.sin(angle) * r;
+          let room = Math.min(u, 1 - u, v, 1 - v, r - .14);
+          for (let p = 0; p < Math.min(i, 32); p++) {
+            const other = hubs[p];
+            const distance = Math.hypot(u - other.u, (v - other.v) * .78);
+            room = Math.min(room, distance - (other.minor ? .024 : i < 32 ? .148 : .08));
+          }
+          if (room > best) { best = room; x = u; y = v; }
+          if (room > (i < 32 ? .055 : .01)) break;
+        }
+      }
+      node.u = x; node.v = y;
       node.x = (.5 + (x - .5) * span) * w;
       node.y = (.5 + (y - .5) * span) * h;
-      node.radius = this.orbitNode ? Math.max(1.6, orbitScale * 2.8) : Math.min(7, Math.max(2, Math.min(rx, ry) / 5));
+      const size = Math.sqrt(node.members || 1);
+      node.spread = node.minor ? Math.min(rx * .38, ry * .46, (6 + 6 * size) * Math.min(1, 9 / Math.sqrt(hubs.length))) : 0;
+      node.radius = node.minor ? Math.min(2.6, .75 + size * .32)
+        : this.orbitNode ? Math.max(1.8, orbitScale * 3) : Math.min(7, Math.max(2, Math.min(rx, ry) / 5));
       if (this.orbitNode) {
         node.flipX = x > .5 ? -1 : 1;
         node.flipY = y < .5 ? -1 : 1;
-        node.x -= 12 * orbitScale * node.flipX;
-        node.y += 12 * orbitScale * node.flipY;
+        if (!node.minor) {
+          node.x -= 12 * orbitScale * node.flipX;
+          node.y += 12 * orbitScale * node.flipY;
+        }
         node.slot = 0;
         node.authored = [];
       }
@@ -766,6 +790,16 @@ class FlatGraph {
     for (const node of this.orbitNode ? this.orbitOrder : this.nodes) {
       if (node.kind !== "neuron") continue;
       const hub = this.byId.get(node.hub);
+      const seed = node.data?.id ?? node.phase * 57;
+      const angle = seed * 2.39996323 + .68 * noise(seed + 11);
+      const reach = .1 + .9 * Math.pow(noise(seed), .62);
+      node.minor = hub.minor;
+      if (hub.minor) {
+        node.x = hub.x + Math.cos(angle) * hub.spread * reach;
+        node.y = hub.y + Math.sin(angle) * hub.spread * reach * .84;
+        node.radius = .48 + .48 * (1 - reach);
+        continue;
+      }
       if (this.orbitNode) {
         const slot = FlatGraph.orbitSlots[hub.slot++];
         // Draw the bundle into the facing side of the cluster. Otherwise a
@@ -779,14 +813,11 @@ class FlatGraph {
           continue;
         }
       }
-      const seed = node.data?.id || node.phase * 57;
-      const angle = seed * 2.39996323;
-      const random = Math.sin(seed * 78.233) * 43758.5453;
-      const reach = .12 + .88 * Math.pow(random - Math.floor(random), .65);
-      node.x = hub.x + rx * reach * Math.cos(angle);
-      node.y = hub.y + ry * reach * Math.sin(angle);
+      const drift = 1 + .12 * Math.sin(3 * angle + hub.u * 17);
+      node.x = hub.x + rx * reach * drift * Math.cos(angle);
+      node.y = hub.y + ry * reach * drift * Math.sin(angle);
       if (this.orbitNode) {
-        node.radius = .63 + .58 * (1 - reach);
+        node.radius = .68 + .68 * (1 - reach);
         continue;
       }
       const degree = this.neighbours.get(node.key)?.length || 0;
@@ -796,7 +827,7 @@ class FlatGraph {
     if (this.orbitNode) {
       center.x = w / 2;
       center.y = h * (hubs.length === 1 ? .68 : .5);
-      center.radius = Math.max(6, Math.min(16, w / 39, h / 28, rx * .24, ry * .24));
+      center.radius = Math.max(7, Math.min(16, w / 36, h / 24));
       // Measure in design pixels so the same strands stay visible on phones.
       for (const link of this.links) {
         if (link.kind === "agent") continue;
@@ -814,10 +845,13 @@ class FlatGraph {
     rim.forEach((node, i) => {
       // For a small team the side and top positions stay outside the
       // four project constellations, even on narrow screens.
+      const scattered = this.orbitNode && rim.length > 4;
+      const offset = scattered ? .2 + .6 * noise(i + 31) : .5;
       const a = this.orbitNode && rim.length <= 4 ? [0, Math.PI, -Math.PI / 2, Math.PI / 2][i]
-        : (i + .5) * Math.PI * 2 / rim.length;
-      node.x = w * (.5 + .46 * span * Math.cos(a));
-      node.y = h * (.5 + .43 * span * Math.sin(a));
+        : (i + offset) * Math.PI * 2 / rim.length;
+      const reach = scattered ? span * (.85 + .15 * noise(i + 17)) : span;
+      node.x = w * (.5 + .46 * reach * Math.cos(a));
+      node.y = h * (.5 + .43 * reach * Math.sin(a));
       node.radius = this.orbitNode ? 1.7 : 3.2;
     });
   }
@@ -941,6 +975,7 @@ class FlatGraph {
           // A few strands to the author's entries. Highlight only the
           // selected project, leaving other connections in their own hue.
           const active = this.orbitProject === b.label;
+          if (b.minor && !active && !dimming) continue;
           ctx.strokeStyle = active ? accent : b.color;
           ctx.globalAlpha = lit ? (active ? .9 : .29) : .06;
           ctx.lineWidth = (active ? 1.5 : .55) * thin;
@@ -965,13 +1000,22 @@ class FlatGraph {
           alpha /= Math.max(1, Math.sqrt(this.hubCount / 5));
         }
         if (center && lit) alpha = dimming ? .36 : link.orbitAlpha ?? .045;
+        if (!dimming && (link.a.minor || link.b.minor)) {
+          alpha = link.kind === "agent" ? .014 : link.kind === "hub" ? .13 : .045;
+        }
         const key = color + "|" + alpha.toFixed(2) + "|" + link.kind;
         if (!batches.has(key)) batches.set(key, { color, alpha, kind: link.kind, lines: [] });
         batches.get(key).lines.push(link);
       }
       for (const batch of batches.values()) {
         ctx.beginPath();
-        for (const { a, b } of batch.lines) { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
+        for (const { a, b } of batch.lines) {
+          ctx.moveTo(a.x, a.y);
+          if (this.hubCount > 4 && (batch.kind === "agent" || (batch.kind === "synapse" && a.hub !== b.hub))) {
+            ctx.quadraticCurveTo((a.x + b.x) / 2 - (b.y - a.y) * .16,
+              (a.y + b.y) / 2 + (b.x - a.x) * .16, b.x, b.y);
+          } else ctx.lineTo(b.x, b.y);
+        }
         ctx.strokeStyle = batch.color;
         ctx.globalAlpha = batch.alpha;
         ctx.lineWidth = (center ? .5 : batch.kind === "synapse" ? 0.9 : 0.5) * thin;
@@ -1010,7 +1054,7 @@ class FlatGraph {
     // Project halos sit behind the solid memory dots.
     ctx.globalCompositeOperation = light ? "source-over" : "lighter";
     for (const hub of this.nodes) {
-      if (hub.kind !== "hub") continue;
+      if (hub.kind !== "hub" || hub.minor) continue;
       const r = Math.min(hub.radius * 19, this.width * .2, this.height * .8 / Math.sqrt(this.hubCount));
       ctx.globalAlpha = light
         ? (dimming && !this.bright(hub) ? 0.02 : 0.07)
@@ -1024,7 +1068,7 @@ class FlatGraph {
       const breathing = REDUCED_MOTION ? 1 : 1 + Math.sin(time / 900 + node.phase) * 0.07;
       const r = node.radius * (node === this.hover || node === this.selected ? 1.5 : 1) * breathing;
       const glow = r * (node.kind === "neuron" ? 3.2 : 2.5);
-      const opacity = lit ? (node.hollow ? .55 : 1) : .09;
+      const opacity = !lit ? .09 : node.minor && !dimming ? Math.min(.9, .14 + k * .103) : node.hollow ? .55 : 1;
       ctx.globalAlpha = opacity * (center ? .27 : .48);
       ctx.drawImage(this.sprite(node.color), node.x - glow, node.y - glow, glow * 2, glow * 2);
       ctx.globalAlpha = opacity * (center ? .98 : Math.min(1, .28 + r * .22));
@@ -1057,7 +1101,8 @@ class FlatGraph {
           ctx.globalAlpha = (1 - p) * (lit ? 0.5 : 0.08);
           ctx.beginPath(); ctx.arc(node.x, node.y, s + p * 16, 0, Math.PI * 2); ctx.stroke();
         }
-      } else if (node.hollow || (node.kind === "hub" && (!center || node.label === this.orbitProject))) {
+      } else if ((node.hollow && (!node.minor || dimming || k > 2)) ||
+          (node.kind === "hub" && ((!center && !node.minor) || node.label === this.orbitProject))) {
         ctx.globalAlpha = lit ? (node.kind === "hub" ? 0.21 : 0.8) : 0.08;
         ctx.strokeStyle = node.color;
         ctx.beginPath();
@@ -1131,8 +1176,10 @@ class FlatGraph {
       const lit = !dimming || this.bright(node);
       if (node === center || !node.label || (!this.showLabels && node.kind !== "hub")) continue;
       if (node.kind === "hub") {
-        if (node !== this.hover && this.hubCount > 12 && !this.showLabels && k < 1.4
-            && !(this.focus?.has(node.key)) && labels.length >= 5) continue;
+        if (node.minor && node !== this.hover && !this.showLabels && k < 1.7
+            && !this.focus?.has(node.key) && this.hubCount > 9) continue;
+        if (node.x * k + x < -50 || node.x * k + x > this.width + 50 ||
+            node.y * k + y < -35 || node.y * k + y > this.height + 18) continue;
         ctx.font = center ? `430 ${12 / k}px Geist, system-ui, sans-serif` : `500 ${12.5 / k}px Geist, system-ui, sans-serif`;
         let text = node.label.slice(0, 32);
         const max = Math.min(148, this.width * .32) / k;
@@ -1253,7 +1300,7 @@ class FlatGraph {
     cancelAnimationFrame(this.pan);
     const targetX = this.width / 2;
     const targetY = this.height / 2;
-    const k = Math.max(this.view.k, 1.6);
+    const k = Math.max(this.view.k, node.minor ? 3.2 : 1.6);
     const from = { ...this.view }, to = { k, x: targetX - node.x * k, y: targetY - node.y * k };
     const started = performance.now();
     const step = (now) => {

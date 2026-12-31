@@ -380,7 +380,7 @@ fn maybe_exec_staged_with(
             let _ = write_active_release(data_dir, &rolled);
             let prev_bin = staged_binary_path(data_dir, &prev_tag);
             if perform_exec {
-                let err = exec_binary(&prev_bin);
+                let err = exec_binary(&prev_bin, None);
                 tracing::error!(%err, path = %prev_bin.display(), "rollback exec failed");
             }
             return StartupDecision::RolledBackTo(Some(prev_tag));
@@ -396,7 +396,7 @@ fn maybe_exec_staged_with(
     }
 
     if perform_exec {
-        let err = exec_binary(&target);
+        let err = exec_binary(&target, None);
         tracing::error!(%err, path = %target.display(), "staged update exec failed; continuing on base binary");
         let _ = fs::remove_file(active_path(data_dir));
     }
@@ -405,15 +405,19 @@ fn maybe_exec_staged_with(
 
 /// Replaces the current process with `target`, keeping CLI arguments intact.
 #[cfg(unix)]
-pub fn exec_binary(target: &Path) -> anyhow::Error {
+pub fn exec_binary(target: &Path, sessions: Option<std::fs::File>) -> anyhow::Error {
     use std::os::unix::process::CommandExt;
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let err = std::process::Command::new(target).args(args).exec();
+    let mut next = std::process::Command::new(target);
+    if let Some(file) = sessions {
+        next.stdin(file).env("LORE_ADMIN_HANDOFF_PID", std::process::id().to_string());
+    }
+    let err = next.args(args).exec();
     anyhow!("executing {}: {err}", target.display())
 }
 
 #[cfg(not(unix))]
-pub fn exec_binary(target: &Path) -> anyhow::Error {
+pub fn exec_binary(target: &Path, _sessions: Option<std::fs::File>) -> anyhow::Error {
     anyhow!(
         "in-place binary exec is only supported on Unix (target: {})",
         target.display()

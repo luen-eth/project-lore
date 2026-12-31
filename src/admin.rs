@@ -19,6 +19,8 @@ mod agents;
 mod aistatus;
 mod bento;
 mod binding;
+#[cfg(target_os = "linux")]
+pub(crate) mod handoff;
 mod browser;
 mod builtin;
 mod databases;
@@ -663,7 +665,7 @@ pub struct Admin {
     pub vault: Option<VaultKey>,
     /// lore's own secrets, redacted from the Test button's answer too.
     guard: ops::Guard,
-    sessions: Mutex<HashMap<String, AdminSession>>,
+    sessions: Arc<Mutex<HashMap<String, AdminSession>>>,
     /// Serializes authentication publication with restore invalidation.
     /// Always acquired before the sessions, pending or ceremony locks.
     auth_epoch: Mutex<AuthEpoch>,
@@ -778,7 +780,7 @@ impl Admin {
             embedder,
             vault,
             guard,
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
             auth_epoch: Mutex::new(AuthEpoch(0)),
             ended_by_address: Mutex::new(HashMap::new()),
             #[cfg(test)]
@@ -5727,7 +5729,7 @@ mod tests {
         admin.sessions().insert(token.into(), session);
     }
 
-    async fn serve() -> (String, Arc<Admin>) {
+    pub(super) async fn serve() -> (String, Arc<Admin>) {
         serve_with(Some(test_vault_key())).await
     }
 

@@ -2,6 +2,11 @@
 // placeholders in each column. Values are substituted as plain text.
 const LORE_MESSAGES = {
   "Memory map": ["Hafıza haritası", "Carte mémoire", "Карта памяти"],
+  "All agents": ["Tüm Agent’lar", "Tous les Agents", "Все Agent"],
+  "Clear filters": ["Filtreleri temizle", "Effacer les filtres", "Сбросить фильтры"],
+  "Sort by": ["Sıralama", "Trier par", "Сортировать по"],
+  "Newest first": ["Önce en yeni", "Plus récents", "Сначала новые"],
+  "Oldest first": ["Önce en eski", "Plus anciens", "Сначала старые"],
   "Selected agent": ["Seçili Agent", "Agent sélectionné", "Выбранный Agent"],
   "View task": ["Görevi aç", "Voir la tâche", "Открыть задачу"],
   "No open tasks.": ["Açık görev yok.", "Aucune tâche ouverte.", "Нет открытых задач."],

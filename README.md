@@ -2013,8 +2013,14 @@ because it was used from another address (see below).
 
 ### Sessions are bound to the address they were signed in from
 
-A session (the `lore_session` cookie, 12 hours, kept in lore's memory only, so a
-restart signs everyone out) remembers the client address it was signed in from,
+A session (the `lore_session` cookie, 12 hours) stays in memory. Linux in-place
+updates transfer active sessions directly to the next process image, keeping
+the original expiry and reauthentication window. Both builds must support
+the transfer. Cold restarts, container replacement and database restores still
+sign everyone out. Emergency break-glass sessions and unfinished sign-ins do
+not transfer.
+
+A session remembers the client address it was signed in from,
 whichever way: password, password and second step, passkey, the OAuth consent page,
 break-glass. The address is the one the rate limits and the sign-in log use: the
 last `X-Forwarded-For` hop when the peer is a trusted reverse proxy

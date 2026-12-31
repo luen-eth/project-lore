@@ -80,23 +80,37 @@ fn main() -> Result<()> {
         Some(_) => {}
     }
 
+    #[cfg(target_os = "linux")]
+    let mut handoff = admin::handoff::UpdateSessions::receive()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("starting the async runtime")?;
-    let result = runtime.block_on(run());
+    let result = runtime.block_on(run(
+        #[cfg(target_os = "linux")]
+        &mut handoff,
+    ));
     // Blocking work still going (a database call, a file being written)
     // gets a moment; nothing keeps the process up longer than that.
     runtime.shutdown_timeout(shutdown::RUNTIME);
     if result.is_ok()
         && let Some(target) = shutdown::restart_target()
     {
-        return Err(self_update::exec_binary(&target));
+        #[cfg(target_os = "linux")]
+        let sessions = handoff.snapshot().unwrap_or_else(|_| {
+            tracing::warn!("could not transfer admin sessions during update");
+            None
+        });
+        #[cfg(not(target_os = "linux"))]
+        let sessions = None;
+        return Err(self_update::exec_binary(&target, sessions));
     }
     result
 }
 
-async fn run() -> Result<()> {
+async fn run(
+    #[cfg(target_os = "linux")] handoff: &mut admin::handoff::UpdateSessions,
+) -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         return healthcheck();
     }
@@ -645,6 +659,10 @@ async fn run() -> Result<()> {
     }
     let self_updater = self_update::SelfUpdater::new(data_dir.clone());
     let admin = admin.map(|admin| admin.with_self_updater(self_updater.clone()));
+    #[cfg(target_os = "linux")]
+    if let Some(admin) = &admin {
+        handoff.attach(admin);
+    }
     let (app, agents) = app_and_agents(auth, lore, vault, events, admin);
     shutdown::watch_signals();
     let internal = match runner_listener {

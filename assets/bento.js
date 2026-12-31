@@ -1028,7 +1028,8 @@ if (typeof module !== "undefined" && module.exports) {
     if (target && target !== search && (target.closest("input, textarea, select, [contenteditable]") || target.isContentEditable)) return;
     // The terminal's frame keeps its keys; this is the page's.
     event.preventDefault();
-    if (isPhone()) openSearch(); else { search.focus(); search.select(); }
+    if (!memoriesView.hidden) { $("memories-search").focus(); $("memories-search").select(); }
+    else if (isPhone()) openSearch(); else { search.focus(); search.select(); }
   });
   search.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -1038,53 +1039,87 @@ if (typeof module !== "undefined" && module.exports) {
   });
   search.addEventListener("input", () => {
     if ($("memories-search").value !== search.value) $("memories-search").value = search.value;
-    if (!memoriesView.hidden) renderMemories();
+    if (!memoriesView.hidden) resetMemoryPage();
   });
   $("memories-search").addEventListener("input", (event) => {
     search.value = event.target.value;
     state.query = event.target.value;
     applyFocus();
-    renderMemories();
+    resetMemoryPage();
   });
 
   /* ---------- Memories view ---------- */
 
   const memories = { shown: 120 };
+  function resetMemoryPage() {
+    memories.shown = 120;
+    $("memories-list").scrollTop = 0;
+    renderMemories();
+  }
+  const memoryIcons = {
+    note: ICONS.file, decision: ["M9 12l2 2 4-5", "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0"],
+    update: ["M3 12h5l3-8 4 16 2-8h4"], todo: ICONS.task,
+    bug: ["m12 3 10 17H2Z", "M12 9v4m0 3v.1"],
+  };
+  function memoryRow(neuron) {
+    const item = el("li", "memory-item");
+    item.dataset.kind = neuron.kind;
+    item.dataset.entry = neuron.id;
+    const glyph = el("span", "memory-symbol");
+    glyph.append(icon(memoryIcons[neuron.kind] || ICONS.file, 18));
+    const title = el("div", "memory-name");
+    const tags = (neuron.tags || "").split(",").map(s => s.trim()).filter(Boolean);
+    title.append(el("strong", "", neuron.title), el("small", "", ["#" + neuron.id, ...tags.slice(0, 3)].join("  ·  ")));
+    title.title = [neuron.title, ...tags].join(" · ");
+    const name = el("span", "memory-author");
+    if (neuron.agent) {
+      name.append(avatarNode(neuron.agent, "small"), el("span", "", displayName(neuron.agent)));
+      name.title = [neuron.agent, neuron.model].filter(Boolean).join(" · ");
+    } else name.textContent = "—";
+    const when = el("time", "", since(neuron.created_at));
+    when.dateTime = neuron.created_at;
+    when.title = shortDate(neuron.created_at);
+    const kind = el("span", "memory-type", KIND_LABEL[neuron.kind] || neuron.kind);
+    item.append(glyph, title, kind, projectCell(neuron.project), name, when, icon(["m9 6 6 6-6 6"], 15));
+    clickable(item, () => {
+      const node = graph.byId.get("n:" + neuron.id);
+      if (node) openDetail(node);
+    });
+    return item;
+  }
   function renderMemories() {
     if (memoriesView.hidden) return;
     const brain = state.brain;
     const list = $("memories-list");
-    list.replaceChildren();
-    if (!brain) { list.append(el("li", "none", loreText("Loading…"))); return; }
-    const projectSelect = $("memories-project"), kindSelect = $("memories-kind");
+    const selected = list.contains(document.activeElement) ? document.activeElement.dataset.entry : null;
+    const scroll = list.scrollTop;
+    if (!brain) { list.replaceChildren(el("li", "none", loreText("Loading…"))); return; }
+    const projectSelect = $("memories-project"), kindSelect = $("memories-kind"), agentSelect = $("memories-agent");
     fillSelect(projectSelect, [["", loreText("All projects")], ...state.counts.map(([project, count]) => [project, `${project} (${count})`])]);
     fillSelect(kindSelect, [["", loreText("All kinds")], ...KINDS.map((kind) => [kind, KIND_LABEL[kind]])]);
-    const query = state.query.trim().toLowerCase();
-    const project = projectSelect.value, kind = kindSelect.value;
+    const authors = [...new Set(brain.neurons.map(n => n.agent).filter(Boolean))].sort();
+    fillSelect(agentSelect, [["", loreText("All agents")], ...authors.map(a => [a, displayName(a)])]);
+    const query = state.query.trim().toLocaleLowerCase(loreLocale);
+    const project = projectSelect.value, kind = kindSelect.value, agent = agentSelect.value;
+    const order = $("memories-sort").value;
+    $("memories-reset").hidden = !query && !project && !kind && !agent;
+    $("memories-filter-toggle").classList.toggle("active", !!(project || kind || agent));
     const matches = brain.neurons.filter((neuron) => {
       if (project && neuron.project !== project) return false;
       if (kind && neuron.kind !== kind) return false;
+      if (agent && neuron.agent !== agent) return false;
       if (!query) return true;
-      return `${neuron.title} ${neuron.tags} ${neuron.project} ${neuron.kind} ${neuron.agent}`.toLowerCase().includes(query);
-    }).sort((a, b) => (b.created_at || "").localeCompare(a.created_at || "") || b.id - a.id);
+      return [neuron.title, neuron.tags, neuron.project, neuron.kind, KIND_LABEL[neuron.kind],
+        neuron.agent, displayName(neuron.agent), "#" + neuron.id].join(" ").toLocaleLowerCase(loreLocale).includes(query);
+    }).sort((a, b) => {
+      if (order === "title") return a.title.localeCompare(b.title, loreLocale) || b.id - a.id;
+      const recent = (b.created_at || "").localeCompare(a.created_at || "") || b.id - a.id;
+      return order === "oldest" ? -recent : recent;
+    });
     $("memories-count").textContent = `${loreCount(matches.length, "memory")}`
       + (brain.total_entries > brain.neurons.length ? loreText(" of the {0} newest in the graph", brain.neurons.length.toLocaleString(loreLocale)) : "");
-    if (!matches.length) list.append(el("li", "none", query ? loreText("No memory matches.") : loreText("No memories yet.")));
-    for (const neuron of matches.slice(0, memories.shown)) {
-      const item = el("li", "board-item memory-item");
-      const head = el("div", "board-item-head");
-      const dot = el("span", "dot");
-      dot.style.setProperty("--dot", state.colors.get(neuron.project) || "#8a94ad");
-      head.append(dot, el("span", "board-title", neuron.title), el("span", "board-id", "#" + neuron.id));
-      const by = neuron.agent ? displayName(neuron.agent) + (neuron.model ? ` (${neuron.model})` : "") : "";
-      const meta = [KIND_LABEL[neuron.kind] || neuron.kind, neuron.project, by, since(neuron.created_at)];
-      item.append(head, el("div", "board-meta", meta.filter(Boolean).join(" · ")));
-      clickable(item, () => {
-        const node = graph.byId.get("n:" + neuron.id);
-        if (node) openDetail(node);
-      });
-      list.append(item);
-    }
+    list.replaceChildren(...matches.slice(0, memories.shown).map(memoryRow));
+    if (!matches.length) list.append(el("li", "none", loreText(brain.neurons.length ? "No memory matches." : "No memories yet.")));
     if (matches.length > memories.shown) {
       const more = el("button", "ghost small", loreText("Show {0} more", Math.min(120, matches.length - memories.shown)));
       more.type = "button";
@@ -1093,9 +1128,21 @@ if (typeof module !== "undefined" && module.exports) {
       row.append(more);
       list.append(row);
     }
+    list.scrollTop = scroll;
+    if (selected) [...list.children].find(row => row.dataset.entry === selected)?.focus({ preventScroll: true });
   }
-  $("memories-project").addEventListener("change", () => { memories.shown = 120; renderMemories(); });
-  $("memories-kind").addEventListener("change", () => { memories.shown = 120; renderMemories(); });
+  for (const id of ["memories-project", "memories-kind", "memories-agent", "memories-sort"]) {
+    $(id).addEventListener("change", resetMemoryPage);
+  }
+  $("memories-filter-toggle").addEventListener("click", event => {
+    event.currentTarget.setAttribute("aria-expanded", String(memoriesView.classList.toggle("filters-open")));
+  });
+  $("memories-reset").addEventListener("click", () => {
+    $("memories-project").value = $("memories-kind").value = $("memories-agent").value = "";
+    $("memories-search").value = "";
+    $("memories-search").dispatchEvent(new Event("input"));
+    $("memories-search").focus();
+  });
 
   /* ---------- System stats: recent projects ---------- */
 
@@ -1433,7 +1480,7 @@ if (typeof module !== "undefined" && module.exports) {
 
   function syncOrbitGraph() {
     if (!graph || graph.mode !== "2d") return;
-    const name = app.dataset.view === "overview" && !app.hidden ? orbitAgent : "";
+    const name = ["overview", "graph"].includes(app.dataset.view) && !app.hidden ? orbitAgent : "";
     if (graph.orbitAgent !== name) {
       graph.orbitAgent = name;
       graph.layout();
@@ -1564,7 +1611,8 @@ if (typeof module !== "undefined" && module.exports) {
     openView("memories");
     $("memories-project").value = $("graph-project").value;
     $("memories-kind").value = "";
-    renderMemories();
+    $("memories-agent").value = "";
+    resetMemoryPage();
   });
   $("orbit-totals").addEventListener("click", () => {
     const tile = $("bento").querySelector(".metric");
@@ -1972,6 +2020,11 @@ if (typeof module !== "undefined" && module.exports) {
       $("composer").close(); $("memory-form").reset(); drawer(false);
       $("memory-notice").hidden = true;
       orbitAgent = "";
+      $("memories-search").value = "";
+      for (const id of ["memories-list", "memories-agent", "memories-project", "memories-count"]) $(id).replaceChildren();
+      $("memories-kind").value = "";
+      $("memories-sort").value = "recent";
+      memories.shown = 120;
       for (const id of ["orbit-agents", "orbit-picker", "orbit-identity", "orbit-task", "orbit-memories", "orbit-counts"]) $(id).replaceChildren();
       $("orbit-terminal").hidden = true;
       $("task-rows").replaceChildren(); $("bento-agents").replaceChildren(); $("recent-projects").replaceChildren();

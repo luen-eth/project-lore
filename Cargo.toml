@@ -58,7 +58,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 # its window size, a new session for the shell, and killing that session;
 # statvfs for the server-stats widget's disk figure and the file vault's
 # free-space check.
-rustix = { version = "1", features = ["pty", "termios", "process", "fs"] }
+rustix = { version = "1", features = ["pty", "termios", "process", "fs", "stdio", "time"] }
 # Already built through rustls; named here for WebAuthn signature checks and
 # the authenticator app's HMAC-SHA1.
 ring = "0.17.14"

@@ -150,6 +150,37 @@ test("Orbit centres the agent and keeps the project and its label clickable afte
   assert.equal(graph.orbitLabels, null);
 });
 
+test("hundreds of projects stay scattered around the agent without shrinking the main clouds", () => {
+  for (const [width, height] of [[364, 345], [740, 385], [1220, 720]]) {
+    const graph = fixture(260, width, height);
+    graph.byId.get("a:1").name = "1";
+    graph.orbitAgent = "1";
+    const nodes = [...graph.nodes];
+    for (let id = 261; id <= 1200; id++) {
+      const hub = "p:" + (1 + id % 4);
+      graph.byId.get(hub).members++;
+      nodes.push({ key: "n:" + id, kind: "neuron", hub, data: { id, agent: "1" }, baseRadius: 3 });
+    }
+    graph.setData(nodes, []);
+    const hubs = graph.nodes.filter(n => n.kind === "hub");
+    assert.equal(hubs.filter(n => !n.minor).length, 4);
+    assert.equal(graph.links.length, 0);
+    assert.ok(new Set(hubs.map(n => Math.round(n.y))).size > 90, "projects should not line up in rows");
+    const center = graph.orbitNode;
+    assert.ok(center.radius >= 9);
+    assert.ok(hubs.every(n => Math.hypot(n.x - center.x, n.y - center.y) > center.radius * 2));
+    for (const hub of hubs.slice(0, 4)) {
+      const cloud = graph.nodes.filter(n => n.hub === hub.key);
+      const xs = cloud.map(n => n.x), ys = cloud.map(n => n.y);
+      assert.ok(Math.max(...xs) - Math.min(...xs) > width * .22);
+      assert.ok(Math.max(...ys) - Math.min(...ys) > height * .24);
+    }
+    const before = graph.nodes.map(n => [n.x, n.y]);
+    graph.layout();
+    assert.deepEqual(graph.nodes.map(n => [n.x, n.y]), before);
+  }
+});
+
 test("projects, agents and memories fit a small stage and a wide stage", () => {
   for (const count of [0, 1, 2, 3, 4, 5, 6, 41, 120]) {
     for (const [width, height] of [[320, 300], [940, 480]]) {
